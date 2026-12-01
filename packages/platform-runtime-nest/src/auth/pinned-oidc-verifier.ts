@@ -182,20 +182,19 @@ export class PinnedOidcTokenVerifier {
       );
       if (expected.stepUp) {
         const at = Math.floor((this.transport.clock ?? Date.now)() / 1000);
-        if (
-          value.authTime === undefined ||
-          value.authTime < expected.authenticationStartedAt - this.policy.clockToleranceSeconds ||
-          value.authTime > at + this.policy.clockToleranceSeconds ||
-          at - value.authTime > expected.stepUp.maximumAgeSeconds ||
-          !value.acr ||
-          !expected.stepUp.acrValues.includes(value.acr) ||
-          !expected.stepUp.amrValues.every((method) => value.amr.includes(method))
-        )
-          throw new Error();
+        if (value.authTime === undefined) throw new Error("OIDC_DIAG_AUTH_TIME_MISSING");
+        if (value.authTime < expected.authenticationStartedAt - this.policy.clockToleranceSeconds ||
+            value.authTime > at + this.policy.clockToleranceSeconds ||
+            at - value.authTime > expected.stepUp.maximumAgeSeconds)
+          throw new Error("OIDC_DIAG_AUTH_TIME_INVALID");
+        if (!value.acr) throw new Error("OIDC_DIAG_ACR_MISSING");
+        if (!expected.stepUp.acrValues.includes(value.acr)) throw new Error("OIDC_DIAG_ACR_MISMATCH");
+        if (!expected.stepUp.amrValues.every((method) => value.amr.includes(method)))
+          throw new Error("OIDC_DIAG_AMR_MISMATCH");
       }
       return value;
     } catch (error) {
-      console.error("AWP_DEBUG token", error); // ponytail: временная диагностика, снять после починки входа
+      if (error instanceof Error && /^OIDC_DIAG_[A-Z_]+$/u.test(error.message)) throw error;
       throw new Error("OIDC_TOKEN_REJECTED");
     }
   }

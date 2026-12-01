@@ -26,7 +26,7 @@ spec:
         - name: runtime-bootstrap
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: [pnpm, "deploy:runtime:bootstrap"]
+          command: [node, /workspace/node_modules/tsx/dist/cli.mjs, --tsconfig, /workspace/tsconfig.base.json, /workspace/tools/deploy/dev-runtime-bootstrap.mts]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:

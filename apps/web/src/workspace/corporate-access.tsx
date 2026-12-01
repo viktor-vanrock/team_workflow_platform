@@ -97,7 +97,7 @@ export function CorporateAccessApp() {
   }, [refresh]);
   const workspace = access?.memberships.find((m) => m.state === "ACTIVE" && m.roleKeys.length);
   const canRegister = !!workspace?.roleKeys.some((r) =>
-    ["system-administrator", "project-registrar"].includes(r),
+    ["system-administrator", "project-registrar", "super-administrator"].includes(r),
   );
   const path = window.location.pathname;
   const editing = /^\/projects\/([^/]+)\/edit$/u.exec(path);
@@ -273,9 +273,9 @@ export function CorporateAccessApp() {
                         </Typography>
                         <Button href="/projects">Открыть проекты</Button>
                         {m.roleKeys.some((r) =>
-                          ["system-administrator", "project-registrar"].includes(r),
+                          ["system-administrator", "project-registrar", "super-administrator"].includes(r),
                         ) && <Button href="/projects/new">Новый проект</Button>}
-                        {m.roleKeys.includes("requester") && (
+                        {m.roleKeys.some((r) => ["requester", "super-administrator"].includes(r)) && (
                           <Button onClick={() => setDialogueWorkspace(m.workspaceId)}>
                             Создать проект с Hermes
                           </Button>
@@ -288,7 +288,7 @@ export function CorporateAccessApp() {
                     (m) =>
                       m.workspaceId === dialogueWorkspace &&
                       m.state === "ACTIVE" &&
-                      m.roleKeys.includes("requester"),
+                      m.roleKeys.some((r) => ["requester", "super-administrator"].includes(r)),
                   ) && (
                     <ProjectDialogueRoute
                       key={`${session.principalId}:${dialogueWorkspace}`}

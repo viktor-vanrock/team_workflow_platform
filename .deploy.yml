@@ -49,6 +49,8 @@ deploy_dev_workspace:
   before_script:
     - !reference [.kube_deploy, before_script]
     - cp infra/deploy/workspace-bootstrap.job.tpl "$CHART_PATH/templates/workspace-bootstrap.yaml"
+    - 'sed -i ''s|command: \[pnpm, "deploy:workspace:bootstrap"\]|command: [node, /workspace/node_modules/tsx/dist/cli.mjs, --tsconfig, /workspace/tsconfig.base.json, /workspace/tools/deploy/workspace-bootstrap.mts]|'' "$CHART_PATH/templates/workspace-bootstrap.yaml"'
+    - 'grep -F "command: [node, /workspace/node_modules/tsx/dist/cli.mjs, --tsconfig, /workspace/tsconfig.base.json, /workspace/tools/deploy/workspace-bootstrap.mts]" "$CHART_PATH/templates/workspace-bootstrap.yaml"'
 
 deploy_dev_worker:
   extends: .deploy_dev

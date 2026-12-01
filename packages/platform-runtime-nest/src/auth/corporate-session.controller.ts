@@ -22,6 +22,7 @@ export const CORPORATE_SESSION_SERVICE = Symbol("CORPORATE_SESSION_SERVICE");
 interface SessionResponse {
   setHeader(name: string, value: string | readonly string[]): void;
   redirect(status: number, url: string): void;
+  status(code: number): { json(body: unknown): void };
 }
 
 @Controller("api/v1/auth")
@@ -68,7 +69,12 @@ export class CorporateSessionController {
       const result = await this.sessions.callback(request, query);
       response.setHeader("Set-Cookie", [result.cookie, result.clearLoginCookie]);
       response.redirect(303, result.returnPath);
-    } catch {
+    } catch (error) {
+      const diagnostic = error instanceof Error ? (error as Error & { diagnostic?: unknown }).diagnostic : undefined;
+      if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" && typeof diagnostic === "string" && /^[A-Z_:]+$/u.test(diagnostic)) {
+        response.status(401).json({ code: "CORPORATE_SESSION_DENIED", diagnostic });
+        return;
+      }
       throw new UnauthorizedException("CORPORATE_SESSION_DENIED");
     }
   }

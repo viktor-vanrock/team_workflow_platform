@@ -221,6 +221,7 @@ export class CorporateSessionService {
     request: CorporateSessionRequest,
     query: Readonly<Record<string, unknown>>,
   ): Promise<Readonly<{ cookie: string; clearLoginCookie: string; returnPath: string }>> {
+    let stage = "CALLBACK_PARAMETERS";
     try {
       if (
         !validOpaque(query.state) ||
@@ -232,15 +233,19 @@ export class CorporateSessionService {
         query.error !== undefined
       )
         throw new Error();
+      stage = "LOGIN_COOKIE";
       const browser = this.cookie(request, this.#flowCookie);
       if (!browser) throw new Error();
       const flowKey = hash(query.state);
+      stage = "LOGIN_FLOW";
       const flow = await this.load<Flow>("flow", flowKey);
       if (!flow || !same(flow.browserHash, hash(browser))) throw new Error();
       // Bad browser/issuer attempts cannot consume another browser's login.
+      stage = "LOGIN_FLOW_CLAIM";
       const claimed = await this.store.take(`${this.policy.namespace}:flow`, flowKey, this.clock());
       if (!claimed || flow.expiresAt <= this.clock()) throw new Error();
       const signal = AbortSignal.timeout(this.verifier.policy.deadlineMs);
+      stage = "CLIENT_AUTHENTICATION";
       const authentication = await this.clientAuthentication(signal);
       const form = new URLSearchParams({
         grant_type: "authorization_code",
@@ -250,6 +255,7 @@ export class CorporateSessionService {
         code_verifier: flow.verifier,
         ...authentication.form,
       });
+      stage = "TOKEN_EXCHANGE";
       const response = await oidcJsonRequest(
         this.policy.tokenEndpoint,
         this.verifier.policy,
@@ -264,6 +270,7 @@ export class CorporateSessionService {
         },
         signal,
       );
+      stage = "TOKEN_RESPONSE";
       if (
         response.token_type !== "Bearer" ||
         typeof response.access_token !== "string" ||
@@ -273,7 +280,9 @@ export class CorporateSessionService {
       let access: VerifiedOidcIdentity;
       let id: VerifiedOidcIdentity;
       try {
+        stage = "ACCESS_TOKEN";
         access = await this.verifier.verifyAccessToken(response.access_token);
+        stage = "ID_TOKEN";
         id = await this.verifier.verifyIdToken(response.id_token, {
           clientId: this.policy.clientId,
           nonce: flow.nonce,
@@ -286,15 +295,18 @@ export class CorporateSessionService {
         response.id_token = null;
         response.refresh_token = null;
       }
+      stage = "SUBJECT_AND_EXPIRY";
       if (flow.stepUp && flow.subject !== access.subject) throw new Error();
       if (
         Math.min(access.expiresAt, id.expiresAt) * 1000 <= this.clock() ||
         flow.expiresAt <= this.clock()
       )
         throw new Error();
+      stage = "IDENTITY";
       await this.identities.completeVerifiedLogin?.(access);
       const principal = await this.identities.authenticate(access);
       if (principal.kind !== "HUMAN") throw new Error();
+      stage = "PREVIOUS_SESSION";
       if (flow.previousSession && flow.stepUp) {
         const prior = await this.load<Session>("session", flow.previousSession);
         if (!prior || prior.principalId !== principal.id) throw new Error();
@@ -314,6 +326,7 @@ export class CorporateSessionService {
         expiresAt,
         ...(flow.stepUp ? { stepUpAt: id.authTime! * 1000 } : {}),
       };
+      stage = "SESSION_SAVE";
       if (flow.previousSession && flow.stepUp) {
         const namespace = `${this.policy.namespace}:session`;
         const nextKey = hash(sessionId);
@@ -337,8 +350,14 @@ export class CorporateSessionService {
         returnPath: flow.returnPath,
       });
     } catch (error) {
-      console.error("AWP_DEBUG callback", error); // ponytail: временная диагностика, снять после починки входа
-      throw new Error("CORPORATE_SESSION_DENIED");
+      const detail = error instanceof Error && /^OIDC_DIAG_[A-Z_]+$/u.test(error.message)
+        ? error.message
+        : undefined;
+      console.error(`CORPORATE_CALLBACK_FAILED stage=${stage}${detail ? ` detail=${detail}` : ""}`);
+      const denied = new Error("CORPORATE_SESSION_DENIED") as Error & { diagnostic?: string };
+      if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")
+        denied.diagnostic = detail ? `${stage}:${detail}` : stage;
+      throw denied;
     }
   }
 
