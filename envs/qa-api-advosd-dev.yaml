@@ -11,7 +11,7 @@ image:
       export AWP_IDENTITY_ISSUER="$(cat /vault/secrets/identity_issuer)"
       export AWP_IDENTITY_AUDIENCE="$(cat /vault/secrets/identity_audience)"
       export AWP_RUNTIME_IMAGE_DIGEST="$(cat /vault/secrets/runtime_image_digest)"
-      exec pnpm exec tsx --tsconfig tsconfig.base.json apps/api/src/corporate-main.ts
+      exec node /workspace/node_modules/tsx/dist/cli.mjs --tsconfig /workspace/tsconfig.base.json /workspace/apps/api/src/corporate-main.ts
 imagePullSecrets:
   - name: gitlab-registry-secret-rndbtoc
 serviceAccount:

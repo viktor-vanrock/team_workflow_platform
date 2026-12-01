@@ -190,6 +190,7 @@ export async function publishDevRuntimeBundle(
 
 if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
   let source: ReturnType<typeof createWorkspaceInstallationDataSource> | undefined;
+  let stage = "ENVIRONMENT";
   try {
     if (
       process.env.AWP_ENVIRONMENT !== "NON_PROD" ||
@@ -198,11 +199,16 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
     const path = process.env.AWP_DEV_RUNTIME_BOOTSTRAP_PATH;
     if (!path) throw new Error("DEV_RUNTIME_BOOTSTRAP_INPUT_REQUIRED");
+    stage = "READ_INPUT";
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.length > 2_000_000) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
+    stage = "PARSE_INPUT";
     const bundle: unknown = JSON.parse(bytes.toString("utf8"));
+    stage = "DATABASE_CONFIG";
     source = createWorkspaceInstallationDataSource();
+    stage = "DATABASE_CONNECT";
     await source.initialize();
+    stage = "PUBLISH";
     await publishDevRuntimeBundle(source, bundle, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
@@ -214,6 +220,13 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
         ? error.message
         : "DEV_RUNTIME_BOOTSTRAP_FAILED";
     console.error(message);
+    const code =
+      error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined;
+    if (code && /^[A-Z0-9]{1,10}$/u.test(code))
+      console.error(`DEV_RUNTIME_BOOTSTRAP_DIAGNOSTIC: stage=${stage} code=${code}`);
+    else console.error(`DEV_RUNTIME_BOOTSTRAP_DIAGNOSTIC: stage=${stage}`);
     process.exitCode = 1;
   } finally {
     if (source?.isInitialized) await source.destroy();
