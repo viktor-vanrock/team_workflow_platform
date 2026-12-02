@@ -222,6 +222,7 @@ export class CorporateSessionService {
     query: Readonly<Record<string, unknown>>,
   ): Promise<Readonly<{ cookie: string; clearLoginCookie: string; returnPath: string }>> {
     let stage = "CALLBACK_PARAMETERS";
+    let verifiedStepUpSession = false;
     try {
       if (
         !validOpaque(query.state) ||
@@ -282,6 +283,11 @@ export class CorporateSessionService {
       try {
         stage = "ACCESS_TOKEN";
         access = await this.verifier.verifyAccessToken(response.access_token);
+        if (flow.stepUp && flow.previousSession && flow.subject === access.subject &&
+            process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev") {
+          const prior = await this.load<Session>("session", flow.previousSession);
+          verifiedStepUpSession = Boolean(prior && prior.identity.issuer === access.issuer && prior.identity.subject === access.subject && prior.expiresAt > this.clock());
+        }
         stage = "ID_TOKEN";
         id = await this.verifier.verifyIdToken(response.id_token, {
           clientId: this.policy.clientId,
@@ -357,6 +363,8 @@ export class CorporateSessionService {
       const denied = new Error("CORPORATE_SESSION_DENIED") as Error & { diagnostic?: string };
       if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")
         denied.diagnostic = detail ? `${stage}:${detail}` : stage;
+      if (verifiedStepUpSession && detail && error instanceof Error && "diagnosticValues" in error)
+        (denied as Error & { diagnosticValues?: unknown }).diagnosticValues = error.diagnosticValues;
       throw denied;
     }
   }

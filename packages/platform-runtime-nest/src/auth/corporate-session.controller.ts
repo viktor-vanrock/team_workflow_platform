@@ -72,7 +72,8 @@ export class CorporateSessionController {
     } catch (error) {
       const diagnostic = error instanceof Error ? (error as Error & { diagnostic?: unknown }).diagnostic : undefined;
       if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" && typeof diagnostic === "string" && /^[A-Z_:]+$/u.test(diagnostic)) {
-        response.status(401).json({ code: "CORPORATE_SESSION_DENIED", diagnostic });
+        const values = error instanceof Error && "diagnosticValues" in error ? error.diagnosticValues : undefined;
+        response.status(401).json({ code: "CORPORATE_SESSION_DENIED", diagnostic, ...(values ? { values } : {}) });
         return;
       }
       throw new UnauthorizedException("CORPORATE_SESSION_DENIED");
