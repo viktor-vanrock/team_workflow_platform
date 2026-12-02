@@ -48,10 +48,14 @@ export async function bootstrapCorporateQaApplication(
     | "responseChannels"
   > &
     Partial<Pick<CorporateQaCompositionOptions, "responseChannels">>,
+  setStartupStage?: (stage: string) => void,
 ): Promise<NestExpressApplication> {
   if (typeof qaOptions !== "function") throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
+  setStartupStage?.("ENVIRONMENT");
   const environment = loadEnvironment();
+  setStartupStage?.("QA_CONFIG");
   const config = loadCorporateQaHostConfig(environment);
+  setStartupStage?.("QA_PUBLICATIONS");
   if (!environment.deployment || !bindings.source.isInitialized)
     throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
   const publications = await new PublishedDeploymentReferences(
@@ -63,6 +67,7 @@ export async function bootstrapCorporateQaApplication(
     AbortSignal.timeout(bindings.composition.startup.validationDeadlineMs),
   );
   assertCorporateQaDeploymentPins(config, publications.publications);
+  setStartupStage?.("API_STARTUP");
   return await bootstrapCorporateQaApi(telemetry, {
     ...bindings,
     qa: (connectors, deployment) => {

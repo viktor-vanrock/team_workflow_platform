@@ -29,6 +29,7 @@ import {
 } from "@awp/runtime-composition";
 
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
+import { reportCorporateStartupFailure } from "./corporate-startup-diagnostics.ts";
 import { loadCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
@@ -42,30 +43,37 @@ import { FileAccountInventory } from "./extensions/onboarding/resources.applicat
 
 /** Own the source and corporate session lifecycle; fail closed on incomplete configuration. */
 export async function startCorporateQaHost(): Promise<NestExpressApplication> {
-  const environment = loadEnvironment();
-  if (
-    environment.profile !== "non-local" ||
-    environment.environmentScope !== "NON_PROD" ||
-    !environment.deployment
-  )
-    throw new Error("CORPORATE_QA_HOST_PROFILE_DENIED");
-  const config = loadWorkspaceInstallationConfig();
-  if (
-    config.tokens.issuer !== environment.identityIssuer ||
-    config.tokens.audience !== environment.identityAudience ||
-    !samePilotRef(config.session.policyRef, environment.deployment.identityPolicyRef) ||
-    config.session.browserOrigin !==
-      environment.deployment.endpoints.find((item) => item.purpose === "browser")?.url ||
-    config.session.callbackUrl !==
-      environment.deployment.endpoints.find((item) => item.purpose === "callback")?.url
-  )
-    throw new Error("CORPORATE_QA_IDENTITY_CONFIGURATION_MISMATCH");
-  const source = createWorkspaceInstallationDataSource();
+  let stage = "ENVIRONMENT";
+  let source: ReturnType<typeof createWorkspaceInstallationDataSource> | undefined;
   let telemetry: TelemetryRuntime | undefined;
   try {
+    const environment = loadEnvironment();
+    if (
+      environment.profile !== "non-local" ||
+      environment.environmentScope !== "NON_PROD" ||
+      !environment.deployment
+    )
+      throw new Error("CORPORATE_QA_HOST_PROFILE_DENIED");
+    stage = "WORKSPACE_CONFIG";
+    const config = loadWorkspaceInstallationConfig();
+    if (
+      config.tokens.issuer !== environment.identityIssuer ||
+      config.tokens.audience !== environment.identityAudience ||
+      !samePilotRef(config.session.policyRef, environment.deployment.identityPolicyRef) ||
+      config.session.browserOrigin !==
+        environment.deployment.endpoints.find((item) => item.purpose === "browser")?.url ||
+      config.session.callbackUrl !==
+        environment.deployment.endpoints.find((item) => item.purpose === "callback")?.url
+    )
+      throw new Error("CORPORATE_QA_IDENTITY_CONFIGURATION_MISMATCH");
+    stage = "DATABASE_CONFIG";
+    source = createWorkspaceInstallationDataSource();
+    stage = "DATABASE_CONNECT";
     await source.initialize();
+    stage = "SESSION_CONFIG";
     const { sessions } = workspaceInstallationSessions(source, config);
     const timeoutMs = 5000;
+    stage = "PUBLISHED_POLICIES";
     const approved = await new PublishedDeploymentReferences(
       source,
       environment.deployment,
@@ -79,14 +87,19 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       ...networkPublication.document,
       ref: networkPublication.ref,
     } as unknown as OutboundNetworkPolicy;
+    stage = "NETWORK_POLICY";
     const ca = process.env.AWP_CORPORATE_CA_PATH
       ? readFileSync(process.env.AWP_CORPORATE_CA_PATH, "utf8")
       : undefined;
     const network = new PinnedNetworkTransport(networkPolicy, ca ? { tls: { ca } } : {});
+    stage = "VAULT_CONFIG";
     const vaultConfig = loadCorporateVaultConfig(environment, approved.publications);
+    stage = "CONNECTOR_FACTORIES";
     const connectorFactories = createCorporateVaultConnectorFactories(source, network, vaultConfig);
+    stage = "SIGNING_CONFIG";
     const signingConfig = loadCorporateSigningHostConfig(environment, approved.publications);
     const signingGrants = signingConfig.projects.map((entry) => entry.grant);
+    stage = "SIGNING_CLIENT";
     const signingClient = createCorporateSigningVaultClient({
       source,
       network,
@@ -114,12 +127,14 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
         signingGrants,
       ),
     });
+    stage = "STARTUP_COMPOSITION";
     const composition = createCorporateStartupComposition({
       environment,
       network,
       connectors: connectorFactories,
       imageDigest: process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "",
     });
+    stage = "REPORT_LOCATORS";
     const reportLocatorPath = process.env.AWP_CORPORATE_REPORT_LOCATORS_PATH;
     if (!reportLocatorPath) throw new Error("CORPORATE_REPORT_LOCATORS_INVALID");
     const reportLocators = createCorporateReportLocators({
@@ -129,6 +144,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       factories: connectorFactories.factories,
       path: reportLocatorPath,
     });
+    stage = "REPORT_POLICY";
     const reportPolicyPath = process.env.AWP_CORPORATE_REPORT_POLICY_PATH;
     if (!reportPolicyPath) throw new Error("PILOT_REPORT_POLICY_CONFIGURATION_INVALID");
     const reportPolicies = new PublishedPilotReportPolicy(
@@ -136,6 +152,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       environment.deployment.inputPackageRef,
       reportPolicyPath,
     );
+    stage = "AGENT_CONFIG";
     const agentAuthority = createCorporateAgentGrantAuthority(
       source,
       loadCorporateAgentConfig(environment),
@@ -158,6 +175,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
         evidenceCrypto,
       },
     };
+    stage = "TELEMETRY_CONFIG";
     const telemetryPublication = approved.publications.find(
       (value) => value.kind === "TELEMETRY_POLICY",
     );
@@ -181,6 +199,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     )
       throw new Error("CORPORATE_TELEMETRY_POLICY_INVALID");
     const telemetryTransport = createCorporateTelemetryTransport(network);
+    stage = "TELEMETRY_START";
     const underlyingTelemetry = await startTelemetry(telemetryPolicy, {
       ...telemetryTransport,
       agentOptions: {
@@ -206,35 +225,41 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       flush: async () => await underlyingTelemetry.flush(),
       shutdown: async () => await (shutdown ??= underlyingTelemetry.shutdown()),
     };
+    stage = "QA_CONFIG";
+    const qaSource = source;
     return await bootstrapCorporateQaApplication(
       telemetry,
       { source, composition, api },
       (_connectors, deployment) => {
         const fences = new PublishedPilotFence(
-          source,
+          qaSource,
           environment.deployment!.workspaceId,
           environment.deployment!.projectIds,
         );
         const sessionFences = new PublishedPilotFence(
-          source,
+          qaSource,
           environment.deployment!.workspaceId,
           environment.deployment!.projectIds,
           "queue.work-admit",
         );
         return {
           agentAuthority,
-          commandAdmission: createCorporateCommandAdmissionAuthority(source, fences, deployment),
+          commandAdmission: createCorporateCommandAdmissionAuthority(qaSource, fences, deployment),
           sessionAdmission: createCorporateCommandAdmissionAuthority(
-            source,
+            qaSource,
             sessionFences,
             deployment,
           ),
         };
       },
+      (nextStage) => {
+        stage = nextStage;
+      },
     );
   } catch (error) {
+    reportCorporateStartupFailure(stage, error);
     await telemetry?.shutdown();
-    if (source.isInitialized) await source.destroy();
+    if (source?.isInitialized) await source.destroy();
     throw error;
   }
 }
