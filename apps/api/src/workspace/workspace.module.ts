@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   type DynamicModule,
+  ForbiddenException,
   Get,
   Header,
   Headers,
@@ -47,6 +48,7 @@ import {
   REGISTRY_HTTP_APPLICATION,
 } from "../extensions/onboarding/registry.application.ts";
 import {
+  authorizeQaApi,
   QA_DATA_SOURCE,
   QA_HTTP_IDENTITY,
   QaSessionGuard,
@@ -90,6 +92,35 @@ export class WorkspaceProjectsController {
     @Inject(WORKSPACE_SESSIONS) private readonly sessions: CorporateSessionService,
     @Inject(REGISTRY_HTTP_APPLICATION) private readonly registry: DurableRegistryHttpApplication,
   ) {}
+  @Get(":projectId/qa-permissions")
+  @Header("Cache-Control", "private, no-store")
+  async qaPermissions(
+    @Req() request: QaSessionRequest,
+    @Param("workspaceId") workspaceId: string,
+    @Param("projectId") projectId: string,
+  ) {
+    await authorizeQaApi(this.source, request, workspaceId, projectId, "project.catalog.read");
+    const permissions: string[] = [];
+    for (const permission of [
+      "qa.request.create",
+      "qa.request.confirm",
+      "work-item.read",
+      "queue.portfolio.read",
+      "queue.project.read",
+      "queue.capacity.read",
+      "queue.sla.read",
+      "queue.order.move",
+      "queue.control.approve",
+    ]) {
+      try {
+        await authorizeQaApi(this.source, request, workspaceId, projectId, permission);
+        permissions.push(permission);
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
+      }
+    }
+    return { projectId, permissions };
+  }
   @Get()
   @Header("Cache-Control", "private, no-store")
   catalog(
