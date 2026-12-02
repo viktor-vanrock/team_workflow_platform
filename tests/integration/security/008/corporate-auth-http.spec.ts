@@ -418,6 +418,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           }),
         ).toThrow("CORPORATE_IDENTITY_BINDING_INVALID");
         let bindings = createCorporateSessionBindings(configuration);
+        let jiraMissing = false;
         let storageReads = 0;
         const artifactStorage = {
           stream: async () => {
@@ -482,31 +483,34 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   [{ workspaceId: workspace, projectId: project }],
                   {
                     intake: {
-                      load: async () => ({
-                        bindingRef: { id: qaBindingId, version: 1 },
-                        profileRef: { id: qaProfileId, version: 1 },
-                        projectContextId: qaContextId,
-                        authorityScopeKey: "fixture.qa",
-                        commandIdentity: async ({ sourceId }: { sourceId: string }) => ({
-                          commandId: sourceId,
-                          effectIdempotencyKey: `awp:effect:${sourceId}`,
-                        }),
-                        responseChannels: {
-                          resolve: async ({
-                            requester,
-                            evaluatedAt,
-                          }: {
-                            requester: typeof actor;
-                            evaluatedAt: string;
-                          }) => ({
-                            state: "MISSING",
-                            requesterPrincipal: requester,
-                            resolutionPolicyRef: semanticRef,
-                            evaluatedAt,
-                            missingReasonCode: "REQUESTER_RESPONSE_CHANNEL_MISSING",
+                      load: async () => {
+                        if (jiraMissing) throw new Error("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+                        return {
+                          bindingRef: { id: qaBindingId, version: 1 },
+                          profileRef: { id: qaProfileId, version: 1 },
+                          projectContextId: qaContextId,
+                          authorityScopeKey: "fixture.qa",
+                          commandIdentity: async ({ sourceId }: { sourceId: string }) => ({
+                            commandId: sourceId,
+                            effectIdempotencyKey: `awp:effect:${sourceId}`,
                           }),
-                        },
-                      }),
+                          responseChannels: {
+                            resolve: async ({
+                              requester,
+                              evaluatedAt,
+                            }: {
+                              requester: typeof actor;
+                              evaluatedAt: string;
+                            }) => ({
+                              state: "MISSING",
+                              requesterPrincipal: requester,
+                              resolutionPolicyRef: semanticRef,
+                              evaluatedAt,
+                              missingReasonCode: "REQUESTER_RESPONSE_CHANNEL_MISSING",
+                            }),
+                          },
+                        };
+                      },
                     },
                     agentAuthority: {
                       resolve: async () => {
@@ -874,6 +878,40 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           "UPDATE project_entitlements SET permissions=permissions || '[\"qa.request.confirm\"]'::jsonb WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3 AND effect='ALLOW'",
           [workspace, project, human],
         );
+        jiraMissing = true;
+        for (let retry = 0; retry < 2; retry++) {
+          const denied = await api(
+            `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
+            {
+              method: "POST",
+              headers: {
+                cookie,
+                origin,
+                "x-csrf-token": session.csrfToken,
+                "idempotency-key": `qa-ui:${createdQaDraftBody.draftId}`,
+                "content-type": "application/json",
+              },
+              body: "{}",
+            },
+          );
+          expect(denied.status).toBe(409);
+          expect(await denied.json()).toMatchObject({
+            code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED",
+            draftId: createdQaDraftBody.draftId,
+          });
+        }
+        expect(
+          await source.query("SELECT state FROM intake_drafts WHERE id=$1", [
+            createdQaDraftBody.draftId,
+          ]),
+        ).toEqual([{ state: "DRAFT" }]);
+        expect(
+          await source.query(
+            "SELECT id FROM connector_commands WHERE payload #>> '{metadata,source,intakeDraftId}'=$1",
+            [createdQaDraftBody.draftId],
+          ),
+        ).toHaveLength(0);
+        jiraMissing = false;
         const confirmationHeaders = {
           cookie,
           origin,

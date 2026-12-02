@@ -51,7 +51,7 @@ export class CorporateQaClient {
       throw new CorporateQaClientError("LOGIN_REQUIRED");
     }
     if (response.status === 403) throw new CorporateQaClientError("ACCESS_DENIED");
-    if (!response.ok) throw new CorporateQaClientError("UNAVAILABLE");
+    if (!response.ok && response.status !== 409) throw new CorporateQaClientError("UNAVAILABLE");
     return response;
   }
 

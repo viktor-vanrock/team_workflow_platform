@@ -24,6 +24,8 @@ export interface QaBrowserApiContext {
   readonly accessToken: string;
   readonly workspaceId: string;
   readonly projectId: string;
+  readonly request?: (path: string, init?: RequestInit) => Promise<Response>;
+  readonly draftStorageKey?: string;
 }
 
 interface DraftState {
@@ -71,9 +73,9 @@ async function qaFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${context.accessToken}`);
+  if (!context.request) headers.set("authorization", `Bearer ${context.accessToken}`);
   headers.set("content-type", "application/json");
-  return await fetch(`${context.apiUrl}${path}`, { ...init, headers });
+  return await (context.request ?? fetch)(`${context.apiUrl}${path}`, { ...init, headers });
 }
 
 const requestDescriptions: Readonly<Record<QaRequestKind, string>> = {
@@ -120,9 +122,27 @@ export function QaRequesterIntake({
   const [historicalSessionId, setHistoricalSessionId] = useState("");
   const [historicalVersion, setHistoricalVersion] = useState("");
   const [historicalHash, setHistoricalHash] = useState("");
-  const [draft, setDraft] = useState<DraftState>();
-  const [snapshot, setSnapshot] = useState<RequestSnapshot>();
-  const [phase, setPhase] = useState<IntakePhase>("editing");
+  const [saved] = useState(() => {
+    if (!context.draftStorageKey) return undefined;
+    try {
+      const raw = sessionStorage.getItem(context.draftStorageKey);
+      if (!raw || raw.length > 30_000) return undefined;
+      const value = JSON.parse(raw) as { draft?: DraftState; snapshot?: RequestSnapshot };
+      if (
+        !value.draft ||
+        typeof value.draft.draftId !== "string" ||
+        !value.snapshot ||
+        typeof value.snapshot.title !== "string"
+      )
+        return undefined;
+      return value;
+    } catch {
+      return undefined;
+    }
+  });
+  const [draft, setDraft] = useState<DraftState | undefined>(saved?.draft);
+  const [snapshot, setSnapshot] = useState<RequestSnapshot | undefined>(saved?.snapshot);
+  const [phase, setPhase] = useState<IntakePhase>(saved ? "review" : "editing");
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [notice, setNotice] = useState("");
   const [isError, setIsError] = useState(false);
@@ -149,36 +169,45 @@ export function QaRequesterIntake({
     () => `/api/v1/workspaces/${context.workspaceId}/projects/${context.projectId}`,
     [context.projectId, context.workspaceId],
   );
-  const acceptStatus = useCallback((current: Record<string, unknown>) => {
-    if (!live.current) return;
-    setStatus(current);
-    if (
-      (current.command_state === "CONFIRMED" || current.state === "CONFIRMED") &&
-      current.work_item_id
-    ) {
-      const id = String(current.work_item_id);
-      setPhase("confirmed");
-      setPolling(false);
-      setIsError(false);
-      setNotice(
-        "Запрос появился в проекте. Откройте его, чтобы следить за проверками и результатом.",
-      );
-      if (confirmedId.current !== id) {
-        confirmedId.current = id;
-        changeCallback.current?.();
+  const acceptStatus = useCallback(
+    (current: Record<string, unknown>) => {
+      if (!live.current) return;
+      setStatus(current);
+      if (
+        (current.command_state === "CONFIRMED" || current.state === "CONFIRMED") &&
+        current.work_item_id
+      ) {
+        const id = String(current.work_item_id);
+        setPhase("confirmed");
+        if (context.draftStorageKey)
+          try {
+            sessionStorage.removeItem(context.draftStorageKey);
+          } catch {
+            /* Optional storage. */
+          }
+        setPolling(false);
+        setIsError(false);
+        setNotice(
+          "Запрос появился в проекте. Откройте его, чтобы следить за проверками и результатом.",
+        );
+        if (confirmedId.current !== id) {
+          confirmedId.current = id;
+          changeCallback.current?.();
+        }
+      } else if (
+        ["FAILED", "REJECTED", "CANCELLED", "EXPIRED", "AMBIGUOUS", "DEAD_LETTER"].includes(
+          String(current.command_state),
+        )
+      ) {
+        setPolling(false);
+        setIsError(true);
+        setNotice(
+          "Система не подтвердила создание запроса. Данные черновика сохранены. Проверьте состояние или передайте сведения из раздела «Технические детали» администратору.",
+        );
       }
-    } else if (
-      ["FAILED", "REJECTED", "CANCELLED", "EXPIRED", "AMBIGUOUS", "DEAD_LETTER"].includes(
-        String(current.command_state),
-      )
-    ) {
-      setPolling(false);
-      setIsError(true);
-      setNotice(
-        "Система не подтвердила создание запроса. Данные черновика сохранены. Проверьте состояние или передайте сведения из раздела «Технические детали» администратору.",
-      );
-    }
-  }, []);
+    },
+    [context.draftStorageKey],
+  );
   const refreshStatus = useCallback(
     async (signal?: AbortSignal) => {
       if (!draft) return;
@@ -278,6 +307,15 @@ export function QaRequesterIntake({
       if (!live.current) return;
       setDraft(created);
       setSnapshot(saved);
+      if (context.draftStorageKey)
+        try {
+          sessionStorage.setItem(
+            context.draftStorageKey,
+            JSON.stringify({ draft: created, snapshot: saved }),
+          );
+        } catch {
+          /* Draft remains on the server. */
+        }
       setStatus(undefined);
       setPhase("review");
     } catch {
@@ -305,7 +343,18 @@ export function QaRequesterIntake({
         `${base}/intake-drafts/${draft.draftId}/qa-confirmation`,
         { method: "POST", headers: { "idempotency-key": `qa-ui:${draft.draftId}` }, body: "{}" },
       );
-      if (!response.ok) throw new Error(String(response.status));
+      if (!response.ok) {
+        const result = (await response.json().catch(() => ({}))) as { code?: string };
+        if (result.code === "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED") {
+          if (live.current) {
+            setPhase("review");
+            setIsError(true);
+            setNotice("Jira не подключена, запрос сохранён как черновик");
+          }
+          return;
+        }
+        throw new Error(String(response.status));
+      }
       const result = (await response.json()) as Record<string, unknown>;
       if (!live.current) return;
       if (result.state === "CONFIRMED" && result.workItemId)
@@ -596,6 +645,12 @@ export function QaRequesterIntake({
                 <Button
                   disabled={busy}
                   onClick={() => {
+                    if (context.draftStorageKey)
+                      try {
+                        sessionStorage.removeItem(context.draftStorageKey);
+                      } catch {
+                        /* Optional storage. */
+                      }
                     setDraft(undefined);
                     setSnapshot(undefined);
                     setNotice("");

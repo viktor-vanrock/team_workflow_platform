@@ -126,3 +126,56 @@ test("QA menu, direct links, refresh, OIDC returns and expired sessions", async 
   await page.waitForTimeout(300);
   expect(logins).toBe(before);
 });
+
+test("missing Jira keeps the same draft across retries and refresh", async ({ page }) => {
+  let drafts = 0;
+  const keys: string[] = [];
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        principalId: "user",
+        subject: "user",
+        csrfToken: "a".repeat(43),
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+      },
+    }),
+  );
+  await page.route("**/api/v1/access/me", (route) =>
+    route.fulfill({
+      json: {
+        status: "ACTIVE",
+        platformPermissions: [],
+        memberships: [
+          { workspaceId: "w", workspaceName: "QA", roleKeys: ["requester"], state: "ACTIVE" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/workspaces/w/projects{,/**,?*}", (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("qa-permissions"))
+      return route.fulfill({
+        json: { projectId: "p", permissions: ["qa.request.create", "qa.request.confirm"] },
+      });
+    return route.fulfill({ json: { items: [{ id: "p", key: "PROJ" }] } });
+  });
+  await page.route("**/qa-api/api/v1/workspaces/w/projects/p/**", (route) => {
+    expect(route.request().headers().authorization).toBeUndefined();
+    expect(route.request().headers()["x-csrf-token"]).toBe("a".repeat(43));
+    if (route.request().url().endsWith("/qa/intake")) {
+      drafts++;
+      return route.fulfill({ json: { draftId: "draft-1", state: "DRAFT", resourceVersion: 1 } });
+    }
+    keys.push(route.request().headers()["idempotency-key"] ?? "");
+    return route.fulfill({ status: 409, json: { code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED" } });
+  });
+  await page.goto(`${origin}/qa/new?project=p`);
+  await page.getByLabel("Название", { exact: true }).fill("Проверить сценарий");
+  await page.getByRole("button", { name: "Проверить запрос" }).click();
+  await page.getByRole("button", { name: "Отправить запрос" }).click();
+  await expect(page.getByText("Jira не подключена, запрос сохранён как черновик")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Отправить запрос" }).click();
+  await expect(page.getByText("Jira не подключена, запрос сохранён как черновик")).toBeVisible();
+  expect(drafts).toBe(1);
+  expect(keys).toEqual(["qa-ui:draft-1", "qa-ui:draft-1"]);
+});

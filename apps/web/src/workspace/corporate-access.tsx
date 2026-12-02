@@ -16,7 +16,10 @@ import { ProjectCatalogRoute } from "../routes/projects/project-catalog.tsx";
 import { ProjectCreateRoute } from "../routes/projects/project-create.tsx";
 import { ProjectDialogueRoute } from "../routes/projects/project-dialogue.tsx";
 import { ProjectEditRoute } from "../routes/projects/project-edit.tsx";
+import { QaWorkItemDetailRoute } from "../routes/qa/qa-work-item-detail.tsx";
+import { QueueWorkspaceRoute } from "../routes/qa/queue-workspace.tsx";
 import { AccessAdministration } from "./access-administration.tsx";
+import { CommonRequests } from "./common-requests.tsx";
 import { CorporateQaClient } from "./corporate-qa-client.ts";
 import { CorporateQaError } from "./corporate-qa-error.tsx";
 import {
@@ -70,6 +73,10 @@ export function CorporateAccessApp() {
         },
       ),
     [session?.csrfToken],
+  );
+  const qaRequest = useCallback(
+    (path: string, init?: RequestInit) => qaClient.request(path, init),
+    [qaClient],
   );
   const refresh = useCallback(async () => {
     setError("");
@@ -168,6 +175,7 @@ export function CorporateAccessApp() {
             project.permissions.includes(qaRoute.permission),
         )
       : canOpenQa(qaRoute.permission));
+  const selectedQaProject = qaProjects?.find((project) => project.projectId === selectedProject);
   const editing = /^\/projects\/([^/]+)\/edit$/u.exec(path);
   const projectsPage = path === "/projects" || path === "/projects/new" || !!editing;
   const login = async (stepUp = false) => {
@@ -262,6 +270,14 @@ export function CorporateAccessApp() {
                   </Button>
                 ))}
             </Box>
+            {qaRoute && canOpenCurrentQa && !qaError && (
+              <Stack direction="row" sx={{ alignItems: "center", gap: 2 }}>
+                <Typography component="h2" variant="h5">
+                  {qaRoute.label}
+                </Typography>
+                <Button onClick={() => void login(true)}>Подтвердить вход</Button>
+              </Stack>
+            )}
             {qaRoute ? (
               qaError ? (
                 <CorporateQaError error={qaError} />
@@ -271,15 +287,65 @@ export function CorporateAccessApp() {
                 <Alert severity="warning">
                   Нет доступа к этому разделу. Обратитесь к администратору.
                 </Alert>
-              ) : (
-                <Stack spacing={2}>
-                  <Typography component="h2" variant="h5">
-                    {qaRoute.label}
-                  </Typography>
-                  <Alert severity="info">Раздел QA готовится к подключению.</Alert>
-                  <Button onClick={() => void login(true)}>Подтвердить вход</Button>
-                </Stack>
-              )
+              ) : path === "/qa/new" ? (
+                selectedQaProject && workspace ? (
+                  <QaWorkItemDetailRoute
+                    apiUrl="/qa-api"
+                    accessToken=""
+                    request={qaRequest}
+                    workspaceId={workspace.workspaceId}
+                    projectId={selectedQaProject.projectId}
+                    projectLabel={selectedQaProject.projectKey}
+                    permissions={selectedQaProject.permissions}
+                    draftStorageKey={`awp:qa-draft:${session.principalId}:${workspace.workspaceId}:${selectedQaProject.projectId}`}
+                    view="create"
+                    onOpenRequest={(id) => {
+                      window.location.href = `/qa/requests?project=${encodeURIComponent(selectedQaProject.projectId)}&request=${encodeURIComponent(id)}`;
+                    }}
+                  />
+                ) : (
+                  <Stack spacing={2}>
+                    <Typography>Выберите проект нового запроса.</Typography>
+                    {qaProjects
+                      ?.filter((project) => project.permissions.includes("qa.request.create"))
+                      .map((project) => (
+                        <Button
+                          key={project.projectId}
+                          href={`/qa/new?project=${encodeURIComponent(project.projectId)}`}
+                        >
+                          {project.projectKey}
+                        </Button>
+                      ))}
+                  </Stack>
+                )
+              ) : path === "/qa/requests" && workspace ? (
+                <CommonRequests
+                  apiUrl="/qa-api"
+                  accessToken=""
+                  request={qaRequest}
+                  workspaceId={workspace.workspaceId}
+                  projects={qaProjects ?? []}
+                  {...(selectedProject ? { projectId: selectedProject } : {})}
+                  {...(new URLSearchParams(window.location.search).get("request")
+                    ? { requestId: new URLSearchParams(window.location.search).get("request")! }
+                    : {})}
+                  navigate={(url) => {
+                    window.location.href = url;
+                  }}
+                />
+              ) : workspace ? (
+                <QueueWorkspaceRoute
+                  apiUrl="/qa-api"
+                  accessToken=""
+                  request={qaRequest}
+                  workspaceId={workspace.workspaceId}
+                  projectId=""
+                  projects={qaProjects ?? []}
+                  permissions={[
+                    ...new Set((qaProjects ?? []).flatMap((project) => project.permissions)),
+                  ]}
+                />
+              ) : null
             ) : path === "/projects/hermes" ? (
               workspace?.roleKeys.some((role) =>
                 ["requester", "super-administrator"].includes(role),

@@ -17,6 +17,7 @@ export interface QueueWorkspaceRouteProps {
   readonly projectId: string;
   readonly projects?: readonly WorkspaceProject[];
   readonly permissions?: readonly string[];
+  readonly request?: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
 type ScopeMode = "PROJECT" | "AUTHORIZED_PORTFOLIO";
@@ -61,8 +62,8 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
         for (;;) {
           const query = new URLSearchParams({ pageSize: "100" });
           if (cursor) query.set("cursor", cursor);
-          const response = await fetch(`${endpoint(mode)}?${query}`, {
-            headers: { authorization: `Bearer ${props.accessToken}` },
+          const response = await (props.request ?? fetch)(`${endpoint(mode)}?${query}`, {
+            headers: props.request ? {} : { authorization: `Bearer ${props.accessToken}` },
             signal: controller.signal,
           });
           if (response.status === 409 && cursor) break;
@@ -102,7 +103,7 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
     } finally {
       if (sequence === requestSequence.current && !controller.signal.aborted) setBusy(false);
     }
-  }, [endpoint, mode, props.accessToken]);
+  }, [endpoint, mode, props.accessToken, props.request]);
 
   const cancelPending = useCallback(() => {
     requestSequence.current++;
@@ -137,10 +138,10 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
       setBusy(true);
       try {
         const url = `${endpoint(mode)}/order-overrides`;
-        const response = await fetch(url, {
+        const response = await (props.request ?? fetch)(url, {
           method: "POST",
           headers: {
-            authorization: `Bearer ${props.accessToken}`,
+            ...(props.request ? {} : { authorization: `Bearer ${props.accessToken}` }),
             "content-type": "application/json",
             "idempotency-key": crypto.randomUUID(),
             "if-match": `"${page.orderState.resourceVersion}"`,
@@ -186,7 +187,7 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
         setBusy(false);
       }
     },
-    [endpoint, load, mode, page, props.accessToken],
+    [endpoint, load, mode, page, props.accessToken, props.request],
   );
 
   const pending =

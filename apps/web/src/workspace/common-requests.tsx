@@ -16,6 +16,7 @@ import { requestHref, useWorkspaceSubjects } from "./subjects.ts";
 export function CommonRequests(props: {
   apiUrl: string;
   accessToken: string;
+  request?: (path: string, init?: RequestInit) => Promise<Response>;
   workspaceId: string;
   projects: readonly WorkspaceProject[];
   requestId?: string;
