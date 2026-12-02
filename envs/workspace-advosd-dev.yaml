@@ -84,6 +84,7 @@ configMap:
     PORT: "3000"
     AWP_AUTH_CALLBACK_DIAGNOSTICS: dev
     AWP_SUPERADMIN_ENVIRONMENT: dev
+    AWP_STEPUP_RELAXED_DEV: "true"
     TSX_TSCONFIG_PATH: /workspace/tsconfig.base.json
     npm_config_verify_deps_before_run: "false"
     AWP_HERMES_URL: http://hermes:3020

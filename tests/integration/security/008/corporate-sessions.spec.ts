@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type CorporateSessionPolicy,
@@ -136,6 +136,8 @@ describe("008 server-side code/PKCE sessions", () => {
     );
   }
   afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await fixture.stop();
   });
   async function flow(options: { session?: string; csrf?: string; stepUp?: boolean } = {}) {
@@ -296,6 +298,45 @@ describe("008 server-side code/PKCE sessions", () => {
     expect(result.cookie).not.toBe(initial.cookie);
     await expect(service.session(request(initial.cookie))).rejects.toThrow();
     expect((await service.session(request(cookieValue(result.cookie)))).stepUpAt).toBeDefined();
+  });
+  it("relaxes only ACR and AMR for the explicit dev flags while retaining auth time checks", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const initial = await login();
+    const info = await service.session(request(initial.cookie));
+    fixture.state.acr = "0";
+    fixture.state.amr = [];
+    const attempt = () => flow({ session: initial.cookie, csrf: info.csrfToken, stepUp: true });
+    vi.stubEnv("AWP_STEPUP_RELAXED_DEV", undefined);
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", undefined);
+    const withoutFlags = await attempt();
+    await expect(service.callback(withoutFlags.request, withoutFlags.query)).rejects.toThrow(
+      "CORPORATE_SESSION_DENIED",
+    );
+    for (const [flag, environment] of [
+      ["false", "dev"],
+      ["true", "production"],
+      ["true", "dev"],
+    ]) {
+      vi.stubEnv("AWP_STEPUP_RELAXED_DEV", flag!);
+      vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", environment!);
+      const started = await attempt();
+      if (environment !== "dev" || flag !== "true") {
+        await expect(service.callback(started.request, started.query)).rejects.toThrow(
+          "CORPORATE_SESSION_DENIED",
+        );
+      } else {
+        fixture.state.authAge = 120;
+        await expect(service.callback(started.request, started.query)).rejects.toThrow(
+          "CORPORATE_SESSION_DENIED",
+        );
+        expect(warning).not.toHaveBeenCalled();
+        fixture.state.authAge = 0;
+        const fresh = await attempt();
+        const result = await service.callback(fresh.request, fresh.query);
+        expect((await service.session(request(cookieValue(result.cookie)))).stepUpAt).toBeDefined();
+        expect(warning).toHaveBeenCalledExactlyOnceWith("STEPUP_RELAXED_DEV_USED");
+      }
+    }
   });
   it("rejects tampered encrypted state and changed policy pins", async () => {
     const result = await login();
