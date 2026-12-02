@@ -1,6 +1,7 @@
 import "../../../../apps/api/node_modules/reflect-metadata/Reflect.js";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 
 import { describe, expect, it } from "vitest";
@@ -52,6 +53,7 @@ import {
 } from "../../../../apps/api/src/extensions/queue/queue.controller.ts";
 import { QUEUE_HTTP_AUTHORITY } from "../../../../apps/api/src/extensions/queue/queue-http-authority.ts";
 import { QueuePoliciesController } from "../../../../apps/api/src/extensions/queue/queue-policies.controller.ts";
+import { createQaProxy } from "../../../../apps/api/src/workspace/qa-proxy.ts";
 import {
   publishQaProjectContext,
   qaCompetencyManifestV13,
@@ -739,6 +741,34 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           requestKind: "feature-validation",
           requestedClassificationKey: "INTERNAL",
         });
+        const workspaceSessions = createCorporateSessionBindings(configuration).sessions;
+        const proxyHandler = createQaProxy(origin, workspaceSessions);
+        const proxyServer = createHttpServer((request, reply) => {
+          void proxyHandler(request, reply);
+        });
+        await new Promise<void>((resolve) => {
+          proxyServer.listen(0, "127.0.0.1", resolve);
+        });
+        try {
+          const proxyPort = (proxyServer.address() as { port: number }).port;
+          const proxied = await fetch(`http://127.0.0.1:${proxyPort}/qa-api${qaPath}/qa/intake`, {
+            method: "POST",
+            headers: {
+              cookie,
+              origin,
+              "x-csrf-token": session.csrfToken,
+              "content-type": "application/json",
+            },
+            body: qaDraftBody,
+          });
+          expect(proxied.status).toBe(201);
+          expect(((await proxied.json()) as { draftId: string }).draftId).toBeTruthy();
+          expect(proxied.headers.get("set-cookie")).toBeNull();
+        } finally {
+          await new Promise<void>((resolve) => {
+            proxyServer.close(() => resolve());
+          });
+        }
         expect(
           (
             await api(`${qaPath}/qa/intake`, {

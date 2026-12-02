@@ -88,6 +88,7 @@ configMap:
     TSX_TSCONFIG_PATH: /workspace/tsconfig.base.json
     npm_config_verify_deps_before_run: "false"
     AWP_HERMES_URL: http://hermes:3020
+    AWP_QA_API_ORIGIN: http://qa-api:3000
     AWP_HERMES_TOKEN_PATH: /vault/secrets/hermes_token
     AWP_WORKSPACE_CONFIG_PATH: /vault/secrets/workspace_config
     AWP_WORKSPACE_DATABASE_URL_FILE: /vault/secrets/database_url

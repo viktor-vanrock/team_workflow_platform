@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createQaProxy } from "../../../../apps/api/src/workspace/qa-proxy.ts";
 import {
   type CorporateSessionPolicy,
   CorporateSessionService,
@@ -298,6 +301,91 @@ describe("008 server-side code/PKCE sessions", () => {
     expect(result.cookie).not.toBe(initial.cookie);
     await expect(service.session(request(initial.cookie))).rejects.toThrow();
     expect((await service.session(request(cookieValue(result.cookie)))).stepUpAt).toBeDefined();
+  });
+  it("shares a verified session through the restricted QA proxy and preserves CSRF", async () => {
+    const initial = await login();
+    const info = await service.session(request(initial.cookie));
+    const qaSessions = makeService();
+    let forwarded = false;
+    const upstream = createServer((req, res) => {
+      void qaSessions
+        .interactionSession({ headers: req.headers, method: req.method ?? "" })
+        .then(() => {
+          forwarded = true;
+          expect(req.url).toBe("/api/v1/workspaces/w/projects/p/qa/intake");
+          expect(req.headers["x-forwarded-for"]).toBeUndefined();
+          res.setHeader("set-cookie", "awp-session=untrusted");
+          res.end("ok");
+        })
+        .catch(() => {
+          res.writeHead(401);
+          res.end();
+        });
+    });
+    await new Promise<void>((resolve) => {
+      upstream.listen(0, "127.0.0.1", resolve);
+    });
+    const handler = createQaProxy(
+      `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+      service,
+    );
+    const proxy = createServer((req, res) => {
+      void handler(req, res);
+    });
+    await new Promise<void>((resolve) => {
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const base = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+      const path = "/qa-api/api/v1/workspaces/w/projects/p/qa/intake";
+      const headers = {
+        cookie: initial.cookie,
+        origin: policy.browserOrigin,
+        "x-csrf-token": info.csrfToken,
+        "x-forwarded-for": "attacker",
+      };
+      const response = await fetch(base + path, { method: "POST", headers, body: "{}" });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(forwarded).toBe(true);
+      expect(
+        (
+          await fetch(base + path, {
+            method: "POST",
+            headers: { ...headers, "x-csrf-token": "wrong" },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(base + path, {
+            method: "POST",
+            headers: { ...headers, origin: "https://attacker.example" },
+          })
+        ).status,
+      ).toBe(401);
+      expect((await fetch(base + "/qa-api/api/v1/auth/session", { headers })).status).toBe(404);
+      expect(
+        (await fetch(base + path, { method: "POST", headers, body: "x".repeat(256 * 1024 + 1) }))
+          .status,
+      ).toBe(413);
+      await new Promise<void>((resolve) => {
+        upstream.close(() => resolve());
+      });
+      const unavailable = await fetch(base + path, { method: "POST", headers, body: "{}" });
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ code: "QA_API_UNAVAILABLE" });
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => {
+          proxy.close(() => resolve());
+        }),
+        new Promise<void>((resolve) => {
+          if (upstream.listening) upstream.close(() => resolve());
+          else resolve();
+        }),
+      ]);
+    }
   });
   it("relaxes only ACR and AMR for the explicit dev flags while retaining auth time checks", async () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
