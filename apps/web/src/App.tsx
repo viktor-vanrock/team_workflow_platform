@@ -30,7 +30,17 @@ export function App() {
   const path = window.location.pathname;
   if (
     webEnvironment.VITE_AWP_AUTH_MODE === "corporate" &&
-    (["/", "/access", "/admin/users", "/projects", "/projects/new"].includes(path) ||
+    ([
+      "/",
+      "/access",
+      "/admin/users",
+      "/projects",
+      "/projects/new",
+      "/projects/hermes",
+      "/qa/new",
+      "/qa/requests",
+      "/qa/queue",
+    ].includes(path) ||
       /^\/projects\/[^/]+\/edit$/u.test(path))
   )
     return <CorporateAccessApp />;

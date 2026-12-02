@@ -16,7 +16,7 @@ export class CorporateQaClient {
   constructor(
     private readonly csrfToken: () => string | undefined,
     private readonly onLoginRequired: () => void,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = (...args) => fetch(...args),
   ) {}
 
   async request(path: string, init: RequestInit = {}): Promise<Response> {

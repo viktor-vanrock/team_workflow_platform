@@ -65,6 +65,9 @@ export async function bootstrapWorkspaceApplication(env = process.env) {
       "/projects",
       "/projects/new",
       "/projects/hermes",
+      "/qa/new",
+      "/qa/requests",
+      "/qa/queue",
       "/projects/:projectId/edit",
     ])
       app
