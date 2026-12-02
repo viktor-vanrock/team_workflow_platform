@@ -182,15 +182,30 @@ export class PinnedOidcTokenVerifier {
       );
       if (expected.stepUp) {
         const at = Math.floor((this.transport.clock ?? Date.now)() / 1000);
-        if (value.authTime === undefined) throw new Error("OIDC_DIAG_AUTH_TIME_MISSING");
-        if (value.authTime < expected.authenticationStartedAt - this.policy.clockToleranceSeconds ||
-            value.authTime > at + this.policy.clockToleranceSeconds ||
-            at - value.authTime > expected.stepUp.maximumAgeSeconds)
-          throw new Error("OIDC_DIAG_AUTH_TIME_INVALID");
-        if (!value.acr) throw new Error("OIDC_DIAG_ACR_MISSING");
-        if (!expected.stepUp.acrValues.includes(value.acr)) throw new Error("OIDC_DIAG_ACR_MISMATCH");
-        if (!expected.stepUp.amrValues.every((method) => value.amr.includes(method)))
-          throw new Error("OIDC_DIAG_AMR_MISMATCH");
+        const authTimePresent = value.authTime !== undefined;
+        const authTimeValid = authTimePresent &&
+          value.authTime! >= expected.authenticationStartedAt - this.policy.clockToleranceSeconds &&
+          value.authTime! <= at + this.policy.clockToleranceSeconds &&
+          at - value.authTime! <= expected.stepUp.maximumAgeSeconds;
+        const code = !authTimePresent ? "OIDC_DIAG_AUTH_TIME_MISSING"
+          : !authTimeValid ? "OIDC_DIAG_AUTH_TIME_INVALID"
+          : !value.acr ? "OIDC_DIAG_ACR_MISSING"
+          : !expected.stepUp.acrValues.includes(value.acr) ? "OIDC_DIAG_ACR_MISMATCH"
+          : !expected.stepUp.amrValues.every((method) => value.amr.includes(method)) ? "OIDC_DIAG_AMR_MISMATCH"
+          : undefined;
+        if (code) {
+          const error = new Error(code) as Error & { diagnosticValues?: unknown };
+          const safe = (v: string) => /^[a-zA-Z0-9_.:/-]{1,100}$/u.test(v);
+          if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+              expected.stepUp.acrValues.every(safe) && expected.stepUp.amrValues.every(safe) &&
+              (!value.acr || safe(value.acr)) && value.amr.every(safe))
+            error.diagnosticValues = {
+              expectedAcr: expected.stepUp.acrValues, actualAcr: value.acr ?? null,
+              expectedAmr: expected.stepUp.amrValues, actualAmr: value.amr,
+              authTimePresent, authTimeValid,
+            };
+          throw error;
+        }
       }
       return value;
     } catch (error) {
