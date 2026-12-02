@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   Alert,
-  Box,
   Button,
   Card,
   CardContent,
@@ -27,6 +26,8 @@ import {
   saveCorporateReturn,
   takeCorporateReturn,
 } from "./corporate-qa-navigation.ts";
+import { accessSection, sections } from "./navigation.ts";
+import { WorkspaceLayout } from "./workspace-layout.tsx";
 
 interface OwnAccess {
   displayName: string;
@@ -203,19 +204,44 @@ export function CorporateAccessApp() {
     }
   };
   const isAdmin = !!access?.platformPermissions.includes("platform.users.read");
+  const corporatePaths = new Set([
+    "/",
+    "/qa/new",
+    "/qa/requests",
+    "/qa/queue",
+    "/projects",
+    "/projects/hermes",
+  ]);
+  const menuItems = session
+    ? sections.filter((section) => {
+        if (!corporatePaths.has(section.path)) return false;
+        if (section.path === "/") return true;
+        if (section.path === "/projects") return !!workspace;
+        if (section.path === "/projects/hermes")
+          return !!workspace?.roleKeys.some((role) =>
+            ["requester", "super-administrator"].includes(role),
+          );
+        const route = corporateQaRoutes.find((item) => item.path === section.path);
+        return !!route && canOpenQa(route.permission);
+      })
+    : [];
+  const items = isAdmin && session ? [...menuItems, accessSection] : menuItems;
+  const currentLabel =
+    items.find((item) => item.path === path)?.label ??
+    (path === "/access" ? "Обзор" : projectsPage ? "Проекты" : "Рабочая область QA");
   return (
-    <Box component="main" sx={{ maxWidth: 1400, mx: "auto", p: { xs: 2, md: 4 } }}>
+    <WorkspaceLayout
+      path={path === "/access" ? "/" : path}
+      crumbs={[{ label: currentLabel }]}
+      items={items}
+      badgeLabel={workspace?.workspaceName ?? "QA КОМАНДА"}
+      headerActions={
+        session ? (
+          <Typography variant="caption">{access?.displayName ?? session.subject}</Typography>
+        ) : undefined
+      }
+    >
       <Stack spacing={3}>
-        <Box component="nav" aria-label="Хлебные крошки">
-          <a href="/access">Моя область</a>
-          {projectsPage && (
-            <>
-              {" "}
-              / <a href="/projects">Проекты</a>
-            </>
-          )}
-          {window.location.pathname === "/admin/users" && " / Пользователи и доступы"}
-        </Box>
         <Typography component="h1" variant="h3">
           {window.location.pathname === "/admin/users"
             ? "Пользователи и доступы"
@@ -261,15 +287,6 @@ export function CorporateAccessApp() {
                 Выйти
               </Button>
             </Stack>
-            <Box component="nav" aria-label="Разделы QA">
-              {corporateQaRoutes
-                .filter((route) => canOpenQa(route.permission))
-                .map((route) => (
-                  <Button key={route.path} href={route.path}>
-                    {route.label}
-                  </Button>
-                ))}
-            </Box>
             {qaRoute && canOpenCurrentQa && !qaError && (
               <Stack direction="row" sx={{ alignItems: "center", gap: 2 }}>
                 <Typography component="h2" variant="h5">
@@ -496,6 +513,6 @@ export function CorporateAccessApp() {
           </>
         )}
       </Stack>
-    </Box>
+    </WorkspaceLayout>
   );
 }

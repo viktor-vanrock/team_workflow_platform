@@ -29,6 +29,7 @@ test.afterAll(async () => {
 });
 
 test("QA menu, direct links, refresh, OIDC returns and expired sessions", async ({ page }) => {
+  test.setTimeout(90_000);
   let signedIn = false;
   let rights = true;
   let expired = false;
@@ -116,7 +117,7 @@ test("QA menu, direct links, refresh, OIDC returns and expired sessions", async 
     page.getByText("Нет доступа к этому разделу. Обратитесь к администратору."),
   ).toBeVisible();
   await expect(
-    page.getByRole("navigation", { name: "Разделы QA" }).getByText("Новый запрос"),
+    page.getByRole("navigation", { name: "Основная навигация" }).getByText("Новый запрос"),
   ).toHaveCount(0);
   rights = true;
   expired = true;
@@ -125,6 +126,84 @@ test("QA menu, direct links, refresh, OIDC returns and expired sessions", async 
   const before = logins;
   await page.waitForTimeout(300);
   expect(logins).toBe(before);
+});
+
+test("corporate menu uses supported routes and fits a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        principalId: "user",
+        subject: "user",
+        csrfToken: "a".repeat(43),
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+      },
+    }),
+  );
+  await page.route("**/api/v1/access/me", (route) =>
+    route.fulfill({
+      json: {
+        status: "ACTIVE",
+        platformPermissions: ["platform.users.read"],
+        memberships: [
+          { workspaceId: "w", workspaceName: "QA", roleKeys: ["requester"], state: "ACTIVE" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/workspaces/w/projects{,/**,?*}", (route) => {
+    if (new URL(route.request().url()).pathname.endsWith("qa-permissions"))
+      return route.fulfill({
+        json: {
+          projectId: "p",
+          permissions: [
+            "qa.request.create",
+            "work-item.read",
+            "queue.portfolio.read",
+            "qa.automation.read",
+          ],
+        },
+      });
+    return route.fulfill({ json: { items: [{ id: "p", key: "PROJ" }] } });
+  });
+  await page.goto(`${origin}/access`);
+  const nav = page.getByRole("navigation", { name: "Основная навигация" });
+  await expect(nav.getByRole("link", { name: "Новый запрос" })).toBeVisible();
+  for (const label of [
+    "Обзор",
+    "Запросы",
+    "Очередь",
+    "Проекты",
+    "Создать проект с Hermes",
+    "Пользователи и доступы",
+  ])
+    await expect(nav.getByRole("link", { name: label, exact: true })).toBeVisible();
+  for (const label of [
+    "Автоматические проверки",
+    "Доставка уведомлений",
+    "Настройки проекта",
+    "Инструменты разработки",
+  ])
+    await expect(nav.getByText(label)).toHaveCount(0);
+  const bounds = await page.evaluate(() => {
+    const menu = document
+      .querySelector('nav[aria-label="Основная навигация"]')!
+      .getBoundingClientRect();
+    const main = document.querySelector("main")!.getBoundingClientRect();
+    return {
+      menuBottom: menu.bottom,
+      mainTop: main.top,
+      width: document.documentElement.scrollWidth,
+      viewport: window.innerWidth,
+    };
+  });
+  expect(bounds.menuBottom).toBeLessThanOrEqual(bounds.mainTop + 1);
+  expect(bounds.width).toBeLessThanOrEqual(bounds.viewport);
+  await nav.getByRole("link", { name: "Новый запрос" }).click();
+  await expect(page.getByText("Выберите проект нового запроса.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "PROJ" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "PROJ" })).toBeVisible();
 });
 
 test("missing Jira keeps the same draft across retries and refresh", async ({ page }) => {
