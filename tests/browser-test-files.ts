@@ -1,5 +1,6 @@
 /** One registry keeps browser suites out of Vitest and inside Playwright. */
 export const browserTestFiles = [
+  "017/real-pilot-regression.spec.ts",
   "024/corporate-qa-navigation.spec.ts",
   "024/initial-qa-workspace-browser.spec.ts",
   "003/jira-status-sync-browser.spec.ts",

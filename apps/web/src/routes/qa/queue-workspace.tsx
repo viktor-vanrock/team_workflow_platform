@@ -18,6 +18,7 @@ export interface QueueWorkspaceRouteProps {
   readonly projects?: readonly WorkspaceProject[];
   readonly permissions?: readonly string[];
   readonly request?: (path: string, init?: RequestInit) => Promise<Response>;
+  readonly mode?: "local" | "corporate";
 }
 
 type ScopeMode = "PROJECT" | "AUTHORIZED_PORTFOLIO";
@@ -31,6 +32,7 @@ type CommandEntry = QaQueueWorkspaceEntry &
 
 export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
   const mode: ScopeMode = "AUTHORIZED_PORTFOLIO";
+  const corporateRequest = props.mode === "local" ? undefined : props.request;
   const subjects = useWorkspaceSubjects(props);
   const [page, setPage] = useState<QaQueueWorkspacePage>();
   const [notice, setNotice] = useState("Загружаем очередь доступных запросов…");
@@ -62,8 +64,10 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
         for (;;) {
           const query = new URLSearchParams({ pageSize: "100" });
           if (cursor) query.set("cursor", cursor);
-          const response = await (props.request ?? fetch)(`${endpoint(mode)}?${query}`, {
-            headers: props.request ? {} : { authorization: `Bearer ${props.accessToken}` },
+          const response = await (
+            corporateRequest ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
+          )(`${endpoint(mode)}?${query}`, {
+            headers: corporateRequest ? {} : { authorization: `Bearer ${props.accessToken}` },
             signal: controller.signal,
           });
           if (response.status === 409 && cursor) break;
@@ -103,7 +107,7 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
     } finally {
       if (sequence === requestSequence.current && !controller.signal.aborted) setBusy(false);
     }
-  }, [endpoint, mode, props.accessToken, props.request]);
+  }, [endpoint, mode, props.accessToken, corporateRequest]);
 
   const cancelPending = useCallback(() => {
     requestSequence.current++;
@@ -138,10 +142,12 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
       setBusy(true);
       try {
         const url = `${endpoint(mode)}/order-overrides`;
-        const response = await (props.request ?? fetch)(url, {
+        const response = await (
+          corporateRequest ?? ((...args: Parameters<typeof fetch>) => fetch(...args))
+        )(url, {
           method: "POST",
           headers: {
-            ...(props.request ? {} : { authorization: `Bearer ${props.accessToken}` }),
+            ...(corporateRequest ? {} : { authorization: `Bearer ${props.accessToken}` }),
             "content-type": "application/json",
             "idempotency-key": crypto.randomUUID(),
             "if-match": `"${page.orderState.resourceVersion}"`,
@@ -187,7 +193,7 @@ export function QueueWorkspaceRoute(props: Readonly<QueueWorkspaceRouteProps>) {
         setBusy(false);
       }
     },
-    [endpoint, load, mode, page, props.accessToken, props.request],
+    [endpoint, load, mode, page, props.accessToken, corporateRequest],
   );
 
   const pending =

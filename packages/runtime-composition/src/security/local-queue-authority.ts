@@ -83,7 +83,47 @@ export class LocalQueueHttpAuthority implements QueueHttpAuthority {
     permissions: readonly string[],
   ) {
     const persona = this.persona(request);
-    await this.workspace(request, workspaceId, "queue.portfolio.read");
+    let requesterProjectScope = false;
+    try {
+      await this.workspace(request, workspaceId, "queue.portfolio.read");
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "QA_PERMISSION_DENIED") throw error;
+      // Requesters have a workspace registration role and project-scoped queue rights.
+      // A workspace DENY must still take precedence over this narrow fallback.
+      const actor = await this.workspace(request, workspaceId, "project.request.create");
+      const facts = await new TypeOrmScopedAccessRepository(this.source).authorizationFacts(
+        { kind: "WORKSPACE", workspaceId },
+        actor.principalId,
+        new Date(),
+      );
+      const decision = new DenyByDefaultAuthorizationPolicy().decide({
+        context: {
+          actor,
+          scope: { kind: "WORKSPACE", workspaceId },
+          correlationId: "queue-workspace",
+          causationId: "queue-workspace",
+        },
+        permission: "queue.portfolio.read",
+        resourceClassification: { key: "INTERNAL", rank: 10 },
+        facts,
+        at: new Date(),
+      });
+      const now = new Date();
+      if (
+        decision.reason !== "NO_ROLE_PERMISSION" ||
+        !facts.roleAssignments.some(
+          (role) =>
+            role.roleKey === "requester" &&
+            role.effect === "ALLOW" &&
+            role.projectId === undefined &&
+            role.validFrom <= now &&
+            !role.revokedAt &&
+            (!role.validUntil || role.validUntil > now),
+        )
+      )
+        throw error;
+      requesterProjectScope = true;
+    }
     const resolved = await new PostgresAuthorizedQueueProjects(this.source).resolveIdentity({
       workspaceId,
       issuer: loadEnvironment().identityIssuer,
@@ -95,6 +135,7 @@ export class LocalQueueHttpAuthority implements QueueHttpAuthority {
       try {
         for (const permission of new Set([
           "queue.project.read",
+          ...(requesterProjectScope ? ["queue.portfolio.read"] : []),
           ...permissions.filter((value) => value !== "queue.portfolio.read"),
         ])) {
           const current = await this.authorizer.authorize({

@@ -476,6 +476,7 @@ export function LocalWorkspaceApp() {
   });
   const scopeKey = `${session.persona.key}:${session.context.workspaceId}:${pageProjectId ?? "workspace"}`;
   const context = {
+    mode: "local" as const,
     apiUrl,
     accessToken: session.accessToken,
     workspaceId: session.context.workspaceId,
