@@ -42,9 +42,11 @@ export async function resolvePublishedQaProjectConfiguration(source: QuerySource
         entry.logicalRole === "QA_REQUEST_AUTHORITY" &&
         entry.capabilityKey === "operational-work-item",
     );
+    if (primary.length > 1) throw new Error("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
     return primary.length === 1 ? [{ row, entry: primary[0]! }] : [];
   });
-  if (candidates.length !== 1) throw new Error("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+  if (candidates.length === 0) throw new Error("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+  if (candidates.length !== 1) throw new Error("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
   const { row, entry } = candidates[0]!;
   if (integrationConfigurationHash("project_integration_binding", row.content) !== row.content_hash)
     throw new Error("QA_PROJECT_JIRA_BINDING_HASH_INVALID");

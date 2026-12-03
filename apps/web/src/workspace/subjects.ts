@@ -12,6 +12,8 @@ export function useWorkspaceSubjects(context: {
   apiUrl: string;
   accessToken: string;
   workspaceId: string;
+  projects?: readonly { projectId: string; projectKey: string; permissions?: readonly string[] }[];
+  request?: (path: string, init?: RequestInit) => Promise<Response>;
 }) {
   const [revision, setRevision] = useState(0);
   const reload = () => setRevision((value) => value + 1);
@@ -28,19 +30,47 @@ export function useWorkspaceSubjects(context: {
         setError("");
       }
     });
-    void fetch(`${apiUrl}/local/workspaces/${workspaceId}/subjects`, {
-      headers: { authorization: `Bearer ${accessToken}` },
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok)
-          throw new Error(
-            response.status === 403
-              ? "Нет доступа к запросам."
-              : "Не удалось загрузить доступные задачи.",
+    const load = async (): Promise<{ items: WorkspaceSubject[] }> => {
+      if (context.request) {
+        const items: WorkspaceSubject[] = [];
+        for (const project of context.projects ?? []) {
+          if (!project.permissions?.includes("work-item.read")) continue;
+          const response = await context.request(
+            `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${project.projectId}/qa/backlog`,
+            { signal: controller.signal },
           );
-        return (await response.json()) as { items: WorkspaceSubject[] };
-      })
+          if (!response.ok) throw new Error("Не удалось загрузить доступные задачи.");
+          const body = (await response.json()) as {
+            items: {
+              requestExtension: { workItemId: string };
+              currentRequestInputRevision: { title: string };
+            }[];
+          };
+          for (const item of body.items)
+            items.push({
+              id: item.requestExtension.workItemId,
+              kind: "WORK_ITEM",
+              projectId: project.projectId,
+              projectKey: project.projectKey,
+              title: item.currentRequestInputRevision.title,
+              status: "",
+            });
+        }
+        return { items };
+      }
+      const response = await fetch(`${apiUrl}/local/workspaces/${workspaceId}/subjects`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      });
+      if (!response.ok)
+        throw new Error(
+          response.status === 403
+            ? "Нет доступа к запросам."
+            : "Не удалось загрузить доступные задачи.",
+        );
+      return (await response.json()) as { items: WorkspaceSubject[] };
+    };
+    void load()
       .then((body) => {
         if (!controller.signal.aborted) {
           setItems(body.items);
@@ -57,7 +87,7 @@ export function useWorkspaceSubjects(context: {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [apiUrl, accessToken, workspaceId, revision]);
+  }, [apiUrl, accessToken, workspaceId, revision, context.projects, context.request]);
   return { items, error, loading, reload };
 }
 export const requestHref = (projectId: string, id: string) =>

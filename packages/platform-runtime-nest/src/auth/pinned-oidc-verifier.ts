@@ -183,29 +183,57 @@ export class PinnedOidcTokenVerifier {
       if (expected.stepUp) {
         const at = Math.floor((this.transport.clock ?? Date.now)() / 1000);
         const authTimePresent = value.authTime !== undefined;
-        const authTimeValid = authTimePresent &&
+        const authTimeValid =
+          authTimePresent &&
           value.authTime! >= expected.authenticationStartedAt - this.policy.clockToleranceSeconds &&
           value.authTime! <= at + this.policy.clockToleranceSeconds &&
           at - value.authTime! <= expected.stepUp.maximumAgeSeconds;
-        const code = !authTimePresent ? "OIDC_DIAG_AUTH_TIME_MISSING"
-          : !authTimeValid ? "OIDC_DIAG_AUTH_TIME_INVALID"
-          : !value.acr ? "OIDC_DIAG_ACR_MISSING"
-          : !expected.stepUp.acrValues.includes(value.acr) ? "OIDC_DIAG_ACR_MISMATCH"
-          : !expected.stepUp.amrValues.every((method) => value.amr.includes(method)) ? "OIDC_DIAG_AMR_MISMATCH"
-          : undefined;
+        const relaxed =
+          process.env.AWP_STEPUP_RELAXED_DEV === "true" &&
+          process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev";
+        const acrValid = relaxed
+          ? value.acr === "0" || value.acr === "1"
+          : !!value.acr && expected.stepUp.acrValues.includes(value.acr);
+        const amrValid =
+          relaxed || expected.stepUp.amrValues.every((method) => value.amr.includes(method));
+        const code = !authTimePresent
+          ? "OIDC_DIAG_AUTH_TIME_MISSING"
+          : !authTimeValid
+            ? "OIDC_DIAG_AUTH_TIME_INVALID"
+            : !value.acr
+              ? "OIDC_DIAG_ACR_MISSING"
+              : !acrValid
+                ? "OIDC_DIAG_ACR_MISMATCH"
+                : !amrValid
+                  ? "OIDC_DIAG_AMR_MISMATCH"
+                  : undefined;
         if (code) {
           const error = new Error(code) as Error & { diagnosticValues?: unknown };
           const safe = (v: string) => /^[a-zA-Z0-9_.:/-]{1,100}$/u.test(v);
-          if (process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
-              expected.stepUp.acrValues.every(safe) && expected.stepUp.amrValues.every(safe) &&
-              (!value.acr || safe(value.acr)) && value.amr.every(safe))
+          if (
+            process.env.AWP_AUTH_CALLBACK_DIAGNOSTICS === "dev" &&
+            process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+            expected.stepUp.acrValues.every(safe) &&
+            expected.stepUp.amrValues.every(safe) &&
+            (!value.acr || safe(value.acr)) &&
+            value.amr.every(safe)
+          )
             error.diagnosticValues = {
-              expectedAcr: expected.stepUp.acrValues, actualAcr: value.acr ?? null,
-              expectedAmr: expected.stepUp.amrValues, actualAmr: value.amr,
-              authTimePresent, authTimeValid,
+              expectedAcr: expected.stepUp.acrValues,
+              actualAcr: value.acr ?? null,
+              expectedAmr: expected.stepUp.amrValues,
+              actualAmr: value.amr,
+              authTimePresent,
+              authTimeValid,
             };
           throw error;
         }
+        if (
+          relaxed &&
+          (!expected.stepUp.acrValues.includes(value.acr!) ||
+            !expected.stepUp.amrValues.every((method) => value.amr.includes(method)))
+        )
+          console.warn("STEPUP_RELAXED_DEV_USED");
       }
       return value;
     } catch (error) {

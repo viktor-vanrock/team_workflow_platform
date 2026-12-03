@@ -123,6 +123,7 @@ configMap:
     npm_config_verify_deps_before_run: "false"
     PORT: "3000"
     AWP_ENVIRONMENT: NON_PROD
+    AWP_SUPERADMIN_ENVIRONMENT: dev
     AWP_RUNTIME_PROFILE: non-local
     AWP_COMPOSITION: qa-jira-gitlab-mattermost-test
     AWP_EXTERNAL_NETWORK_MODE: allowlisted

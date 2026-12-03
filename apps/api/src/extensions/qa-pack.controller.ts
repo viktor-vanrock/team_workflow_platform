@@ -234,7 +234,17 @@ export class QaPackController {
     if (!row) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
     if (row.created_by !== scope.principalId)
       throw new ForbiddenException("QA_ORIGINAL_REQUESTER_REQUIRED");
-    const configuration = await this.configuration.load({ workspaceId, projectId });
+    let configuration: Awaited<ReturnType<QaIntakeConfiguration["load"]>>;
+    try {
+      configuration = await this.configuration.load({ workspaceId, projectId });
+    } catch (error) {
+      if (error instanceof Error && error.message === "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED") {
+        response.status?.(409);
+        response.setHeader("Cache-Control", "private, no-store");
+        return { code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED", draftId };
+      }
+      throw error;
+    }
     const { bindingRef, profileRef } = configuration;
     const unitOfWork = this.commandAdmission
       ? new CorporateAdmissionUnitOfWork(this.source, this.commandAdmission)

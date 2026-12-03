@@ -694,8 +694,10 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
     setNotice("");
     setSummary(undefined);
     try {
-      const headers = { authorization: `Bearer ${props.accessToken}` };
-      const backlogResponse = await fetch(`${props.apiUrl}${base}/qa/backlog`, { headers });
+      const headers = props.request ? {} : { authorization: `Bearer ${props.accessToken}` };
+      const backlogResponse = await (props.request ?? fetch)(`${props.apiUrl}${base}/qa/backlog`, {
+        headers,
+      });
       if (!backlogResponse.ok) throw new Error(backlogResponse.status === 403 ? "access" : "load");
       const backlog = (await backlogResponse.json()) as Readonly<{
         items: readonly QaBacklogChoice[];
@@ -705,9 +707,12 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
       if (!workItemId) return;
       if (!backlog.items.some((item) => item.requestExtension.workItemId === workItemId))
         throw new Error("missing");
-      const response = await fetch(`${props.apiUrl}${base}/work-items/${workItemId}/qa/detail`, {
-        headers,
-      });
+      const response = await (props.request ?? fetch)(
+        `${props.apiUrl}${base}/work-items/${workItemId}/qa/detail`,
+        {
+          headers,
+        },
+      );
       if (!response.ok)
         throw new Error(response.status === 403 || response.status === 404 ? "missing" : "load");
       const detail = (await response.json()) as QaDetailSummary;
@@ -726,7 +731,7 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
     } finally {
       if (sequence === loadSequence.current) setLoading(false);
     }
-  }, [base, props.accessToken, props.apiUrl, workItemId]);
+  }, [base, props.accessToken, props.apiUrl, props.request, workItemId]);
   useEffect(() => {
     let live = true;
     queueMicrotask(() => {
@@ -868,15 +873,17 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
                   scrollButtons="auto"
                   aria-label="Разделы запроса"
                 >
-                  {tabs.map(([key, label]) => (
-                    <Tab
-                      key={key}
-                      value={key}
-                      label={label}
-                      id={`qa-tab-${key}`}
-                      aria-controls={`qa-panel-${key}`}
-                    />
-                  ))}
+                  {tabs
+                    .filter(([key]) => !props.request || key === "intake")
+                    .map(([key, label]) => (
+                      <Tab
+                        key={key}
+                        value={key}
+                        label={label}
+                        id={`qa-tab-${key}`}
+                        aria-controls={`qa-panel-${key}`}
+                      />
+                    ))}
                 </Tabs>
                 <Box
                   role="tabpanel"

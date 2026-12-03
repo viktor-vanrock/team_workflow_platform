@@ -50,9 +50,9 @@ export function QaConfirmedBacklog({
     setError("");
     setItems(undefined);
     try {
-      const response = await fetch(
+      const response = await (context.request ?? fetch)(
         `${context.apiUrl}/api/v1/workspaces/${context.workspaceId}/projects/${context.projectId}/qa/backlog`,
-        { headers: { authorization: `Bearer ${context.accessToken}` } },
+        { headers: context.request ? {} : { authorization: `Bearer ${context.accessToken}` } },
       );
       if (!response.ok) throw new Error(response.status === 403 ? "access" : "load");
       const result = (await response.json()) as Readonly<{ items: readonly QaBacklogItem[] }>;
@@ -67,7 +67,13 @@ export function QaConfirmedBacklog({
     } finally {
       if (current === sequence.current) setLoading(false);
     }
-  }, [context.apiUrl, context.accessToken, context.workspaceId, context.projectId]);
+  }, [
+    context.apiUrl,
+    context.accessToken,
+    context.workspaceId,
+    context.projectId,
+    context.request,
+  ]);
   useEffect(() => {
     let live = true;
     queueMicrotask(() => {

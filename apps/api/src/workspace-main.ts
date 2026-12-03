@@ -1,6 +1,7 @@
 import "reflect-metadata";
 
 import { existsSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -20,6 +21,7 @@ import {
   workspaceInstallationSessions,
 } from "@awp/runtime-composition";
 
+import { createQaProxy } from "./workspace/qa-proxy.ts";
 import { WorkspaceInstallationModule } from "./workspace/workspace.module.ts";
 
 /** Deployable initial workspace host, separate from the provider-enabled pilot runtime. */
@@ -42,6 +44,13 @@ export async function bootstrapWorkspaceApplication(env = process.env) {
     );
     app.useGlobalFilters(new ProblemDetailsFilter());
     app.enableShutdownHooks();
+    if (env.AWP_QA_API_ORIGIN) {
+      const proxy = createQaProxy(env.AWP_QA_API_ORIGIN, sessions);
+      app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+        if ((req.url ?? "").startsWith("/qa-api/")) void proxy(req, res);
+        else next();
+      });
+    }
     // The static web and cookie BFF share one origin. Only explicit UI paths get SPA fallback.
     const webRoot = resolve(
       env.AWP_WORKSPACE_WEB_ROOT ?? resolve(import.meta.dirname, "../../../dist/apps/web"),
@@ -56,6 +65,9 @@ export async function bootstrapWorkspaceApplication(env = process.env) {
       "/projects",
       "/projects/new",
       "/projects/hermes",
+      "/qa/new",
+      "/qa/requests",
+      "/qa/queue",
       "/projects/:projectId/edit",
     ])
       app

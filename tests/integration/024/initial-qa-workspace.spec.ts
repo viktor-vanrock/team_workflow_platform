@@ -303,6 +303,14 @@ it("requires CSRF and step-up, then creates one draft project despite retry", as
       }),
     ],
   });
+  const permissionsPath = `${url}/${projectId}/qa-permissions`;
+  expect((await fetch(permissionsPath)).status).toBe(401);
+  const permissions = await fetch(permissionsPath, request(adminCookie));
+  expect(permissions.status).toBe(200);
+  expect(await permissions.json()).toMatchObject({ projectId, permissions: expect.any(Array) });
+  expect((await fetch(`${url}/${randomUUID()}/qa-permissions`, request(adminCookie))).status).toBe(
+    404,
+  );
 });
 it("edits metadata with optimistic concurrency and preserves admission status", async () => {
   const url = `${origin}/api/v1/workspaces/${workspaceId}/projects/${projectId}/metadata`;

@@ -196,6 +196,46 @@ async function login(page: Page, key = "executor.alpha", path = "/") {
   await page.getByRole("button", { name: "Начать работу", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "Основная навигация" })).toBeVisible();
 }
+test("local navigation and persona switching remain available", async ({ page }) => {
+  await install(page);
+  await page.route("**/local/persona/exchange", (route) => {
+    const key = (route.request().postDataJSON() as { personaKey: string }).personaKey;
+    const persona = localPersonaCatalog.resolve(key);
+    return route.fulfill({
+      json: {
+        accessToken: key,
+        persona: { key, label: persona.label },
+        context: {
+          workspaceId: "workspace",
+          workspaceKey: "local-functional",
+          projectId: "alpha",
+          projectKey: "ALPHA",
+        },
+        projects: [{ projectId: "alpha", projectKey: "ALPHA", permissions: persona.permissions }],
+        workspacePermissions: persona.permissions,
+        grants: {
+          roles: persona.roles,
+          permissions: persona.permissions,
+          classificationCeiling: persona.classificationCeiling,
+        },
+      },
+    });
+  });
+  await login(page, "executor.alpha");
+  await page
+    .getByRole("navigation", { name: "Основная навигация" })
+    .getByRole("link", { name: "Очередь" })
+    .click();
+  await expect(page).toHaveURL(/\/qa\/queue/);
+  await page.getByRole("button", { name: "Сменить роль" }).click();
+  await page.getByLabel("Участник и роль").selectOption("requester.alpha");
+  await page.getByRole("button", { name: "Начать работу", exact: true }).click();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Основная навигация" })
+      .getByRole("link", { name: "Новый запрос" }),
+  ).toBeVisible();
+});
 for (const key of ["executor.alpha", "executor.qa2"])
   test(`${key}: common queue opens correct project and back restores all tasks`, async ({
     page,
