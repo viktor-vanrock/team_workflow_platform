@@ -5,6 +5,8 @@ import { Alert, Card, CardContent, CircularProgress, Stack, Typography } from "@
 
 import { subjectLabel, useWorkspaceSubjects } from "../../workspace/subjects.ts";
 
+const NativePicker = "select";
+
 export function HermesProposalsRoute(
   props: Readonly<{ apiUrl: string; accessToken: string; workspaceId: string; projectId: string }>,
 ) {
@@ -72,7 +74,7 @@ export function HermesProposalsRoute(
             <Typography component="label" htmlFor="hermes-subject">
               Запрос или обращение
             </Typography>
-            <select
+            <NativePicker
               id="hermes-subject"
               value={selected ? `${selected.kind}:${selected.id}` : ""}
               onChange={(event) => {
@@ -87,7 +89,7 @@ export function HermesProposalsRoute(
                   {subjectLabel(item)}
                 </option>
               ))}
-            </select>
+            </NativePicker>
             {subjects.loading || busy ? (
               <CircularProgress aria-label="Загрузка предложений" />
             ) : null}

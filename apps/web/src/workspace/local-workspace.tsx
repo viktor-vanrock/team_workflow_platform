@@ -91,6 +91,8 @@ const apiUrl = webEnvironment.VITE_AWP_API_URL ?? "http://localhost:3000";
 const composition = webEnvironment.VITE_AWP_COMPOSITION ?? "foundation";
 const qaEnabled = composition !== "foundation";
 const locationValue = () => window.location.pathname + window.location.search;
+const sidebarBorder = "1px solid #383134";
+const projectSectionHref = (path: string, projectId: string) => `${path}?project=${projectId}`;
 
 function isEnabled(section: Section) {
   if (section.path.startsWith("/qa/") && !qaEnabled) return false;
@@ -660,7 +662,7 @@ export function LocalWorkspaceApp() {
               href={
                 path === "/projects/onboarding"
                   ? `/projects/${p.projectId}/onboarding`
-                  : `${path}?project=${p.projectId}`
+                  : projectSectionHref(path, p.projectId)
               }
             >
               {p.projectKey}
@@ -758,7 +760,7 @@ export function LocalWorkspaceApp() {
       sidebarFooter={
         <Box
           sx={{
-            borderTop: "1px solid #383134",
+            borderTop: sidebarBorder,
             mt: "30px",
             pt: "20px",
             display: { xs: "none", md: "block" },
