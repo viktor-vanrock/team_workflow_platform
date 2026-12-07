@@ -76,6 +76,24 @@ const configuration = {
 };
 
 describe("corporate Vault connector assembly", () => {
+  it("fails closed for absent providers without creating credentials", () => {
+    const empty = { ...configuration, connectors: [] };
+    const options = {
+      component: "api" as const,
+      env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    };
+    expect(() => createCorporateVaultConnectorFactories(source as never, network as never, empty)).toThrow(
+      "CORPORATE_VAULT_CONFIGURATION_INVALID",
+    );
+    expect(() => createCorporateVaultConnectorFactories(source as never, network as never, empty, undefined, { ...options, component: "worker" })).toThrow(
+      "CORPORATE_VAULT_CONFIGURATION_INVALID",
+    );
+    const result = createCorporateVaultConnectorFactories(source as never, network as never, empty, undefined, options);
+    expect(result.bindings).toEqual([]);
+    expect(() => result.factories.jira("absent")).toThrow("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+    expect(() => result.factories.mattermost("absent", "CONNECTOR_READ")).toThrow("QA_PROJECT_MATTERMOST_BINDING_NOT_CONFIGURED");
+    expect(() => result.factories.gitlab("absent", {} as never, 1)).toThrow("QA_PROJECT_GITLAB_BINDING_NOT_CONFIGURED");
+  });
   it("assembles purpose-scoped factories without reading token values", () => {
     const result = createCorporateVaultConnectorFactories(
       source as never,

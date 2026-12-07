@@ -20,16 +20,19 @@ import {
   type DeploymentStartup,
   loadEnvironment,
   type PilotNonLocalCompositionOptions,
+  qaApiWithoutProvidersDev,
   selectRuntimeComposition,
 } from "@awp/runtime-composition";
 
 import type { PilotNonLocalApiBindings } from "./app.module.ts";
+import { CorporateProviderErrorFilter } from "./extensions/corporate-provider-error.filter.ts";
 import type { CorporateQaBindings } from "./extensions/corporate-qa.module.ts";
 
 export interface PilotNonLocalApiEntrypoint {
   readonly source: DataSource;
   readonly composition: Omit<PilotNonLocalCompositionOptions, "component">;
   readonly api: Omit<PilotNonLocalApiBindings, "source" | "qa">;
+  readonly devProviderStatus?: Readonly<Record<string, string>>;
   readonly qa?: (
     connectors: CorporateConnectorFactories,
     deployment: DeploymentStartup,
@@ -40,7 +43,7 @@ export async function bootstrapApi(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalApiEntrypoint,
 ): Promise<NestExpressApplication> {
-  const environment = loadEnvironment();
+  const environment = loadEnvironment(process.env, { component: "api" });
   const composition = selectRuntimeComposition(process.env, environment);
   if ((environment.profile === "non-local") !== Boolean(nonLocal))
     throw new Error(
@@ -60,6 +63,26 @@ export async function bootstrapApi(
   const deployment = corporate
     ? {
         readiness: () => corporate.deployment.readiness(),
+        ...(qaApiWithoutProvidersDev({ component: "api", env: process.env })
+          ? {
+              devReadiness: async () => {
+                try {
+                  await nonLocal!.source.query("SELECT 1");
+                  return {
+                    ready: true,
+                    reasonCode: "READY",
+                    providers: nonLocal!.devProviderStatus ?? {},
+                  };
+                } catch {
+                  return {
+                    ready: false,
+                    reasonCode: "DATABASE_UNAVAILABLE",
+                    providers: nonLocal!.devProviderStatus ?? {},
+                  };
+                }
+              },
+            }
+          : {}),
         keepAlive: () => corporate.deployment.keepAlive(),
         stop: async () => {
           try {
@@ -124,6 +147,8 @@ export async function bootstrapApi(
     }
     app.useBodyParser("raw", { type: "application/octet-stream", limit: "10mb" });
     app.useGlobalFilters(new ProblemDetailsFilter());
+    if (qaApiWithoutProvidersDev({ component: "api", env: process.env }))
+      app.useGlobalFilters(new CorporateProviderErrorFilter());
     app.useGlobalInterceptors(new SafeHttpTelemetryInterceptor());
     app.enableCors({
       origin: process.env.AWP_WEB_ORIGIN ?? "http://localhost:5173",

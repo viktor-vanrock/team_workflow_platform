@@ -4,6 +4,10 @@ import { type ExactRevisionRef, freezePilotValue, pilotContentHash } from "@awp/
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 
 import type { RuntimeEnvironment } from "../config/environment.ts";
+import {
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
+} from "../pilot/deployment-config.ts";
 import type { CorporateVaultConnectorConfiguration } from "./corporate-vault-connectors.ts";
 
 /** The file holds opaque references, public policy and Vault paths, never secret values. */
@@ -11,6 +15,7 @@ export function parseCorporateVaultConfig(
   value: unknown,
   environment: RuntimeEnvironment,
   publications: readonly RuntimeConfigurationPublication[],
+  options: DeploymentPolicyValidationOptions = {},
 ): CorporateVaultConnectorConfiguration {
   const deny = (): never => {
     throw new Error("CORPORATE_VAULT_CONFIG_INVALID");
@@ -31,7 +36,8 @@ export function parseCorporateVaultConfig(
       (key) => !["schemaVersion", "deploymentPolicyHash", "vault", "connectors"].includes(key),
     ) ||
     !Array.isArray(input.connectors) ||
-    input.connectors.length !== deployment.projectIds.length * 3
+    (!qaApiWithoutProvidersDev(options) &&
+      input.connectors.length !== deployment.projectIds.length * 3)
   )
     return deny();
   const vault = object(input.vault);
@@ -204,6 +210,28 @@ export function parseCorporateVaultConfig(
         return deny();
     }
   }
+  if (qaApiWithoutProvidersDev(options)) {
+    const expected = new Set<string>();
+    for (const publication of publications) {
+      if (publication.kind !== "CONNECTOR_BINDING") continue;
+      const provider = String(publication.document.provider).toUpperCase();
+      if (!["JIRA", "GITLAB", "MATTERMOST"].includes(provider)) return deny();
+      const projects = publication.document.projects;
+      if (!Array.isArray(projects)) return deny();
+      for (const raw of projects) {
+        const project = object(raw);
+        if (
+          typeof project.projectId !== "string" ||
+          !deployment.projectIds.includes(project.projectId)
+        )
+          return deny();
+        const key = `${project.projectId}:${provider}`;
+        if (expected.has(key)) return deny();
+        expected.add(key);
+      }
+    }
+    if (expected.size !== seen.size || [...expected].some((key) => !seen.has(key))) return deny();
+  }
   return freezePilotValue(
     structuredClone({
       policyRef: deployment.secretResolverPolicyRef,
@@ -217,14 +245,46 @@ export function loadCorporateVaultConfig(
   environment: RuntimeEnvironment,
   publications: readonly RuntimeConfigurationPublication[],
   env: NodeJS.ProcessEnv = process.env,
+  options: DeploymentPolicyValidationOptions = {},
 ): CorporateVaultConnectorConfiguration {
   const path = env.AWP_CORPORATE_VAULT_CONFIG_PATH;
   if (!path) throw new Error("CORPORATE_VAULT_CONFIG_REQUIRED");
   try {
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.length > 1_000_000) throw new Error();
-    return parseCorporateVaultConfig(JSON.parse(bytes.toString("utf8")), environment, publications);
+    return parseCorporateVaultConfig(
+      JSON.parse(bytes.toString("utf8")),
+      environment,
+      publications,
+      options,
+    );
   } catch {
     throw new Error("CORPORATE_VAULT_CONFIG_INVALID");
   }
+}
+
+export function loadOptionalDevApiCorporateVaultConfig(
+  environment: RuntimeEnvironment,
+  publications: readonly RuntimeConfigurationPublication[],
+  env: NodeJS.ProcessEnv,
+  options: DeploymentPolicyValidationOptions,
+): CorporateVaultConnectorConfiguration | undefined {
+  if (!qaApiWithoutProvidersDev(options))
+    return loadCorporateVaultConfig(environment, publications, env, options);
+  const path = env.AWP_CORPORATE_VAULT_CONFIG_PATH;
+  let absent = !path;
+  if (path) {
+    try {
+      const value = readFileSync(path, "utf8").trim();
+      absent = !value || value === "<no value>";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        throw new Error("CORPORATE_VAULT_CONFIG_INVALID");
+      absent = true;
+    }
+  }
+  if (!absent) return loadCorporateVaultConfig(environment, publications, env, options);
+  if (publications.some((publication) => publication.kind === "CONNECTOR_BINDING"))
+    throw new Error("CORPORATE_VAULT_CONFIG_REQUIRED");
+  return undefined;
 }

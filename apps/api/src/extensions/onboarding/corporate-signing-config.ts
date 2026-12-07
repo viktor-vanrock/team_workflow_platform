@@ -8,7 +8,12 @@ import {
   samePilotRef,
 } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
-import type { CorporateSigningGrant, RuntimeEnvironment } from "@awp/runtime-composition";
+import {
+  type CorporateSigningGrant,
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
+  type RuntimeEnvironment,
+} from "@awp/runtime-composition";
 
 export interface CorporateSigningHostProject {
   readonly grant: CorporateSigningGrant;
@@ -19,6 +24,22 @@ export interface CorporateSigningHostProject {
 export interface CorporateSigningHostConfig {
   readonly publicKeyHistoryDirectory: string;
   readonly projects: readonly CorporateSigningHostProject[];
+}
+
+export function hasCorporateSigningHostConfig(
+  env: NodeJS.ProcessEnv,
+  options: DeploymentPolicyValidationOptions,
+): boolean {
+  if (!qaApiWithoutProvidersDev(options)) return true;
+  const path = env.AWP_CORPORATE_SIGNING_CONFIG_PATH;
+  if (!path) return false;
+  try {
+    const content = readFileSync(path, "utf8").trim();
+    return content !== "" && content !== "<no value>";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new Error("CORPORATE_SIGNING_CONFIG_INVALID");
+  }
 }
 
 export function parseCorporateSigningHostConfig(

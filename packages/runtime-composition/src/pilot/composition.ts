@@ -20,6 +20,7 @@ import {
   CorporateConnectorFactories,
   type CorporateConnectorFactoryOptions,
 } from "./connector-factories.ts";
+import { qaApiWithoutProvidersDev } from "./deployment-config.ts";
 import { createPublishedDeploymentStartup } from "./published-deployment-references.ts";
 import type { DeploymentStartupOptions } from "./startup.ts";
 
@@ -107,7 +108,7 @@ export const pilotNonLocalWorkerKeys = Object.freeze([
 export interface PilotNonLocalCompositionOptions {
   readonly component: "api" | "worker";
   readonly startup: Omit<DeploymentStartupOptions, "policy" | "component" | "references">;
-  readonly connectorFactories: CorporateConnectorFactoryOptions;
+  readonly connectorFactories?: CorporateConnectorFactoryOptions;
 }
 
 /** Complete non-local assembly boundary. Every external adapter and startup input is explicit.
@@ -134,18 +135,25 @@ export function createPilotNonLocalComposition(
   )
     throw new Error("PILOT_NON_LOCAL_FULL_COMPOSITION_REQUIRED");
   if (
-    options.connectorFactories.network !== options.startup.network ||
-    options.connectorFactories.bindings.length !== environment.deployment.projectIds.length * 3
+    (options.connectorFactories &&
+      options.connectorFactories.network !== options.startup.network) ||
+    (!qaApiWithoutProvidersDev({
+      ...options.startup.policyValidation,
+      component: options.component,
+    }) &&
+      options.connectorFactories?.bindings.length !==
+        environment.deployment.projectIds.length * 3) ||
+    (!options.connectorFactories && environment.deployment.connectorBindings.length > 0)
   )
     throw new Error("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
   const required = new Set(
-    environment.deployment.projectIds.flatMap((projectId) => [
-      `${projectId}:JIRA`,
-      `${projectId}:GITLAB`,
-      `${projectId}:MATTERMOST`,
-    ]),
+    environment.deployment.projectIds.flatMap((projectId) =>
+      environment.deployment!.connectorBindings.map(
+        ({ provider }) => `${projectId}:${provider.toUpperCase()}`,
+      ),
+    ),
   );
-  for (const { binding } of options.connectorFactories.bindings) {
+  for (const { binding } of options.connectorFactories?.bindings ?? []) {
     const key = `${binding.projectId}:${binding.provider}`;
     if (
       binding.workspaceId !== environment.deployment.workspaceId ||
@@ -158,12 +166,20 @@ export function createPilotNonLocalComposition(
     )
       throw new Error("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
   }
-  if (required.size) throw new Error("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
-  const connectors = new CorporateConnectorFactories(options.connectorFactories);
+  if (
+    required.size &&
+    !qaApiWithoutProvidersDev({ ...options.startup.policyValidation, component: options.component })
+  )
+    throw new Error("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
+  const connectors = new CorporateConnectorFactories(options.connectorFactories, {
+    ...options.startup.policyValidation,
+    component: options.component,
+  });
   const deployment = createPublishedDeploymentStartup(source, {
     ...options.startup,
     policy: environment.deployment,
     component: options.component,
+    policyValidation: { ...options.startup.policyValidation, component: options.component },
   });
   return Object.freeze({
     key: environment.composition,

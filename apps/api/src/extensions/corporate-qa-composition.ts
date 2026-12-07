@@ -5,6 +5,8 @@ import {
   QaUs2RetestLineageResolver,
 } from "@awp/competency-qa/node";
 import {
+  CorporateProviderNotConfiguredError,
+  type DeploymentPolicyValidationOptions,
   DurableQaCompletionApprovalRuntime,
   DurableQaCompletionRuntime,
   DurableQaDefectApprovalRuntime,
@@ -17,6 +19,7 @@ import {
   PublishedQaDodPolicy,
   PublishedQaReadinessFacts,
   PublishedQaSessionRuntime,
+  qaApiWithoutProvidersDev,
   type QaCompletionPins,
   type QaDefectPublicationPins,
   type QaDodPolicyPins,
@@ -40,6 +43,7 @@ export interface CorporateQaCompositionOptions {
   readonly defectPins: readonly QaDefectPublicationPins[];
   readonly completionPins: readonly QaCompletionPins[];
   readonly stepUpPermissions: readonly string[];
+  readonly policyValidation?: DeploymentPolicyValidationOptions;
 }
 
 export function createCorporateQaBindings(
@@ -66,7 +70,8 @@ export function createCorporateQaBindings(
   )
     throw new Error("CORPORATE_QA_COMPOSITION_REQUIRED");
   const containsExactProjects = (pins: readonly { workspaceId: string; projectId: string }[]) =>
-    pins.length === deployment.projectIds.length &&
+    pins.length <= deployment.projectIds.length &&
+    (qaApiWithoutProvidersDev(options.policyValidation) || pins.length === deployment.projectIds.length) &&
     new Set(pins.map((pin) => pin.projectId)).size === pins.length &&
     pins.every(
       (pin) =>
@@ -111,6 +116,41 @@ export function createCorporateQaBindings(
       completion.authorityScopeKey !== readiness.authorityScopeKey
     )
       throw new Error("CORPORATE_QA_PROJECT_PINS_INVALID");
+  }
+  if (qaApiWithoutProvidersDev(options.policyValidation)) {
+    const projects = new Set(
+      (options.readinessPins as readonly QaReadinessPins[]).map((pin) => pin.projectId),
+    );
+    const remainingPins: readonly (readonly { projectId: string }[])[] = [
+      options.dodPins,
+      options.defectPins,
+      options.completionPins,
+    ];
+    if (
+      remainingPins.some(
+        (pins) => pins.length !== projects.size || pins.some((pin) => !projects.has(pin.projectId)),
+      )
+    )
+      throw new Error("CORPORATE_QA_PROJECT_PINS_INVALID");
+  }
+  if (qaApiWithoutProvidersDev(options.policyValidation) && !options.readinessPins.length) {
+    const unavailable = (): never => {
+      throw new CorporateProviderNotConfiguredError("JIRA");
+    };
+    return {
+      intake: createCorporateQaIntakeConfiguration(source, environment, options.responseChannels, []),
+      agentAuthority: options.agentAuthority,
+      commandAdmission: options.commandAdmission,
+      session: { profiles: unavailable, admission: unavailable },
+      readiness: { assess: unavailable, confirm: unavailable },
+      defectPublication: { publish: unavailable },
+      defectApproval: { approve: unavailable },
+      dod: { assess: unavailable, prepareCompletion: unavailable },
+      verdict: { create: unavailable, sign: unavailable, requestCosign: unavailable, approveCosign: unavailable },
+      completion: { create: unavailable, publish: unavailable },
+      completionApproval: { approve: unavailable },
+      stepUpPermissions: options.stepUpPermissions,
+    };
   }
   const policy = new PublishedQaDodPolicy(options.dodPins);
   const dod = new DurableQaDodRuntime(source, policy);

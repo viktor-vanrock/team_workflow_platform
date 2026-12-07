@@ -17,6 +17,9 @@ export const TELEMETRY_RUNTIME = Symbol("TELEMETRY_RUNTIME");
 export const DEPLOYMENT_READINESS = Symbol("DEPLOYMENT_READINESS");
 export interface DeploymentReadinessRuntime {
   readiness(): Promise<Readonly<{ ready: boolean; reasonCode: string }>>;
+  devReadiness?(): Promise<
+    Readonly<{ ready: boolean; reasonCode: string; providers: Readonly<Record<string, string>> }>
+  >;
   keepAlive(): void;
   stop(): Promise<void>;
 }

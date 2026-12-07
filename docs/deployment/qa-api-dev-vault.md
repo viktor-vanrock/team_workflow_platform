@@ -9,23 +9,68 @@
 ниже означает **текст JSON в одном поле KV**, а не вложенный объект в Vault.
 `AWP_RUNTIME_IMAGE_DIGEST` — обычная строка, не JSON.
 
-**Без Jira/Mattermost текущий qa-api не стартует как работающий корпоративный
-QA host.** Composition `qa-jira-gitlab-mattermost-test` требует три binding и
-три grant на каждый проект: Jira, GitLab, Mattermost; валидируются публикации,
-service identity, network policy и mappings. Пустые или выдуманные bindings не
-обходят проверки. Для запуска без провайдеров нужен отдельный реализованный и
-безопасно ограниченный режим; переключателя в этом host нет. Существующий
-`start:workspace` — другой host, не замена корпоративному QA API. Только
-девять указанных полей также недостаточны для запуска.
+Для qa-api доступен режим без провайдеров только при одновременно заданных
+`AWP_QA_WITHOUT_PROVIDERS_DEV=true` и `AWP_SUPERADMIN_ENVIRONMENT=dev`. Он не
+распространяется на worker и не создаёт фиктивные подключения. При наличии
+опубликованного binding требуется обычная конфигурация соответствующего
+провайдера. Без обоих флагов действуют обычные строгие требования.
 
 Нужны также существующие `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
 `OIDC_CLIENT_SECRET`, `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE`, миграции,
 актуальные опубликованные policy/binding в БД, полномочия, сеть и TLS. Issuer,
 audience, browser/callback и identity policy должны совпадать с workspace config.
-Нужен защищённый постоянный writable volume для публичной истории ключей;
-в текущем `envs/qa-api-advosd-dev.yaml` он не смонтирован. Vault Transit,
+Для signing нужен защищённый постоянный writable volume для публичной истории
+ключей; в текущем `envs/qa-api-advosd-dev.yaml` он не смонтирован. Vault Transit,
 Kubernetes auth, политики Vault и SERVICE grants подготавливаются отдельно.
-Конкретные публикации и режим без провайдеров требуют работы команды приложения.
+
+## Ключи для запуска без провайдеров
+
+Обязательны в KV `rndml/team-workflow-platform/workspace`:
+
+- `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
+  `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` — конфигурация БД и входа.
+- `OIDC_CLIENT_SECRET` — нужен для входа, если OIDC client использует secret;
+  host читает его при запросе токена, а не при старте.
+- `AWP_DEPLOYMENT_CONFIG` — действующая deployment policy; для полностью
+  неподключённого стенда `connectorBindings: []`, без фиктивных refs.
+- `AWP_RUNTIME_IMAGE_DIGEST` — digest запущенного образа.
+- `CORPORATE_QA_CONFIG` — JSON ниже с общим hash; при отсутствии Jira binding
+  все четыре массива pins пусты.
+- `CORPORATE_AGENT_CONFIG` — действующая конфигурация для каждого проекта,
+  раздел 5; этот ключ не зависит от провайдеров.
+
+```json
+{"schemaVersion":1,"deploymentPolicyHash":"<ЗАПОЛНИТЬ: hash из раздела 2>","readinessPins":[],"dodPins":[],"defectPins":[],"completionPins":[],"stepUpPermissions":[]}
+```
+
+Не нужны до подключения провайдеров или signing: `CORPORATE_VAULT_CONFIG`,
+`CORPORATE_SIGNING_CONFIG`, `CORPORATE_REPORT_LOCATORS`,
+`CORPORATE_REPORT_POLICY`, `QA_ACCOUNT_INVENTORY`, provider credentials и
+Transit. Для отчётов и account pools понадобятся соответствующие реальные policy,
+locators и inventory. Пути `AWP_CORPORATE_REPORT_LOCATORS_PATH` и
+`AWP_CORPORATE_REPORT_POLICY_PATH` должны оставаться заданными в manifest даже
+при отсутствии значений: host проверяет пути при старте, а данные использует при
+операциях. Отсутствующий Vault Agent template может создать файл `<no value>`;
+проверьте настройки агента на стенде. Непустые Vault/signing config валидируются
+строго; включение signing требует также действующий Vault config и Transit.
+
+Потребуются применённые миграции и действующие публикации девяти policy и
+deployment для всех проектов, network/telemetry, IAM и доступ к БД. Пустой
+список bindings не отменяет эти условия. В частности, для старта обязательны
+пути `AWP_TELEMETRY_CLIENT_CERT_PATH` и `AWP_TELEMETRY_CLIENT_KEY_PATH` к
+непустым файлам mTLS и настроенная telemetry policy. Текущий dev manifest не
+задаёт эти пути и не монтирует сертификат с ключом: DevOps должен подготовить
+защищённое монтирование и переменные отдельно, иначе host завершится с
+`CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED`. `/health/ready` в этом режиме проверяет
+БД; поле `providers` сообщает конфигурацию отдельно и не является проверкой
+доступности провайдера. При старте строка `AWP_QA_WITHOUT_PROVIDERS_DEV active`
+показывает статусы без секретов.
+
+Без signing операции создания подписанной коррекции evidence и экспорта,
+которым требуется signer, возвращают `EVIDENCE_SIGNER_NOT_CONFIGURED`; проверка
+подписи не превращается в успешную. Поэтому в QA недоступны соответствующие
+действия коррекции и экспорта evidence; прочие экраны не гарантируют готовность
+функций, зависящих от Jira, GitLab или Mattermost.
 
 ## 1. Deployment policy и digest
 
@@ -52,7 +97,8 @@ cp "$REPO/infra/deploy/corporate-qa.config.example.json" qa.json
   `AWP_RUNTIME_IMAGE_DIGEST` вида `sha256:<64 строчных hex>`, например получить
   через `crane digest <repository>:<tag>` и сверить с `imageID` pod; учитывайте
   index/manifest multi-arch. Commit SHA или digest Dockerfile не подходят.
-- `<ЗАПОЛНИТЬ: refs всех трёх connectorBindings и девяти *Ref из текущих публикаций AWP>`:
+- `<ЗАПОЛНИТЬ: девять *Ref из текущих публикаций AWP>`; для режима без
+  провайдеров задайте `connectorBindings: []`, иначе заполните refs bindings:
   `id`, числовой `version`, `contentHash` должны точно соответствовать БД.
 - `<ЗАПОЛНИТЬ: URL и allowedOrigin каждого endpoint у владельца стенда>`; HTTPS,
   origin без пути, он должен совпадать с origin URL.
@@ -70,8 +116,9 @@ cd "$REPO"
 pnpm exec tsx --tsconfig tsconfig.base.json -e 'import {readFileSync} from "node:fs"; import {pilotContentHash} from "./packages/platform-core/src/index.ts"; console.log(pilotContentHash(JSON.parse(readFileSync(process.argv[1], "utf8"))))' /tmp/qa-api-vault-dev/deployment.json
 ```
 
-Вставьте результат точно в `deploymentPolicyHash` файлов `vault.json`,
-`qa.json`, `agent.json`, `signing.json`, `report-locators.json`. В
+Вставьте результат точно в `deploymentPolicyHash` обязательных `qa.json` и
+`agent.json`, а также в `vault.json`, `signing.json`, `report-locators.json`
+при их использовании. В
 `report-policy.json` и inventory этого поля **нет**. Это hash разобранного
 объекта по реализации проекта, а не `sha256sum` текстового файла; изменение
 policy требует пересчёта и обновления всех файлов и согласованных публикаций.
@@ -97,7 +144,8 @@ Read/write/webhook требуют подходящих назначений и �
 
 ## 4. CORPORATE_QA_CONFIG
 
-`qa.json` → `CORPORATE_QA_CONFIG`. Это полный пример из
+`qa.json` → `CORPORATE_QA_CONFIG`. Для режима без Jira используйте пустые pins
+из раздела «Ключи для запуска без провайдеров». При подключённой Jira это полный пример из
 `infra/deploy/corporate-qa.config.example.json`; каждый `REPLACE_*` означает
 `<ЗАПОЛНИТЬ: соответствующий согласованный pin, ID или hash из публикации AWP/владельца Jira>`.
 В каждом из четырёх массивов pins нужна ровно одна запись на каждый проект
@@ -268,7 +316,19 @@ SERVICE identity; сам config их не выдаёт. Для каждого п
 
 ## 9. Передача и диагностика
 
-Передать оператору Vault заполненные файлы как JSON-текст в перечисленные поля
+Для запуска без провайдеров передайте только обязательные поля:
+
+```bash
+vault kv patch rndml/team-workflow-platform/workspace \
+  AWP_DEPLOYMENT_CONFIG=@/tmp/qa-api-vault-dev/deployment.json \
+  CORPORATE_QA_CONFIG=@/tmp/qa-api-vault-dev/qa.json \
+  CORPORATE_AGENT_CONFIG=@/tmp/qa-api-vault-dev/agent.json \
+  AWP_RUNTIME_IMAGE_DIGEST='<ЗАПОЛНИТЬ: подтверждённый sha256 digest образа>'
+```
+
+Предполагается, что обязательные ключи подключения к БД и входа из списка выше
+уже созданы оператором. Следующая команда — **только для полного режима** после
+подключения провайдеров и signing. Передать заполненные файлы как JSON-текст в перечисленные поля
 KV `rndml/team-workflow-platform/workspace` и digest как обычную строку. Например,
 после согласования backup и прав, используя KV v2 CLI с поддержкой patch:
 

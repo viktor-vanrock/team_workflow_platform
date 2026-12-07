@@ -1,7 +1,13 @@
+import "../../../apps/api/node_modules/reflect-metadata/Reflect.js";
+
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
 import {
   type ExactRevisionRef,
   executeProjectEffect,
@@ -18,6 +24,7 @@ import {
   type RuntimeConfigurationPublication,
   RuntimeConfigurationRepository,
 } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import { runtimePersistence } from "../../../packages/runtime-composition/src/pilot/composition.ts";
 import { parseDeploymentPolicy } from "../../../packages/runtime-composition/src/pilot/deployment-config.ts";
 import { PilotEffectGuard } from "../../../packages/runtime-composition/src/pilot/effect-guard.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
@@ -39,8 +46,12 @@ const pin = (id: string, document: unknown): ExactRevisionRef => ({
   version: 1,
   contentHash: pilotContentHash(document) as ExactRevisionRef["contentHash"],
 });
-async function fixture(image: string) {
-  const f = await startUs3DatabaseFixture({ postgresImage: image });
+async function fixture(image: string, withoutProviders = false) {
+  const persistence = runtimePersistence("qa-jira-gitlab-mattermost-test");
+  const f = await startUs3DatabaseFixture({
+    postgresImage: image,
+    ...(withoutProviders ? { entities: persistence.entities, migrations: persistence.migrations } : {}),
+  });
   try {
     const otherProject = randomUUID();
     await f.source.query(
@@ -89,7 +100,7 @@ async function fixture(image: string) {
       },
     ];
     const connectorBindings = [];
-    for (const provider of ["jira", "gitlab", "mattermost"]) {
+    for (const provider of withoutProviders ? [] : ["jira", "gitlab", "mattermost"]) {
       const endpoint = `https://${provider}.example.test`;
       endpoints.push({ purpose: provider, url: endpoint, allowedOrigin: endpoint });
       const projects = [];
@@ -212,6 +223,10 @@ async function fixture(image: string) {
     const policyRefs: Record<string, ExactRevisionRef> = {
       inputPackageRef: await publish("INPUT_PACKAGE", input, inputId),
     };
+    if (withoutProviders) {
+      endpoints[0] = { purpose: "identity", url: "https://10.42.0.1/oidc", allowedOrigin: "https://10.42.0.1" };
+      endpoints.push({ purpose: "telemetry", url: "https://10.42.0.2/v1/traces", allowedOrigin: "https://10.42.0.2" });
+    }
     for (const [key, kind] of Object.entries({
       identityPolicyRef: "IDENTITY_POLICY",
       secretResolverPolicyRef: "SECRET_RESOLVER_POLICY",
@@ -221,7 +236,9 @@ async function fixture(image: string) {
       modelPolicyRef: "MODEL_POLICY",
       recoveryPolicyRef: "RECOVERY_POLICY",
     } as const))
-      policyRefs[key] = await publish(kind, { mode: "CORPORATE", dialect: "controlled" });
+      policyRefs[key] = await publish(kind, withoutProviders && kind === "TELEMETRY_POLICY"
+        ? { mode: "CORPORATE", collectorOrigin: "https://10.42.0.2", deadlineMs: 1000, exportIntervalMs: 2000, maximumQueueSize: 16, maximumBatchSize: 1, freshnessMs: 4000 }
+        : { mode: "CORPORATE", dialect: "controlled" });
     const networkBody = {
       mode: "CORPORATE" as const,
       validUntil: new Date(Date.now() + 600_000).toISOString(),
@@ -237,9 +254,10 @@ async function fixture(image: string) {
             {
               path: new URL(value.url).pathname,
               match: "EXACT" as const,
-              methods: ["GET"],
+              methods: [value.purpose === "telemetry" ? "POST" : "GET"],
               queryKeys: [],
             },
+            ...(value.purpose === "telemetry" ? [{ path: "/v1/metrics", match: "EXACT" as const, methods: ["POST"], queryKeys: [] }] : []),
           ],
         })),
     };
@@ -259,7 +277,7 @@ async function fixture(image: string) {
       networkPolicyRef: networkRef,
       connectorBindings,
       endpoints,
-    });
+    }, withoutProviders ? { component: "api", env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" } } : {});
     return { ...f, policy, publications, publish, input, networkBody, networkRef, repository };
   } catch (error) {
     await stopUs3DatabaseFixture(f);
@@ -545,6 +563,108 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         }
       },
       120_000,
+    );
+  },
+);
+
+describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
+  "corporate QA host without providers",
+  () => {
+    it.each([true, false])(
+      "starts only with the dev flags (enabled=%s)",
+      async (enabled) => {
+        const originalEnv = { ...process.env };
+        const directory = mkdtempSync(join(tmpdir(), "qa-host-dev-"));
+        const log = vi.spyOn(console, "log");
+        let f: Awaited<ReturnType<typeof fixture>> | undefined;
+        let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
+        try {
+          f = await fixture(POSTGRES_TEST_IMAGES[0], true);
+          for (const projectId of f.policy.projectIds) {
+            const record = {
+              schemaVersion: 1 as const,
+              kind: "DEPLOYMENT" as const,
+              id: f.policy.deploymentId,
+              version: 1,
+              workspaceId: f.workspaceId,
+              projectId,
+              actorRef: us3Actor.principalId,
+              correlationId: randomUUID(),
+              createdAt: new Date().toISOString(),
+              body: f.policy,
+            };
+            await new PilotRepository(f.source).publish(
+              { ...record, contentHash: pilotContentHash(record) } as unknown as PilotRecord,
+              0,
+            );
+          }
+          const write = (name: string, value: unknown) => {
+            const path = join(directory, name);
+            writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
+            return path;
+          };
+          const workspace = JSON.parse(readFileSync("infra/deploy/workspace.config.example.json", "utf8"));
+          workspace.tokens.issuer = "https://10.42.0.1/oidc";
+          workspace.tokens.audience = "awp-api";
+          workspace.session.policyRef = f.policy.identityPolicyRef;
+          workspace.session.browserOrigin = "https://web.example.test";
+          workspace.session.callbackUrl = "https://web.example.test/api/v1/auth/callback";
+          workspace.network = { ...f.networkBody, ref: f.networkRef };
+          const policyHash = pilotContentHash(f.policy);
+          const environment: Record<string, string | undefined> = {
+            AWP_ENVIRONMENT: "NON_PROD",
+            NODE_ENV: "test",
+            AWP_PILOT_ADAPTER_MODE: "controlled-sandbox",
+            AWP_RUNTIME_PROFILE: "non-local",
+            AWP_COMPOSITION: f.policy.compositionKey,
+            AWP_DEPLOYMENT_PROFILE: "integration",
+            AWP_DEPLOYMENT_CONFIG: JSON.stringify(f.policy),
+            AWP_DATABASE_URL: f.postgres.url,
+            AWP_WORKSPACE_DATABASE_URL: f.postgres.url,
+            AWP_WORKSPACE_DATABASE_URL_FILE: undefined,
+            AWP_WORKSPACE_DATABASE_TLS: "disable",
+            AWP_EXTERNAL_NETWORK_MODE: "allowlisted",
+            AWP_MOCK_HUB_URL: undefined,
+            AWP_IDENTITY_ISSUER: workspace.tokens.issuer,
+            AWP_IDENTITY_AUDIENCE: workspace.tokens.audience,
+            AWP_RUNTIME_IMAGE_DIGEST: f.policy.imageDigest,
+            AWP_SUPERADMIN_ENVIRONMENT: enabled ? "dev" : undefined,
+            AWP_QA_WITHOUT_PROVIDERS_DEV: enabled ? "true" : undefined,
+            AWP_WORKSPACE_CONFIG_PATH: write("workspace.json", workspace),
+            AWP_SESSION_KEYS_PATH: write("keys.json", { [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") }),
+            AWP_CORPORATE_VAULT_CONFIG_PATH: join(directory, "absent-vault.json"),
+            AWP_CORPORATE_SIGNING_CONFIG_PATH: join(directory, "absent-signing.json"),
+            AWP_CORPORATE_QA_CONFIG_PATH: write("qa.json", { schemaVersion: 1, deploymentPolicyHash: policyHash, readinessPins: [], dodPins: [], defectPins: [], completionPins: [], stepUpPermissions: [] }),
+            AWP_CORPORATE_AGENT_CONFIG_PATH: write("agent.json", { schemaVersion: 1, deploymentPolicyHash: policyHash, projects: f.policy.projectIds.map((projectId) => ({ workspaceId: f!.workspaceId, projectId, servicePrincipalId: randomUUID(), serviceIdentity: { issuer: "urn:service", subject: "service", serviceKey: "service" }, actions: [{ action: "qa.run", humanPermission: "qa.run", servicePermission: "qa.run" }] })) }),
+            AWP_CORPORATE_REPORT_POLICY_PATH: join(directory, "absent-report-policy.json"),
+            AWP_CORPORATE_REPORT_LOCATORS_PATH: join(directory, "absent-report-locators.json"),
+            AWP_TELEMETRY_CLIENT_CERT_PATH: write("cert.pem", "test certificate"),
+            AWP_TELEMETRY_CLIENT_KEY_PATH: write("key.pem", "test key"),
+            PORT: "0",
+          };
+          for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+          if (!enabled) {
+            await expect(startCorporateQaHost()).rejects.toThrow("REQUIRED_CONNECTOR_MISSING");
+            return;
+          }
+          app = await startCorporateQaHost();
+          const response = await fetch(`${await app.getUrl()}/health/ready`);
+          expect(response.status).toBe(200);
+          expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });
+          expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
+        } finally {
+          await app?.close();
+          if (f) await stopUs3DatabaseFixture(f);
+          vi.unstubAllEnvs();
+          for (const key of Object.keys(process.env)) {
+            if (!(key in originalEnv)) Reflect.deleteProperty(process.env, key);
+          }
+          Object.assign(process.env, originalEnv);
+          log.mockRestore();
+          rmSync(directory, { recursive: true, force: true });
+        }
+      },
+      360_000,
     );
   },
 );

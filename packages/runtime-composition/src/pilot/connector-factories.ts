@@ -26,6 +26,10 @@ import {
   type VaultSecretMapping,
   VaultSecretResolver,
 } from "../security/vault-secret-resolver.ts";
+import {
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
+} from "./deployment-config.ts";
 import type { PinnedNetworkTransport } from "./network-policy.ts";
 
 type Purpose = "CONNECTOR_READ" | "CONNECTOR_WRITE" | "CONNECTOR_WEBHOOK";
@@ -89,6 +93,11 @@ interface Entry {
   readonly credentials: ReadonlyMap<Purpose, CorporateConnectorCredential>;
 }
 const denied = () => new Error("CORPORATE_CONNECTOR_DENIED");
+export class CorporateProviderNotConfiguredError extends Error {
+  constructor(readonly provider: CorporateConnectorBinding["provider"]) {
+    super(`QA_PROJECT_${provider}_BINDING_NOT_CONFIGURED`);
+  }
+}
 const same = (left: ExactRevisionRef, right: ExactRevisionRef) =>
   left.id === right.id && left.version === right.version && left.contentHash === right.contentHash;
 async function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -116,10 +125,24 @@ function token(bytes: Uint8Array): string {
 export class CorporateConnectorFactories {
   readonly #entries = new Map<string, Entry>();
   readonly #leaseSignal = new AsyncLocalStorage<AbortSignal>();
-  constructor(private readonly options: CorporateConnectorFactoryOptions) {
+  readonly #options: CorporateConnectorFactoryOptions | undefined;
+  private get options(): CorporateConnectorFactoryOptions {
+    if (!this.#options) throw denied();
+    return this.#options;
+  }
+  constructor(
+    options: CorporateConnectorFactoryOptions | undefined,
+    private readonly policyValidation: DeploymentPolicyValidationOptions = {},
+  ) {
+    this.#options = options;
+    if (!options) {
+      if (!qaApiWithoutProvidersDev(policyValidation))
+        throw new Error("CORPORATE_CONNECTOR_CONFIGURATION_INVALID");
+      return;
+    }
     try {
       if (
-        !options.bindings.length ||
+        (!options.bindings.length && !qaApiWithoutProvidersDev(policyValidation)) ||
         options.bindings.length > 256 ||
         !options.vault.usesNetwork(options.network)
       )
@@ -431,6 +454,8 @@ export class CorporateConnectorFactories {
 
   private entry(id: string, provider: CorporateConnectorBinding["provider"]): Entry {
     const entry = this.#entries.get(id);
+    if (!entry && qaApiWithoutProvidersDev(this.policyValidation))
+      throw new CorporateProviderNotConfiguredError(provider);
     if (!entry || entry.binding.provider !== provider) throw denied();
     return entry;
   }

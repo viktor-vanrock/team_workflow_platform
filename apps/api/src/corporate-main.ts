@@ -52,9 +52,10 @@ export async function bootstrapCorporateQaApplication(
 ): Promise<NestExpressApplication> {
   if (typeof qaOptions !== "function") throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
   setStartupStage?.("ENVIRONMENT");
-  const environment = loadEnvironment();
+  const policyValidation = { component: "api" as const, env: process.env };
+  const environment = loadEnvironment(process.env, policyValidation);
   setStartupStage?.("QA_CONFIG");
-  const config = loadCorporateQaHostConfig(environment);
+  const config = loadCorporateQaHostConfig(environment, process.env, policyValidation);
   setStartupStage?.("QA_PUBLICATIONS");
   if (!environment.deployment || !bindings.source.isInitialized)
     throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
@@ -62,11 +63,12 @@ export async function bootstrapCorporateQaApplication(
     bindings.source,
     environment.deployment,
     bindings.composition.startup.validationDeadlineMs,
+    policyValidation,
   ).load(
     environment.deployment,
     AbortSignal.timeout(bindings.composition.startup.validationDeadlineMs),
   );
-  assertCorporateQaDeploymentPins(config, publications.publications);
+  assertCorporateQaDeploymentPins(config, publications.publications, policyValidation);
   setStartupStage?.("API_STARTUP");
   return await bootstrapCorporateQaApi(telemetry, {
     ...bindings,
@@ -80,6 +82,7 @@ export async function bootstrapCorporateQaApplication(
         defectPins: config.defectPins,
         completionPins: config.completionPins,
         stepUpPermissions: config.stepUpPermissions,
+        policyValidation,
       });
     },
   });

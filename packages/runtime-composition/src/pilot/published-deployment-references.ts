@@ -19,7 +19,12 @@ import type { RuntimeEnvironment } from "../config/environment.ts";
 import { resolveCorporateGitLabC1 } from "../gitlab/corporate-c1-metadata.ts";
 import { connectorKey, jiraConnectionRuntimeContent } from "../jira/qa-connection-content.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { type DeploymentPolicy, parseDeploymentPolicy } from "./deployment-config.ts";
+import {
+  type DeploymentPolicy,
+  type DeploymentPolicyValidationOptions,
+  parseDeploymentPolicy,
+  qaApiWithoutProvidersDev,
+} from "./deployment-config.ts";
 import type { PilotInputReadiness, PilotInputReadinessPort } from "./readiness-query.ts";
 import { DeploymentStartup, type DeploymentStartupOptions } from "./startup.ts";
 
@@ -82,8 +87,9 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
     private readonly source: DataSource,
     policy: unknown,
     private readonly deadlineMs = 1000,
+    private readonly policyValidation: DeploymentPolicyValidationOptions = {},
   ) {
-    this.policy = parseDeploymentPolicy(policy);
+    this.policy = parseDeploymentPolicy(policy, policyValidation);
     if (
       !Number.isSafeInteger(deadlineMs) ||
       deadlineMs < 100 ||
@@ -235,10 +241,14 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
     const projects = array(configuration.projects);
     if (
       configuration.provider !== provider ||
-      !sameProjects(
-        projects.map((value) => String(value.projectId)),
-        this.policy.projectIds,
-      )
+      (qaApiWithoutProvidersDev(this.policyValidation)
+        ? !projects.length ||
+          new Set(projects.map((value) => value.projectId)).size !== projects.length ||
+          projects.some((value) => !this.policy.projectIds.includes(String(value.projectId)))
+        : !sameProjects(
+            projects.map((value) => String(value.projectId)),
+            this.policy.projectIds,
+          ))
     )
       denied();
     for (const value of projects) {
@@ -331,6 +341,7 @@ export function createPublishedDeploymentStartup(
     source,
     input.policy,
     input.validationDeadlineMs,
+    input.policyValidation,
   );
   return new DeploymentStartup(source, { ...input, references });
 }

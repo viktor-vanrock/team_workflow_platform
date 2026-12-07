@@ -12,7 +12,11 @@ import {
   RuntimeRegistrationRepository,
 } from "@awp/platform-persistence-typeorm";
 
-import { type DeploymentPolicy, parseDeploymentPolicy } from "./deployment-config.ts";
+import {
+  type DeploymentPolicy,
+  type DeploymentPolicyValidationOptions,
+  parseDeploymentPolicy,
+} from "./deployment-config.ts";
 import { PinnedNetworkTransport } from "./network-policy.ts";
 
 export interface DeploymentStartupPort {
@@ -21,6 +25,7 @@ export interface DeploymentStartupPort {
 export interface DeploymentStartupOptions {
   readonly policy: unknown;
   readonly component: "api" | "worker";
+  readonly policyValidation?: DeploymentPolicyValidationOptions;
   readonly instanceId: string;
   readonly imageDigest: string;
   readonly leaseMs: number;
@@ -74,7 +79,10 @@ export class DeploymentStartup implements DeploymentStartupPort {
   #refreshing: Promise<void> | undefined;
 
   constructor(source: DataSource, input: DeploymentStartupOptions) {
-    this.policy = parseDeploymentPolicy(input.policy);
+    this.policy = parseDeploymentPolicy(input.policy, {
+      ...input.policyValidation,
+      component: input.component,
+    });
     try {
       const { ref: networkRef, ...networkBody } = input.network.policy;
       if (

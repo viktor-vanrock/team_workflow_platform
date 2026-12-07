@@ -75,6 +75,40 @@ describe("008 deployment policy", () => {
       parseDeploymentPolicy({ ...policy(), inputPackageRef: { ...ref, contentHash: "PASS" } }),
     ).toThrow("BLOCKED_INPUT");
   });
+  it("permits absent providers only for the explicitly selected dev API", () => {
+    const incomplete = { ...policy(), connectorBindings: [] };
+    const bothFlags = {
+      AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+      AWP_SUPERADMIN_ENVIRONMENT: "dev",
+    };
+    for (const options of [
+      {},
+      { component: "api" as const, env: {} },
+      { component: "api" as const, env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true" } },
+      { component: "api" as const, env: { AWP_SUPERADMIN_ENVIRONMENT: "dev" } },
+      { component: "api" as const, env: { ...bothFlags, AWP_SUPERADMIN_ENVIRONMENT: "prod" } },
+      { component: "worker" as const, env: bothFlags },
+    ]) {
+      expect(() => parseDeploymentPolicy(incomplete, options)).toThrow("REQUIRED_CONNECTOR_MISSING");
+    }
+    const options = { component: "api" as const, env: bothFlags };
+    expect(parseDeploymentPolicy(incomplete, options).connectorBindings).toEqual([]);
+    expect(() => parseDeploymentPolicy({ ...incomplete, environmentScope: "PLATFORM_PROD" }, options)).toThrow(
+      "CONFIG_PROFILE_CONFLICT",
+    );
+    expect(() =>
+      parseDeploymentPolicy(
+        { ...incomplete, connectorBindings: [{ provider: "jira", ref: { ...ref, contentHash: "bad" } }] },
+        options,
+      ),
+    ).toThrow("BLOCKED_INPUT");
+    expect(() =>
+      parseDeploymentPolicy(
+        { ...incomplete, connectorBindings: [{ provider: "jira", ref }, { provider: "jira", ref }] },
+        options,
+      ),
+    ).toThrow("REQUIRED_CONNECTOR_MISSING");
+  });
   it.each([
     "http://identity.example.test/oidc",
     "https://user:password@identity.example.test/oidc",

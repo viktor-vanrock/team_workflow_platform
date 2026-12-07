@@ -125,7 +125,23 @@ export function validateDeploymentEndpoint(
     throw new Error("ENDPOINT_POLICY_DENIED");
 }
 
-export function parseDeploymentPolicy(value: unknown): DeploymentPolicy {
+export interface DeploymentPolicyValidationOptions {
+  readonly component?: "api" | "worker";
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+export function qaApiWithoutProvidersDev(options: DeploymentPolicyValidationOptions = {}): boolean {
+  return (
+    options.component === "api" &&
+    options.env?.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" &&
+    options.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+  );
+}
+
+export function parseDeploymentPolicy(
+  value: unknown,
+  options: DeploymentPolicyValidationOptions = {},
+): DeploymentPolicy {
   const input = object(value);
   if (Object.keys(input).some((key) => !keys.has(key))) throw new Error("CONFIG_UNKNOWN_FIELD");
   const local = input.deploymentProfile === "local";
@@ -172,7 +188,8 @@ export function parseDeploymentPolicy(value: unknown): DeploymentPolicy {
     providers.add(String(binding.provider));
     exactRef(binding.ref, local);
   }
-  if (!local && providers.size !== 3) throw new Error("REQUIRED_CONNECTOR_MISSING");
+  if (!local && providers.size !== 3 && !qaApiWithoutProvidersDev(options))
+    throw new Error("REQUIRED_CONNECTOR_MISSING");
   if (!Array.isArray(input.endpoints) || !input.endpoints.length || input.endpoints.length > 32)
     throw new Error("BLOCKED_INPUT");
   const purposes = new Set<string>();
@@ -200,6 +217,7 @@ export function deploymentFromEnvironment(
   profile: RuntimeProfile,
   environment: RuntimeEnvironmentScope,
   composition: RuntimeCompositionKey,
+  options: DeploymentPolicyValidationOptions = {},
 ): DeploymentPolicy | undefined {
   if (!source.AWP_DEPLOYMENT_CONFIG) {
     if (profile === "non-local") throw new Error("BLOCKED_INPUT:AWP_DEPLOYMENT_CONFIG");
@@ -212,7 +230,7 @@ export function deploymentFromEnvironment(
   } catch {
     throw new Error("CONFIG_INVALID_JSON");
   }
-  const policy = parseDeploymentPolicy(value);
+  const policy = parseDeploymentPolicy(value, options);
   if (
     policy.runtimeProfile !== profile ||
     policy.environmentScope !== environment ||

@@ -186,7 +186,9 @@ export class DurableEvidenceHttpApplication {
           break;
         }
         if (result === "KEY_UNAVAILABLE") signature = result;
-      } catch {
+      } catch (error) {
+        if (error instanceof EvidenceHttpError && error.code === "EVIDENCE_SIGNER_NOT_CONFIGURED")
+          signature = "KEY_UNAVAILABLE";
         /* No signer/network/parse exception can produce PASS. */
       }
     }

@@ -18,6 +18,20 @@ export class HealthController {
     return readiness.liveness();
   }
   @Get("ready") async ready(@Res({ passthrough: true }) response: { status(code: number): void }) {
+    if (this.deployment?.devReadiness) {
+      const result = await this.deployment.devReadiness().catch(() => ({
+        ready: false,
+        reasonCode: "DATABASE_UNAVAILABLE",
+        providers: {},
+      }));
+      response.status(result.ready ? 200 : 503);
+      return {
+        ...readiness.liveness(),
+        status: result.ready ? "UP" : "DOWN",
+        database: result.reasonCode,
+        providers: result.providers,
+      };
+    }
     const deployment = this.deployment
       ? await this.deployment
           .readiness()
