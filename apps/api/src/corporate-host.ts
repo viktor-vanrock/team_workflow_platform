@@ -29,7 +29,7 @@ import {
 } from "@awp/runtime-composition";
 
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
-import { reportCorporateStartupFailure } from "./corporate-startup-diagnostics.ts";
+import { reportCorporateStartupFailure, reportVaultFilesAtStartup } from "./corporate-startup-diagnostics.ts";
 import { loadCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
@@ -43,6 +43,7 @@ import { FileAccountInventory } from "./extensions/onboarding/resources.applicat
 
 /** Own the source and corporate session lifecycle; fail closed on incomplete configuration. */
 export async function startCorporateQaHost(): Promise<NestExpressApplication> {
+  reportVaultFilesAtStartup();
   let stage = "ENVIRONMENT";
   let source: ReturnType<typeof createWorkspaceInstallationDataSource> | undefined;
   let telemetry: TelemetryRuntime | undefined;
