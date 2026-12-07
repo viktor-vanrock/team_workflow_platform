@@ -32,12 +32,30 @@ Kubernetes auth, политики Vault и SERVICE grants подготавлив
 - `OIDC_CLIENT_SECRET` — нужен для входа, если OIDC client использует secret;
   host читает его при запросе токена, а не при старте.
 - `AWP_DEPLOYMENT_CONFIG` — действующая deployment policy; для полностью
-  неподключённого стенда `connectorBindings: []`, без фиктивных refs.
+  неподключённого стенда `connectorBindings: []`, без фиктивных refs. Она
+  обязательно содержит `telemetryPolicyRef` и endpoint с `purpose: "telemetry"`
+  в массиве `endpoints`, даже при отключённом экспорте.
 - `AWP_RUNTIME_IMAGE_DIGEST` — digest запущенного образа.
 - `CORPORATE_QA_CONFIG` — JSON ниже с общим hash; при отсутствии Jira binding
   все четыре массива pins пусты.
 - `CORPORATE_AGENT_CONFIG` — действующая конфигурация для каждого проекта,
   раздел 5; этот ключ не зависит от провайдеров.
+
+Обязательны также **не как отдельные ключи Vault**:
+
+- Опубликованная в БД AWP `TELEMETRY_POLICY` для проектов deployment; её
+  `id`, `version` и `contentHash` должны совпадать с `telemetryPolicyRef` в
+  `AWP_DEPLOYMENT_CONFIG`. Документ policy должен иметь `mode: "CORPORATE"`,
+  а `collectorOrigin` — совпадать с `allowedOrigin` telemetry endpoint.
+- Опубликованная `NETWORK_POLICY` должна разрешать endpoint из deployment;
+  его URL и origin согласуются с владельцем стенда и указываются в
+  `AWP_DEPLOYMENT_CONFIG`. Соответствующие policy и deployment должны быть
+  опубликованы в БД до старта, одного заполнения Vault недостаточно.
+
+Манифест `envs/qa-api-advosd-dev.yaml` считывает `AWP_DEPLOYMENT_CONFIG` из
+Vault и передаёт его приложению; отдельно telemetry policy и endpoint в нём не
+задаются. Опциональные пути mTLS задаются переменными окружения при включении
+экспорта, а не в самой policy.
 
 ```json
 {"schemaVersion":1,"deploymentPolicyHash":"<ЗАПОЛНИТЬ: hash из раздела 2>","readinessPins":[],"dodPins":[],"defectPins":[],"completionPins":[],"stepUpPermissions":[]}
@@ -56,12 +74,16 @@ locators и inventory. Пути `AWP_CORPORATE_REPORT_LOCATORS_PATH` и
 
 Потребуются применённые миграции и действующие публикации девяти policy и
 deployment для всех проектов, network/telemetry, IAM и доступ к БД. Пустой
-список bindings не отменяет эти условия. В частности, для старта обязательны
-пути `AWP_TELEMETRY_CLIENT_CERT_PATH` и `AWP_TELEMETRY_CLIENT_KEY_PATH` к
-непустым файлам mTLS и настроенная telemetry policy. Текущий dev manifest не
-задаёт эти пути и не монтирует сертификат с ключом: DevOps должен подготовить
-защищённое монтирование и переменные отдельно, иначе host завершится с
-`CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED`. `/health/ready` в этом режиме проверяет
+список bindings не отменяет эти условия. Telemetry policy и endpoint остаются
+обязательными. Если оба пути `AWP_TELEMETRY_CLIENT_CERT_PATH` и
+`AWP_TELEMETRY_CLIENT_KEY_PATH` отсутствуют или пусты, в этом режиме экспорт
+отключён, а после запуска появляется `telemetry=DISABLED_DEV`: метрики и трейсы
+коллектору не отправляются. Если задан хотя бы один путь, применяется обычная
+проверка обоих непустых mTLS-файлов; частичная или неверная конфигурация
+завершает запуск ошибкой. Без обоих флагов mTLS по-прежнему обязателен.
+Текущий dev manifest не задаёт эти пути и не монтирует сертификат с ключом;
+для включения экспорта DevOps должен подготовить защищённое монтирование.
+`/health/ready` в этом режиме проверяет
 БД; поле `providers` сообщает конфигурацию отдельно и не является проверкой
 доступности провайдера. При старте строка `AWP_QA_WITHOUT_PROVIDERS_DEV active`
 показывает статусы без секретов.

@@ -40,7 +40,10 @@ import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
 import { createCorporateReportLocators } from "./extensions/corporate-report-locators.ts";
 import { createCorporateStartupComposition } from "./extensions/corporate-startup-composition.ts";
-import { createCorporateTelemetryTransport } from "./extensions/corporate-telemetry-transport.ts";
+import {
+  createCorporateTelemetryTransport,
+  disableDevTelemetryExport,
+} from "./extensions/corporate-telemetry-transport.ts";
 import { createCorporateEvidenceCrypto } from "./extensions/onboarding/corporate-evidence-crypto.ts";
 import {
   hasCorporateSigningHostConfig,
@@ -250,33 +253,42 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       telemetryPolicy.collectorOrigin !== telemetryEndpoint.allowedOrigin
     )
       throw new Error("CORPORATE_TELEMETRY_POLICY_INVALID");
-    const telemetryTransport = createCorporateTelemetryTransport(network);
-    stage = "TELEMETRY_START";
-    const underlyingTelemetry = await startTelemetry(telemetryPolicy, {
-      ...telemetryTransport,
-      agentOptions: {
-        ...telemetryTransport.agentOptions,
-        ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
-        ...(telemetryTransport.agentOptions?.cert
-          ? { cert: telemetryTransport.agentOptions.cert }
-          : {}),
-        ...(telemetryTransport.agentOptions?.key
-          ? { key: telemetryTransport.agentOptions.key }
-          : {}),
-        ...(telemetryTransport.agentOptions?.passphrase
-          ? { passphrase: telemetryTransport.agentOptions.passphrase }
-          : {}),
-      },
-      authorizeExport: async (url, signal) =>
-        (await network.authorizeEndpoint(url, "POST", signal)) &&
-        (await telemetryTransport.authorizeExport(url, signal)),
-    });
-    let shutdown: Promise<void> | undefined;
-    telemetry = {
-      health: () => underlyingTelemetry.health(),
-      flush: async () => await underlyingTelemetry.flush(),
-      shutdown: async () => await (shutdown ??= underlyingTelemetry.shutdown()),
-    };
+    const telemetryDisabled = disableDevTelemetryExport(process.env);
+    if (telemetryDisabled) {
+      telemetry = {
+        health: () => ({ ready: false, reasonCode: "TELEMETRY_NOT_OBSERVED" }),
+        flush: async () => {},
+        shutdown: async () => {},
+      };
+    } else {
+      const telemetryTransport = createCorporateTelemetryTransport(network);
+      stage = "TELEMETRY_START";
+      const underlyingTelemetry = await startTelemetry(telemetryPolicy, {
+        ...telemetryTransport,
+        agentOptions: {
+          ...telemetryTransport.agentOptions,
+          ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
+          ...(telemetryTransport.agentOptions?.cert
+            ? { cert: telemetryTransport.agentOptions.cert }
+            : {}),
+          ...(telemetryTransport.agentOptions?.key
+            ? { key: telemetryTransport.agentOptions.key }
+            : {}),
+          ...(telemetryTransport.agentOptions?.passphrase
+            ? { passphrase: telemetryTransport.agentOptions.passphrase }
+            : {}),
+        },
+        authorizeExport: async (url, signal) =>
+          (await network.authorizeEndpoint(url, "POST", signal)) &&
+          (await telemetryTransport.authorizeExport(url, signal)),
+      });
+      let shutdown: Promise<void> | undefined;
+      telemetry = {
+        health: () => underlyingTelemetry.health(),
+        flush: async () => await underlyingTelemetry.flush(),
+        shutdown: async () => await (shutdown ??= underlyingTelemetry.shutdown()),
+      };
+    }
     stage = "QA_CONFIG";
     const qaSource = source;
     const providers = Object.fromEntries(
@@ -324,6 +336,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       console.log(
         `AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=${providers.jira}, mattermost=${providers.mattermost}, gitlab=${providers.gitlab}, signing=${signing}`,
       );
+    if (telemetryDisabled) console.log("telemetry=DISABLED_DEV");
     return app;
   } catch (error) {
     reportCorporateStartupFailure(stage, error);

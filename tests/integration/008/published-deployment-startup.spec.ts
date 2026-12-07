@@ -570,9 +570,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "corporate QA host without providers",
   () => {
-    it.each([true, false])(
-      "starts only with the dev flags (enabled=%s)",
-      async (enabled) => {
+    it.each([
+      { enabled: true, credentials: "absent", expected: "disabled" },
+      { enabled: true, credentials: "present", expected: "enabled" },
+      { enabled: true, credentials: "partial", expected: "rejected" },
+      { enabled: false, credentials: "absent", expected: "strict" },
+    ] as const)(
+      "starts only with the dev flags (enabled=$enabled, credentials=$credentials)",
+      async ({ enabled, credentials, expected }) => {
         const originalEnv = { ...process.env };
         const directory = mkdtempSync(join(tmpdir(), "qa-host-dev-"));
         const log = vi.spyOn(console, "log");
@@ -638,13 +643,17 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_CORPORATE_AGENT_CONFIG_PATH: write("agent.json", { schemaVersion: 1, deploymentPolicyHash: policyHash, projects: f.policy.projectIds.map((projectId) => ({ workspaceId: f!.workspaceId, projectId, servicePrincipalId: randomUUID(), serviceIdentity: { issuer: "urn:service", subject: "service", serviceKey: "service" }, actions: [{ action: "qa.run", humanPermission: "qa.run", servicePermission: "qa.run" }] })) }),
             AWP_CORPORATE_REPORT_POLICY_PATH: join(directory, "absent-report-policy.json"),
             AWP_CORPORATE_REPORT_LOCATORS_PATH: join(directory, "absent-report-locators.json"),
-            AWP_TELEMETRY_CLIENT_CERT_PATH: write("cert.pem", "test certificate"),
-            AWP_TELEMETRY_CLIENT_KEY_PATH: write("key.pem", "test key"),
+            AWP_TELEMETRY_CLIENT_CERT_PATH: credentials === "absent" ? undefined : write("cert.pem", "test certificate"),
+            AWP_TELEMETRY_CLIENT_KEY_PATH: credentials === "present" ? write("key.pem", "test key") : undefined,
             PORT: "0",
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
-          if (!enabled) {
+          if (expected === "strict") {
             await expect(startCorporateQaHost()).rejects.toThrow("REQUIRED_CONNECTOR_MISSING");
+            return;
+          }
+          if (expected === "rejected") {
+            await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED");
             return;
           }
           app = await startCorporateQaHost();
@@ -652,6 +661,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(response.status).toBe(200);
           expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });
           expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
+          if (expected === "disabled") expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
+          else expect(log).not.toHaveBeenCalledWith("telemetry=DISABLED_DEV");
         } finally {
           await app?.close();
           if (f) await stopUs3DatabaseFixture(f);

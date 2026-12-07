@@ -4,10 +4,24 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createCorporateTelemetryTransport } from "../../../apps/api/src/extensions/corporate-telemetry-transport.ts";
+import {
+  createCorporateTelemetryTransport,
+  disableDevTelemetryExport,
+} from "../../../apps/api/src/extensions/corporate-telemetry-transport.ts";
 import type { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/index.ts";
 
 describe("corporate telemetry transport", () => {
+  it("disables export only for the dev API mode with both paths absent", () => {
+    const dev = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    expect(disableDevTelemetryExport(dev)).toBe(true);
+    expect(disableDevTelemetryExport({ ...dev, AWP_TELEMETRY_CLIENT_CERT_PATH: "/cert" })).toBe(false);
+    expect(disableDevTelemetryExport({ ...dev, AWP_TELEMETRY_CLIENT_KEY_PATH: "/key" })).toBe(false);
+    expect(disableDevTelemetryExport({ ...dev, AWP_TELEMETRY_CLIENT_CERT_PATH: "/cert", AWP_TELEMETRY_CLIENT_KEY_PATH: "/key" })).toBe(false);
+    expect(disableDevTelemetryExport({})).toBe(false);
+    expect(disableDevTelemetryExport({ AWP_QA_WITHOUT_PROVIDERS_DEV: "true" })).toBe(false);
+    expect(disableDevTelemetryExport({ AWP_SUPERADMIN_ENVIRONMENT: "dev" })).toBe(false);
+    expect(disableDevTelemetryExport({ ...dev, AWP_SUPERADMIN_ENVIRONMENT: "prod" })).toBe(false);
+  });
   it("loads mTLS files and delegates export authorization to the pinned network", async () => {
     const directory = mkdtempSync(join(tmpdir(), "awp-telemetry-"));
     try {
