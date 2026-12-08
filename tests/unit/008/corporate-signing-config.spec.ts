@@ -74,6 +74,9 @@ describe("corporate signing host configuration", () => {
     expect(
       parseCorporateSigningHostConfig(config, environment, publications).projects,
     ).toHaveLength(1);
+    expect(() => parseCorporateSigningHostConfig(config, environment, [
+      { kind: "SIGNING_POLICY", ref, document: { status: "NOT_CONFIGURED" } },
+    ] as never)).toThrow("CORPORATE_SIGNING_CONFIG_INVALID");
     expect(() =>
       parseCorporateSigningHostConfig(
         { ...config, deploymentPolicyHash: "wrong" },

@@ -1,9 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
-import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
+import { loadCorporateAgentConfig } from "../../../apps/api/src/extensions/corporate-agent-config.ts";
+import { parseCorporateQaHostConfig } from "../../../apps/api/src/extensions/corporate-qa-config.ts";
+import { defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy, pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import { TypeOrmScopedAccessRepository } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import {
+  finalizeWorkspaceIdentityPolicy,
+  workspaceIdentityPolicyDocument,
+} from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
+import { publishDevRuntimeBundle, publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -26,6 +38,7 @@ const kinds = [
 function bundle(workspaceId: string, projectId: string, actorId: string) {
   const configurations = kinds.map((kind, index) => {
     const document = { setting: `setting-${index}` };
+    const id: string = randomUUID();
     return {
       expectedRowVersion: 0,
       publication: {
@@ -33,7 +46,7 @@ function bundle(workspaceId: string, projectId: string, actorId: string) {
         workspaceId,
         projectIds: [projectId],
         kind,
-        ref: { id: randomUUID(), version: 1, contentHash: pilotContentHash(document) },
+        ref: { id, version: 1, contentHash: pilotContentHash(document) },
         document,
         publishedBy: actorId,
         publishedAt: new Date(Date.now() - 1000).toISOString(),
@@ -104,6 +117,135 @@ function bundle(workspaceId: string, projectId: string, actorId: string) {
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "dev runtime bootstrap PostgreSQL",
   () => {
+    it.each(POSTGRES_TEST_IMAGES)("generates and atomically publishes the dev deployment without duplicates on %s", async (image) => {
+      const fixture = await startUs3DatabaseFixture({ postgresImage: image });
+      const directory = mkdtempSync(join(tmpdir(), "awp-generated-bootstrap-"));
+      const path = join(directory, "workspace.json");
+      const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+      const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await fixture.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')", [workspaceId]);
+        await fixture.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
+        const original = loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+        const workspace = finalizeWorkspaceIdentityPolicy({
+          ...original,
+          tokens: { ...original.tokens, issuer: "https://sso.sberdevices.ru/realms/sberdevices" },
+          session: { ...original.session, browserOrigin: "https://workflow-platform.dev.sberdevices.ru", callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback" },
+          network: { ...original.network, validUntil: new Date(Date.now() + 3_600_000).toISOString() },
+        });
+        writeFileSync(path, JSON.stringify(workspace));
+        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32" };
+        const generated = generateDevBootstrapDeployment(qaEnv);
+        const deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv);
+        expect(deployment).toEqual(generated.deployment);
+        const lines = log.mock.calls.map(([value]) => String(value));
+        expect(lines).toHaveLength(5);
+        const validity = lines.find((line) => line.startsWith(`DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${workspace.network.validUntil} remainingSeconds=`));
+        expect(validity).toMatch(/ remainingSeconds=\d+$/u);
+        const getOutput = (name: string) => {
+          const prefix = `${name}=`;
+          const line = lines.find((value) => value.startsWith(prefix));
+          expect(line).toBeDefined();
+          return line!.slice(prefix.length);
+        };
+        const policyHash = pilotContentHash(deployment);
+        expect(JSON.parse(getOutput("AWP_DEPLOYMENT_CONFIG")) as unknown).toEqual(deployment);
+        expect(getOutput("deploymentPolicyHash")).toBe(policyHash);
+        const runtimeEnvironment = { profile: "non-local", environmentScope: "NON_PROD", deployment } as never;
+        const qaConfig: unknown = JSON.parse(getOutput("CORPORATE_QA_CONFIG"));
+        expect(parseCorporateQaHostConfig(qaConfig, runtimeEnvironment, { component: "api", env: qaEnv })).toMatchObject({ deploymentPolicyHash: policyHash, readinessPins: [], dodPins: [], defectPins: [], completionPins: [] });
+        const agentOutput = getOutput("CORPORATE_AGENT_CONFIG");
+        const agentPath = join(directory, "agent.json");
+        writeFileSync(agentPath, agentOutput);
+        const agentConfig = loadCorporateAgentConfig(runtimeEnvironment, { AWP_CORPORATE_AGENT_CONFIG_PATH: agentPath });
+        expect(agentConfig).toHaveLength(1);
+        expect(agentConfig[0]?.actions).toEqual([
+          { action: "facts.read", humanPermission: "work-item.read", servicePermission: "work-item.read" },
+          { action: "work-item.read", humanPermission: "work-item.read", servicePermission: "work-item.read" },
+        ]);
+        expect(agentOutput).not.toMatch(/privateKey|clientSecret|accessToken|password/iu);
+        expect(deployment).toMatchObject({
+          workspaceId,
+          projectIds: [projectId],
+          imageDigest: "sha256:d8b730c8aa5df15f21831b1374cf1f25ec07580b963b4dc6ea405d644051a165",
+          identityPolicyRef: workspace.session.policyRef,
+          connectorBindings: [],
+        });
+        const counts = async () => await fixture.source.query(
+          "SELECT (SELECT count(*)::int FROM runtime_configuration_revisions WHERE workspace_id=$1) AS configs,(SELECT count(*)::int FROM pilot_record_revisions WHERE workspace_id=$1 AND kind='DEPLOYMENT') AS deployments",
+          [workspaceId],
+        );
+        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        const agents = (await fixture.source.query("SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-qa-agent'")) as { id: string; kind: string }[];
+        expect(agents).toHaveLength(1);
+        expect(agents[0]?.kind).toBe("SERVICE");
+        const principalId = agents[0]!.id;
+        expect(agentConfig[0]?.servicePrincipalId).toBe(principalId);
+        const grants = async () => await fixture.source.query(
+          "SELECT (SELECT count(*)::int FROM workspace_memberships WHERE principal_id=$1) AS memberships,(SELECT count(*)::int FROM role_assignments WHERE principal_id=$1) AS roles,(SELECT count(*)::int FROM project_entitlements WHERE principal_id=$1) AS entitlements,(SELECT count(*)::int FROM project_entitlement_revisions WHERE principal_id=$1) AS revisions,(SELECT count(*)::int FROM platform_role_assignments WHERE principal_id=$1) AS platform_roles,(SELECT count(*)::int FROM audit_events WHERE action='runtime-bootstrap.qa-grants.create' AND project_id=$2) AS grant_audits",
+          [principalId, projectId],
+        );
+        expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
+        const access = new TypeOrmScopedAccessRepository(fixture.source);
+        const at = new Date();
+        const scope = { kind: "PROJECT" as const, workspaceId, projectId };
+        const actor = { kind: "SERVICE" as const, principalId, serviceKey: "dev-qa-agent" };
+        const facts = await access.authorizationFacts(scope, principalId, at);
+        const policy = new DenyByDefaultAuthorizationPolicy();
+        const decide = (permission: string, classification: "INTERNAL" | "RESTRICTED" = "INTERNAL") => policy.decide({
+          context: { scope, actor, correlationId: "test", causationId: "test" },
+          permission,
+          resourceClassification: defaultClassificationCatalog.reference(classification),
+          facts,
+          at,
+        });
+        expect(decide("work-item.read").allowed).toBe(true);
+        expect(decide("work-item.read", "RESTRICTED").allowed).toBe(false);
+        for (const permission of ["work-item.write", "qa.evidence.sign", "project.metadata.update", "project.suspend", "access.manage"])
+          expect(decide(permission).allowed).toBe(false);
+        const otherScope = { ...scope, projectId: randomUUID() };
+        const otherFacts = await access.authorizationFacts(otherScope, principalId, at);
+        expect(policy.decide({
+          context: { scope: otherScope, actor, correlationId: "test", causationId: "test" },
+          permission: "work-item.read",
+          resourceClassification: defaultClassificationCatalog.reference("INTERNAL"),
+          facts: otherFacts,
+          at,
+        }).allowed).toBe(false);
+        const rows = (await fixture.source.query("SELECT kind,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1", [workspaceId])) as { kind: string; semantic_body: { ref: unknown; document: unknown } }[];
+        expect(new Set(rows.map((row) => row.kind)).size).toBe(9);
+        for (const policy of generated.policies) {
+          const row = rows.find((item) => item.kind === policy.kind);
+          expect(row?.semantic_body.ref).toEqual(policy.ref);
+          expect(row?.semantic_body.document).toEqual(policy.document);
+        }
+        expect(rows.find((row) => row.kind === "IDENTITY_POLICY")?.semantic_body.document).toEqual(workspaceIdentityPolicyDocument(workspace));
+        expect(await publishGeneratedDevRuntime(fixture.source, qaEnv)).toEqual(deployment);
+        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
+        log.mockClear();
+        await expect(publishGeneratedDevRuntime(fixture.source, { ...qaEnv, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        expect(log).not.toHaveBeenCalled();
+        await expect(publishGeneratedDevRuntime(fixture.source, { ...qaEnv, AWP_QA_WITHOUT_PROVIDERS_DEV: "false" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+        expect(log).not.toHaveBeenCalled();
+        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        const changed = { ...workspace, tokens: { ...workspace.tokens, audience: "changed-audience" } };
+        writeFileSync(path, JSON.stringify({ ...changed, session: { ...changed.session, policyRef: { ...workspace.session.policyRef, contentHash: pilotContentHash(workspaceIdentityPolicyDocument(changed)) } } }));
+        await expect(publishGeneratedDevRuntime(fixture.source, qaEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT");
+        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        writeFileSync(path, JSON.stringify(workspace));
+        await fixture.source.query("UPDATE role_assignments SET revoked_at=clock_timestamp(),row_version=row_version+1 WHERE principal_id=$1", [principalId]);
+        await expect(publishGeneratedDevRuntime(fixture.source, qaEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_CONFLICT");
+        expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
+        const revoked = (await fixture.source.query("SELECT revoked_at FROM role_assignments WHERE principal_id=$1", [principalId])) as { revoked_at: Date | null }[];
+        expect(revoked[0]?.revoked_at).not.toBeNull();
+      } finally {
+        log.mockRestore();
+        rmSync(directory, { recursive: true, force: true });
+        await stopUs3DatabaseFixture(fixture);
+      }
+    }, 120_000);
     it.each(POSTGRES_TEST_IMAGES)(
       "publishes, replays, rejects conflicts and rolls back on %s",
       async (image) => {
@@ -135,23 +277,99 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               "runtime-bootstrap.identity.create",
             ]),
           ).toEqual([{ n: 1 }]);
+          const qaIdentities = () =>
+            f.source.query("SELECT id,kind FROM identities WHERE issuer=$1 AND subject=$2", [
+              "urn:awp:bootstrap",
+              "dev-qa-agent",
+            ]);
+          expect(await qaIdentities()).toEqual([]);
           await put(value);
           expect(await counts()).toEqual(before);
+          const directory = mkdtempSync(join(tmpdir(), "awp-qa-identity-"));
+          try {
+            const path = join(directory, "workspace.json");
+            writeFileSync(path, readFileSync("infra/deploy/workspace.config.example.json"));
+            const workspace = finalizeWorkspaceIdentityPolicy(
+              loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: path }),
+            );
+            writeFileSync(path, JSON.stringify(workspace));
+            const qaEnv = {
+              ...env,
+              AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+              AWP_WORKSPACE_CONFIG_PATH: path,
+            };
+            const qaValue = bundle(f.workspaceId, f.projectId, actor);
+            qaValue.configurations.splice(9);
+            qaValue.deploymentPolicy.connectorBindings = [];
+            qaValue.configurations[1]!.publication.ref = workspace.session.policyRef;
+            qaValue.deploymentPolicy.identityPolicyRef = workspace.session.policyRef;
+            await expect(put(qaValue)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_INVALID");
+            await put(qaValue, qaEnv);
+            const qaIdentity = await qaIdentities();
+            expect(qaIdentity).toEqual([{ id: expect.any(String), kind: "SERVICE" }]);
+            const qaCounts = await counts();
+            const replay = structuredClone(qaValue);
+            replay.configurations[1]!.publication.correlationId = randomUUID();
+            await put(replay, qaEnv);
+            expect(await qaIdentities()).toEqual(qaIdentity);
+            expect(await counts()).toEqual(qaCounts);
+            const stored = (await f.source.query(
+              "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2 AND version=$3",
+              [f.workspaceId, workspace.session.policyRef.id, workspace.session.policyRef.version],
+            )) as { semantic_body: { document: unknown } }[];
+            expect(stored[0]?.semantic_body.document).toEqual(
+              workspaceIdentityPolicyDocument(workspace),
+            );
+            expect(pilotContentHash(stored[0]?.semantic_body.document)).toBe(
+              workspace.session.policyRef.contentHash,
+            );
+            const mismatch = structuredClone(qaValue);
+            mismatch.deploymentPolicy.identityPolicyRef = value.deploymentPolicy.identityPolicyRef;
+            await expect(put(mismatch, qaEnv)).rejects.toThrow(
+              "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH",
+            );
+            const changedWorkspace = {
+              ...workspace,
+              tokens: { ...workspace.tokens, audience: "changed-audience" },
+            };
+            const conflictRef = {
+              ...workspace.session.policyRef,
+              contentHash: pilotContentHash(workspaceIdentityPolicyDocument(changedWorkspace)),
+            };
+            writeFileSync(path, JSON.stringify({
+              ...changedWorkspace,
+              session: { ...workspace.session, policyRef: conflictRef },
+            }));
+            const conflict = structuredClone(qaValue);
+            conflict.configurations[1]!.publication.ref = conflictRef;
+            conflict.deploymentPolicy.identityPolicyRef = conflictRef;
+            await expect(put(conflict, qaEnv)).rejects.toThrow(
+              "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT",
+            );
+            expect(await counts()).toEqual(qaCounts);
+          } finally {
+            rmSync(directory, { recursive: true, force: true });
+          }
+          expect(
+            await f.source.query("SELECT count(*)::int AS n FROM audit_events WHERE action=$1", [
+              "runtime-bootstrap.qa-identity.create",
+            ]),
+          ).toEqual([{ n: 1 }]);
           const changed = structuredClone(value);
           changed.configurations[0]!.publication.correlationId = randomUUID();
           await expect(put(changed)).rejects.toThrow("RUNTIME_CONFIGURATION_CONFLICT");
-          expect(await counts()).toEqual(before);
+          const afterQa = await counts();
           const invalid = bundle(f.workspaceId, f.projectId, actor);
           invalid.configurations[11]!.publication.document.setting = "tampered";
           await expect(put(invalid)).rejects.toThrow();
-          expect(await counts()).toEqual(before);
+          expect(await counts()).toEqual(afterQa);
           await expect(
             put(value, { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "prod" }),
           ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
           await expect(
             put(value, { AWP_ENVIRONMENT: "PLATFORM_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" }),
           ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-          expect(await counts()).toEqual(before);
+          expect(await counts()).toEqual(afterQa);
         } finally {
           await stopUs3DatabaseFixture(f);
         }

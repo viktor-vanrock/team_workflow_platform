@@ -196,6 +196,33 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
   private input(value: RuntimeConfigurationPublication, projectId: string): PilotInputReadiness {
     const input = value.document;
     const scope = record(input.scope);
+    if (qaApiWithoutProvidersDev(this.policyValidation) && input.status === "NOT_REVIEWED_DEV") {
+      if (
+        Object.keys(input).some((key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key)) ||
+        input.schemaVersion !== 1 ||
+        input.id !== value.ref.id ||
+        input.version !== value.ref.version ||
+        input.profile !== this.policy.deploymentProfile ||
+        scope.workspaceId !== this.policy.workspaceId ||
+        Object.keys(scope).some((key) => !["workspaceId", "projectIds"].includes(key)) ||
+        !Array.isArray(scope.projectIds) ||
+        !sameProjects(scope.projectIds as string[], this.policy.projectIds) ||
+        !sameProjects(value.projectIds, this.policy.projectIds)
+      ) denied();
+      return freezePilotValue({
+        workspaceId: this.policy.workspaceId,
+        projectId,
+        packageRef: value.ref,
+        observedAt: value.publishedAt,
+        validUntil: value.validUntil,
+        entries: ownerRoles.map((ownerRole, index) => ({
+          id: `IN-${String(index + 1).padStart(2, "0")}`,
+          ownerRole,
+          status: "BLOCKED_INPUT" as const,
+          reasonCodes: ["NOT_REVIEWED_DEV"],
+        })),
+      });
+    }
     const checked = validateInputPackage008(input, "N2");
     if (
       checked.status !== "PASS" ||

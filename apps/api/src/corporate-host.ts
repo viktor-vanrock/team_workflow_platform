@@ -237,9 +237,11 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     const telemetryEndpoint = environment.deployment.endpoints.find(
       (value) => value.purpose === "telemetry",
     );
+    const telemetryDisabled = disableDevTelemetryExport(process.env);
     if (
       !telemetryPublication ||
-      !telemetryEndpoint ||
+      (!telemetryEndpoint &&
+        !(telemetryDisabled && telemetryPublication.document.export === "DISABLED_DEV")) ||
       !samePilotRef(telemetryPublication.ref, environment.deployment.telemetryPolicyRef) ||
       pilotContentHash(telemetryPublication.document) !== telemetryPublication.ref.contentHash
     )
@@ -250,10 +252,9 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     } as unknown as TelemetryPolicy;
     if (
       telemetryPolicy.mode !== "CORPORATE" ||
-      telemetryPolicy.collectorOrigin !== telemetryEndpoint.allowedOrigin
+      (telemetryEndpoint && telemetryPolicy.collectorOrigin !== telemetryEndpoint.allowedOrigin)
     )
       throw new Error("CORPORATE_TELEMETRY_POLICY_INVALID");
-    const telemetryDisabled = disableDevTelemetryExport(process.env);
     if (telemetryDisabled) {
       telemetry = {
         health: () => ({ ready: false, reasonCode: "TELEMETRY_NOT_OBSERVED" }),

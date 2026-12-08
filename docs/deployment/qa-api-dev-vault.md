@@ -33,8 +33,8 @@ Kubernetes auth, политики Vault и SERVICE grants подготавлив
   host читает его при запросе токена, а не при старте.
 - `AWP_DEPLOYMENT_CONFIG` — действующая deployment policy; для полностью
   неподключённого стенда `connectorBindings: []`, без фиктивных refs. Она
-  обязательно содержит `telemetryPolicyRef` и endpoint с `purpose: "telemetry"`
-  в массиве `endpoints`, даже при отключённом экспорте.
+  обязательно содержит `telemetryPolicyRef`. При отключённом экспорте dev-policy
+  `{ "mode": "CORPORATE", "export": "DISABLED_DEV" }` endpoint telemetry не нужен.
 - `AWP_RUNTIME_IMAGE_DIGEST` — digest запущенного образа.
 - `CORPORATE_QA_CONFIG` — JSON ниже с общим hash; при отсутствии Jira binding
   все четыре массива pins пусты.
@@ -45,8 +45,9 @@ Kubernetes auth, политики Vault и SERVICE grants подготавлив
 
 - Опубликованная в БД AWP `TELEMETRY_POLICY` для проектов deployment; её
   `id`, `version` и `contentHash` должны совпадать с `telemetryPolicyRef` в
-  `AWP_DEPLOYMENT_CONFIG`. Документ policy должен иметь `mode: "CORPORATE"`,
-  а `collectorOrigin` — совпадать с `allowedOrigin` telemetry endpoint.
+  `AWP_DEPLOYMENT_CONFIG`. Документ policy должен иметь `mode: "CORPORATE"`;
+  если endpoint задан, `collectorOrigin` должен совпадать с его `allowedOrigin`.
+  Отсутствие endpoint допускается только с `export: "DISABLED_DEV"` и без путей mTLS.
 - Опубликованная `NETWORK_POLICY` должна разрешать endpoint из deployment;
   его URL и origin согласуются с владельцем стенда и указываются в
   `AWP_DEPLOYMENT_CONFIG`. Соответствующие policy и deployment должны быть
@@ -74,8 +75,8 @@ locators и inventory. Пути `AWP_CORPORATE_REPORT_LOCATORS_PATH` и
 
 Потребуются применённые миграции и действующие публикации девяти policy и
 deployment для всех проектов, network/telemetry, IAM и доступ к БД. Пустой
-список bindings не отменяет эти условия. Telemetry policy и endpoint остаются
-обязательными. Если оба пути `AWP_TELEMETRY_CLIENT_CERT_PATH` и
+список bindings не отменяет эти условия. Telemetry policy остаётся обязательной;
+endpoint обязателен, если экспорт не отключён указанным выше способом. Если оба пути `AWP_TELEMETRY_CLIENT_CERT_PATH` и
 `AWP_TELEMETRY_CLIENT_KEY_PATH` отсутствуют или пусты, в этом режиме экспорт
 отключён, а после запуска появляется `telemetry=DISABLED_DEV`: метрики и трейсы
 коллектору не отправляются. Если задан хотя бы один путь, применяется обычная
@@ -87,6 +88,17 @@ deployment для всех проектов, network/telemetry, IAM и дост�
 БД; поле `providers` сообщает конфигурацию отдельно и не является проверкой
 доступности провайдера. При старте строка `AWP_QA_WITHOUT_PROVIDERS_DEV active`
 показывает статусы без секретов.
+
+### Срок действия SERVICE grants
+
+При генерации dev-bootstrap выдаёт SERVICE identity только `work-item.read`
+для указанного проекта; срок membership, роли и entitlement равен
+`WORKSPACE_CONFIG.network.validUntil`. После истечения права не действуют.
+Bootstrap следует перезапустить после подготовки обновлённой network policy,
+но **в текущей реализации одного перезапуска недостаточно**: существующие
+версии policy и grants с изменённым сроком вызывают конфликт, автоматическое
+продление пока не реализовано. Не удаляйте и не восстанавливайте записи вручную;
+до истечения срока согласуйте безопасное версионированное продление.
 
 Без signing операции создания подписанной коррекции evidence и экспорта,
 которым требуется signer, возвращают `EVIDENCE_SIGNER_NOT_CONFIGURED`; проверка

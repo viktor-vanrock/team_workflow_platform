@@ -46,7 +46,7 @@ const pin = (id: string, document: unknown): ExactRevisionRef => ({
   version: 1,
   contentHash: pilotContentHash(document) as ExactRevisionRef["contentHash"],
 });
-async function fixture(image: string, withoutProviders = false) {
+async function fixture(image: string, withoutProviders = false, disabledDevTelemetry = false) {
   const persistence = runtimePersistence("qa-jira-gitlab-mattermost-test");
   const f = await startUs3DatabaseFixture({
     postgresImage: image,
@@ -221,11 +221,14 @@ async function fixture(image: string, withoutProviders = false) {
       entries,
     };
     const policyRefs: Record<string, ExactRevisionRef> = {
-      inputPackageRef: await publish("INPUT_PACKAGE", input, inputId),
+      inputPackageRef: await publish("INPUT_PACKAGE", disabledDevTelemetry
+        ? { schemaVersion: 1, id: inputId, version: 1, profile: "integration", scope, status: "NOT_REVIEWED_DEV" }
+        : input, inputId),
     };
     if (withoutProviders) {
       endpoints[0] = { purpose: "identity", url: "https://10.42.0.1/oidc", allowedOrigin: "https://10.42.0.1" };
-      endpoints.push({ purpose: "telemetry", url: "https://10.42.0.2/v1/traces", allowedOrigin: "https://10.42.0.2" });
+      if (!disabledDevTelemetry)
+        endpoints.push({ purpose: "telemetry", url: "https://10.42.0.2/v1/traces", allowedOrigin: "https://10.42.0.2" });
     }
     for (const [key, kind] of Object.entries({
       identityPolicyRef: "IDENTITY_POLICY",
@@ -237,7 +240,9 @@ async function fixture(image: string, withoutProviders = false) {
       recoveryPolicyRef: "RECOVERY_POLICY",
     } as const))
       policyRefs[key] = await publish(kind, withoutProviders && kind === "TELEMETRY_POLICY"
-        ? { mode: "CORPORATE", collectorOrigin: "https://10.42.0.2", deadlineMs: 1000, exportIntervalMs: 2000, maximumQueueSize: 16, maximumBatchSize: 1, freshnessMs: 4000 }
+        ? disabledDevTelemetry
+          ? { mode: "CORPORATE", export: "DISABLED_DEV" }
+          : { mode: "CORPORATE", collectorOrigin: "https://10.42.0.2", deadlineMs: 1000, exportIntervalMs: 2000, maximumQueueSize: 16, maximumBatchSize: 1, freshnessMs: 4000 }
         : { mode: "CORPORATE", dialect: "controlled" });
     const networkBody = {
       mode: "CORPORATE" as const,
@@ -584,7 +589,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         let f: Awaited<ReturnType<typeof fixture>> | undefined;
         let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         try {
-          f = await fixture(POSTGRES_TEST_IMAGES[0], true);
+          f = await fixture(POSTGRES_TEST_IMAGES[0], true, credentials === "absent");
           for (const projectId of f.policy.projectIds) {
             const record = {
               schemaVersion: 1 as const,
@@ -657,6 +662,32 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             return;
           }
           app = await startCorporateQaHost();
+          if (expected === "disabled") {
+            const references = new PublishedDeploymentReferences(f.source, f.policy, 1000, {
+              component: "api",
+              env: process.env,
+            });
+            const readiness = await f.source.transaction((manager) => references.current(
+              manager,
+              { workspaceId: f!.workspaceId, projectId: f!.projectId },
+              f!.policy.inputPackageRef,
+            ));
+            expect(readiness.entries).toHaveLength(12);
+            expect(readiness.entries.every((entry) => entry.status === "BLOCKED_INPUT" && entry.reasonCodes.includes("NOT_REVIEWED_DEV"))).toBe(true);
+            const strictPolicy = {
+              ...f.policy,
+              connectorBindings: ["jira", "gitlab", "mattermost"].map((provider) => ({
+                provider,
+                ref: { id: `published-${provider}`, version: 1, contentHash: f!.policy.inputPackageRef.contentHash },
+              })),
+            };
+            const strictReferences = new PublishedDeploymentReferences(f.source, strictPolicy, 1000);
+            await expect(f.source.transaction((manager) => strictReferences.current(
+              manager,
+              { workspaceId: f!.workspaceId, projectId: f!.projectId },
+              f!.policy.inputPackageRef,
+            ))).rejects.toThrow("DEPLOYMENT_INPUT_UNAVAILABLE");
+          }
           const response = await fetch(`${await app.getUrl()}/health/ready`);
           expect(response.status).toBe(200);
           expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });

@@ -3,16 +3,23 @@ import { readFileSync } from "node:fs";
 
 import { Ajv } from "ajv/dist/ajv.js";
 
-import { pilotContentHash, type PilotRecord } from "../../packages/platform-core/src/index.ts";
+import { pilotContentHash, type PilotRecord, samePilotRef } from "../../packages/platform-core/src/index.ts";
 import {
   PilotRepository,
   type RuntimeConfigurationPublication,
   RuntimeConfigurationRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { workspaceIdentityPolicyDocument } from "../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import {
   createWorkspaceInstallationDataSource,
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
+import { devQaAgentPermission, ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
+import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
+import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
+import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
+
+export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
 type Bundle = {
   schemaVersion: 1;
@@ -26,16 +33,32 @@ export async function publishDevRuntimeBundle(
   source: ReturnType<typeof createWorkspaceInstallationDataSource>,
   raw: unknown,
   env: NodeJS.ProcessEnv,
-): Promise<void> {
+  generated = false,
+): Promise<string | undefined> {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-  const schema: unknown = JSON.parse(
+  const schema = JSON.parse(
     readFileSync(new URL("./dev-runtime-bootstrap.schema.json", import.meta.url), "utf8"),
-  );
+  ) as { properties: { configurations: { minItems: number } } };
+  const withoutProviders = env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true";
+  if (generated && !withoutProviders) throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+  if (withoutProviders) schema.properties.configurations.minItems = 9;
   const ajv = new Ajv();
-  if (!ajv.validate(schema as object, raw)) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
+  if (!ajv.validate(schema, raw)) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
   const bundle = raw as Bundle;
-  const policy = parseDeploymentPolicy(bundle.deploymentPolicy);
+  const policy = parseDeploymentPolicy(
+    bundle.deploymentPolicy,
+    withoutProviders ? { component: "api", env } : {},
+  );
+  const devIdentity =
+    env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" ? readDevBootstrapWorkspace(env) : undefined;
+  const identityDocument = devIdentity ? workspaceIdentityPolicyDocument(devIdentity) : undefined;
+  if (
+    devIdentity &&
+    (!samePilotRef(policy.identityPolicyRef, devIdentity.session.policyRef) ||
+      pilotContentHash(identityDocument) !== devIdentity.session.policyRef.contentHash)
+  )
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH");
   if (policy.environmentScope !== "NON_PROD" || policy.runtimeProfile !== "non-local")
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   const expected = new Map([
@@ -92,7 +115,8 @@ export async function publishDevRuntimeBundle(
     )
       throw new Error("DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID");
   }
-  await source.transaction("SERIALIZABLE", async (manager) => {
+  return await source.transaction("SERIALIZABLE", async (manager) => {
+    let agentPrincipalId: string | undefined;
     await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       "dev-runtime-bootstrap-service-identity",
     ]);
@@ -120,25 +144,105 @@ export async function publishDevRuntimeBundle(
         ],
       );
     }
+    if (env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true") {
+      await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        "dev-runtime-bootstrap-qa-agent-identity",
+      ]);
+      const created = (await manager.query(
+        "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-qa-agent','SERVICE','Dev QA agent') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",
+        [randomUUID()],
+      )) as { id: string }[];
+      const agents = (await manager.query(
+        "SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-qa-agent' FOR SHARE",
+      )) as { id: string; kind: string }[];
+      if (agents.length !== 1 || agents[0]!.kind !== "SERVICE")
+        throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
+      agentPrincipalId = agents[0]!.id;
+      if (created.length) {
+        const correlation = randomUUID();
+        await manager.query(
+          "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,NULL,clock_timestamp(),$3,'runtime-bootstrap.qa-identity.create','SUCCEEDED','DEV_BOOTSTRAP',$4,$4,NULL,'INTERNAL',$5)",
+          [
+            randomUUID(),
+            policy.workspaceId,
+            { kind: "SERVICE", principalId: actorId, serviceKey: "dev-runtime-bootstrap" },
+            correlation,
+            { principalId: agents[0]!.id, issuer: "urn:awp:bootstrap", subject: "dev-qa-agent" },
+          ],
+        );
+      }
+      if (generated) {
+        const networkPolicy = bundle.configurations.find(({ publication }) => publication.kind === "NETWORK_POLICY");
+        if (policy.projectIds.length !== 1 || !networkPolicy)
+          throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
+        await ensureDevQaAgentGrants(source, manager, {
+          workspaceId: policy.workspaceId,
+          projectId: policy.projectIds[0]!,
+          principalId: agents[0]!.id,
+          actorId,
+          validUntil: networkPolicy.publication.validUntil,
+        });
+      }
+    }
     await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       `dev-runtime-bootstrap:${policy.workspaceId}`,
     ]);
     const configurations = new RuntimeConfigurationRepository();
     const pilots = new PilotRepository(source);
     for (const { publication: rawPublication, expectedRowVersion } of bundle.configurations) {
-      const publication = { ...rawPublication, publishedBy: actorId };
+      const publication = {
+        ...rawPublication,
+        ...(devIdentity && rawPublication.kind === "IDENTITY_POLICY"
+          ? { document: identityDocument as unknown as RuntimeConfigurationPublication["document"] }
+          : {}),
+        publishedBy: actorId,
+      };
       const heads = (await manager.query(
-        "SELECT current_version,current_hash,state FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
+        "SELECT current_version,current_hash,state,row_version FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
         [publication.workspaceId, publication.ref.id],
-      )) as { current_version: number; current_hash: string; state: string }[];
+      )) as { current_version: number; current_hash: string; state: string; row_version: number }[];
       if (heads[0] && heads[0].current_version > publication.ref.version)
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
       if (
         heads[0]?.current_version === publication.ref.version &&
         (heads[0].current_hash !== publication.ref.contentHash || heads[0].state !== "PUBLISHED")
       )
+        throw new Error(
+          devIdentity && publication.kind === "IDENTITY_POLICY"
+            ? "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT"
+            : "DEV_RUNTIME_BOOTSTRAP_CONFLICT",
+        );
+      if (
+        devIdentity &&
+        (generated || publication.kind === "IDENTITY_POLICY") &&
+        heads[0]?.current_version === publication.ref.version
+      ) {
+        try {
+          for (const projectId of policy.projectIds) {
+            const current = await configurations.current(
+              manager,
+              { workspaceId: policy.workspaceId, projectId },
+              publication.ref,
+              publication.kind,
+            );
+            if (
+              current.projectIds.length !== policy.projectIds.length ||
+              !policy.projectIds.every((id) => current.projectIds.includes(id)) ||
+              pilotContentHash(current.document) !== pilotContentHash(publication.document) ||
+              (generated && publication.kind !== "IDENTITY_POLICY" && current.validUntil !== publication.validUntil)
+            )
+              throw new Error();
+          }
+        } catch {
+          throw new Error(publication.kind === "IDENTITY_POLICY"
+            ? "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT"
+            : "DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        }
+        continue;
+      }
+      if (generated && heads[0] && (heads[0].state !== "PUBLISHED" || heads[0].current_version + 1 !== publication.ref.version))
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-      await configurations.publish(manager, publication, expectedRowVersion);
+      await configurations.publish(manager, publication, generated ? (heads[0]?.row_version ?? 0) : expectedRowVersion);
       if (!heads.length || heads[0]?.current_version !== publication.ref.version) {
         const correlation = randomUUID();
         await manager.query(
@@ -164,6 +268,28 @@ export async function publishDevRuntimeBundle(
       )) as { current_version: number; current_hash: string }[];
       if (heads[0] && heads[0].current_version > record.version)
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+      if (generated && heads[0]?.current_version === record.version) {
+        const rows = (await manager.query(
+          "SELECT kind,semantic_body,content_hash FROM pilot_record_revisions WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 AND version=$4",
+          [record.workspaceId, record.projectId, record.id, record.version],
+        )) as { kind: string; semantic_body: Omit<PilotRecord, "contentHash">; content_hash: string }[];
+        const current = rows[0];
+        if (
+          rows.length !== 1 ||
+          !current ||
+          current.kind !== "DEPLOYMENT" ||
+          current.content_hash !== heads[0].current_hash ||
+          pilotContentHash(current.semantic_body) !== current.content_hash ||
+          current.semantic_body.id !== record.id ||
+          current.semantic_body.version !== record.version ||
+          current.semantic_body.workspaceId !== record.workspaceId ||
+          current.semantic_body.projectId !== record.projectId ||
+          current.semantic_body.actorRef !== actorId ||
+          current.semantic_body.kind !== "DEPLOYMENT" ||
+          pilotContentHash(current.semantic_body.body) !== pilotContentHash(record.body)
+        ) throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        continue;
+      }
       if (
         heads[0]?.current_version === record.version &&
         heads[0].current_hash !== record.contentHash
@@ -185,7 +311,92 @@ export async function publishDevRuntimeBundle(
         );
       }
     }
+    if (generated && !agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
+    return agentPrincipalId;
   });
+}
+
+export async function publishGeneratedDevRuntime(
+  source: ReturnType<typeof createWorkspaceInstallationDataSource>,
+  env: NodeJS.ProcessEnv,
+) {
+  const { deployment, policies, identityDocument } = generateDevBootstrapDeployment(env);
+  const publishedAt = new Date().toISOString();
+  const validUntil = policies[0]!.validUntil;
+  const projectIds = [...deployment.projectIds];
+  const configurations = [
+    ...policies,
+    {
+      kind: "IDENTITY_POLICY" as const,
+      ref: deployment.identityPolicyRef,
+      document: identityDocument as unknown as RuntimeConfigurationPublication["document"],
+      validUntil,
+    },
+  ].map((policy) => ({
+    expectedRowVersion: 0,
+    publication: {
+      schemaVersion: 1 as const,
+      workspaceId: deployment.workspaceId,
+      projectIds,
+      kind: policy.kind,
+      ref: policy.ref,
+      document: policy.document,
+      publishedBy: deployment.workspaceId,
+      publishedAt,
+      validUntil: policy.validUntil,
+      correlationId: randomUUID(),
+    },
+  }));
+  const body = {
+    schemaVersion: 1 as const,
+    kind: "DEPLOYMENT" as const,
+    id: deployment.deploymentId,
+    version: deployment.version,
+    workspaceId: deployment.workspaceId,
+    projectId: projectIds[0]!,
+    actorRef: deployment.workspaceId,
+    correlationId: randomUUID(),
+    createdAt: publishedAt,
+    body: deployment as unknown as PilotRecord["body"],
+  };
+  const agentPrincipalId = await publishDevRuntimeBundle(source, {
+    schemaVersion: 1,
+    deploymentPolicy: deployment,
+    configurations,
+    deployments: [{ expectedRowVersion: 0, record: { ...body, contentHash: pilotContentHash(body) } }],
+  }, env, true);
+  if (!agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
+  const deploymentPolicyHash = pilotContentHash(deployment);
+  const qaConfig = {
+    schemaVersion: 1,
+    deploymentPolicyHash,
+    readinessPins: [],
+    dodPins: [],
+    defectPins: [],
+    completionPins: [],
+    stepUpPermissions: [],
+  };
+  const agentConfig = {
+    schemaVersion: 1,
+    deploymentPolicyHash,
+    projects: [{
+      workspaceId: deployment.workspaceId,
+      projectId: projectIds[0]!,
+      servicePrincipalId: agentPrincipalId,
+      serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-qa-agent", serviceKey: "dev-qa-agent" },
+      actions: ["facts.read", "work-item.read"].map((action) => ({
+        action,
+        humanPermission: "work-item.read",
+        servicePermission: devQaAgentPermission,
+      })),
+    }],
+  };
+  console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
+  console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);
+  console.log(`CORPORATE_AGENT_CONFIG=${JSON.stringify(agentConfig)}`);
+  console.log(`deploymentPolicyHash=${deploymentPolicyHash}`);
+  console.log(`DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${validUntil} remainingSeconds=${Math.max(0, Math.floor((Date.parse(validUntil) - Date.now()) / 1000))}`);
+  return deployment;
 }
 
 if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
@@ -197,19 +408,27 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev"
     )
       throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-    const path = process.env.AWP_DEV_RUNTIME_BOOTSTRAP_PATH;
-    if (!path) throw new Error("DEV_RUNTIME_BOOTSTRAP_INPUT_REQUIRED");
-    stage = "READ_INPUT";
-    const bytes = readFileSync(path);
-    if (!bytes.length || bytes.length > 2_000_000) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
-    stage = "PARSE_INPUT";
-    const bundle: unknown = JSON.parse(bytes.toString("utf8"));
+    const generate = process.env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true";
+    let bundle: unknown;
+    if (generate) {
+      readDevBootstrapSsoCidrs(process.env);
+      generateDevBootstrapDeployment(process.env);
+    } else {
+      const path = process.env.AWP_DEV_RUNTIME_BOOTSTRAP_PATH;
+      if (!path) throw new Error("DEV_RUNTIME_BOOTSTRAP_INPUT_REQUIRED");
+      stage = "READ_INPUT";
+      const bytes = readFileSync(path);
+      if (!bytes.length || bytes.length > 2_000_000) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
+      stage = "PARSE_INPUT";
+      bundle = JSON.parse(bytes.toString("utf8")) as unknown;
+    }
     stage = "DATABASE_CONFIG";
     source = createWorkspaceInstallationDataSource();
     stage = "DATABASE_CONNECT";
     await source.initialize();
     stage = "PUBLISH";
-    await publishDevRuntimeBundle(source, bundle, process.env);
+    if (generate) await publishGeneratedDevRuntime(source, process.env);
+    else await publishDevRuntimeBundle(source, bundle, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
     const message =

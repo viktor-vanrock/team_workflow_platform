@@ -109,6 +109,19 @@ describe("008 deployment policy", () => {
       ),
     ).toThrow("REQUIRED_CONNECTOR_MISSING");
   });
+  it("allows only the specified dev browser host with both flags", () => {
+    const bothFlags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    const options = { component: "api" as const, env: bothFlags };
+    const endpoint = {
+      purpose: "browser",
+      url: "https://workflow-platform.dev.sberdevices.ru",
+      allowedOrigin: "https://workflow-platform.dev.sberdevices.ru",
+    };
+    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] }, options)).not.toThrow();
+    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] })).toThrow("ENDPOINT_POLICY_DENIED");
+    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [{ ...endpoint, purpose: "identity" }] }, options)).toThrow("ENDPOINT_POLICY_DENIED");
+    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [{ ...endpoint, url: "https://other.dev.sberdevices.ru", allowedOrigin: "https://other.dev.sberdevices.ru" }] }, options)).toThrow("ENDPOINT_POLICY_DENIED");
+  });
   it.each([
     "http://identity.example.test/oidc",
     "https://user:password@identity.example.test/oidc",

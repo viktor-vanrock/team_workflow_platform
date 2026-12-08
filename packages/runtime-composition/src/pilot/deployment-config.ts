@@ -99,6 +99,7 @@ export function validateDeploymentEndpoint(
   urlValue: unknown,
   originValue: unknown,
   local: boolean,
+  allowQaDevBrowser = false,
 ): void {
   if (typeof urlValue !== "string" || typeof originValue !== "string")
     throw new Error("ENDPOINT_POLICY_DENIED");
@@ -120,7 +121,8 @@ export function validateDeploymentEndpoint(
     (!local &&
       (/^(?:localhost|127\.|0\.|169\.254\.|\[?::1\]?|\[?::ffff:|\[?fe80:)/iu.test(url.hostname) ||
         url.hostname.endsWith(".localhost") ||
-        localComponent(url.hostname)))
+        (localComponent(url.hostname) &&
+          !(allowQaDevBrowser && url.hostname === "workflow-platform.dev.sberdevices.ru"))))
   )
     throw new Error("ENDPOINT_POLICY_DENIED");
 }
@@ -202,7 +204,12 @@ export function parseDeploymentPolicy(
     )
       throw new Error("ENDPOINT_POLICY_DENIED");
     purposes.add(endpoint.purpose);
-    validateDeploymentEndpoint(endpoint.url, endpoint.allowedOrigin, local);
+    validateDeploymentEndpoint(
+      endpoint.url,
+      endpoint.allowedOrigin,
+      local,
+      qaApiWithoutProvidersDev(options) && ["browser", "callback"].includes(endpoint.purpose),
+    );
   }
   return freezePilotValue(structuredClone(input)) as unknown as DeploymentPolicy;
 }

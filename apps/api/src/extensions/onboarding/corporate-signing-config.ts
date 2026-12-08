@@ -84,7 +84,7 @@ export function parseCorporateSigningHostConfig(
     (entry) =>
       entry.kind === "SIGNING_POLICY" && samePilotRef(entry.ref, deployment.signingPolicyRef),
   );
-  if (published.length !== 1) return denied();
+  if (published.length !== 1 || published[0]?.document?.status === "NOT_CONFIGURED") return denied();
   const seen = new Set<string>();
   for (const raw of input.projects) {
     const entry = object(raw, [

@@ -90,4 +90,12 @@ describe("corporate evidence signing authority", () => {
     const authorize = createCorporateSigningAuthority(source as never, ref, [grant]);
     expect(await authorize(manifest as never, config, new AbortController().signal)).toBe(false);
   });
+  it("denies signing when the published policy is not configured", async () => {
+    vi.spyOn(TypeOrmIdentityRepository.prototype, "findByVerifiedSubject").mockResolvedValue({ id: "service", kind: "SERVICE" } as never);
+    vi.spyOn(TypeOrmCorporateScopedAccessRepository.prototype, "getWorkspace").mockResolvedValue({ state: "ACTIVE" } as never);
+    vi.spyOn(TypeOrmCorporateScopedAccessRepository.prototype, "getProject").mockResolvedValue({ state: "ACTIVE" } as never);
+    vi.spyOn(RuntimeConfigurationRepository.prototype, "current").mockResolvedValue({ document: { status: "NOT_CONFIGURED" } } as never);
+    const authorize = createCorporateSigningAuthority(source as never, ref, [grant]);
+    expect(await authorize(manifest as never, config, new AbortController().signal)).toBe(false);
+  });
 });
