@@ -7,12 +7,21 @@ import { describe, expect, it } from "vitest";
 
 import { pilotContentHash, validateInputPackage008 } from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
+import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import { readDevBootstrapSsoCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("requires an explicit valid runtime image digest", () => {
+    for (const value of [undefined, "", "  "])
+      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");
+    for (const value of ["<no value>", "sha256:abc", `sha256:${"A".repeat(64)}`])
+      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_INVALID");
+    const digest = `sha256:${"a".repeat(64)}`;
+    expect(readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: digest })).toBe(digest);
+  });
   it("generates eight deterministic, scoped policies only in the explicit QA dev mode", () => {
     const directory = mkdtempSync(join(tmpdir(), "awp-bootstrap-policies-"));
     const path = join(directory, "workspace.json");

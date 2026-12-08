@@ -90,6 +90,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
           AWP_WORKSPACE_CONFIG_PATH: workspacePath,
           AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+          AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
         };
         const deployment = await publishGeneratedDevRuntime(fixture.source, bootstrapEnv);
         const lines = log.mock.calls.map(([value]) => String(value));

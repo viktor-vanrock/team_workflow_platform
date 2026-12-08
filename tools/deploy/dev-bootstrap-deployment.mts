@@ -8,8 +8,17 @@ import {
 } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 
+export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
+  const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
+  if (!imageDigest) throw new Error("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");
+  if (!/^sha256:[a-f0-9]{64}$/u.test(imageDigest))
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_INVALID");
+  return imageDigest;
+}
+
 export function generateDevBootstrapDeployment(env: NodeJS.ProcessEnv) {
   const policies = generateDevBootstrapPolicies(env);
+  const imageDigest = readDevBootstrapImageDigest(env);
   const workspace = readDevBootstrapWorkspace(env);
   const identityDocument = workspaceIdentityPolicyDocument(workspace);
   if (pilotContentHash(identityDocument) !== workspace.session.policyRef.contentHash)
@@ -37,7 +46,7 @@ export function generateDevBootstrapDeployment(env: NodeJS.ProcessEnv) {
     compositionKey: "qa-jira-gitlab-mattermost-test",
     workspaceId: devBootstrapWorkspaceId,
     projectIds: [devBootstrapProjectId],
-    imageDigest: "sha256:d8b730c8aa5df15f21831b1374cf1f25ec07580b963b4dc6ea405d644051a165",
+    imageDigest,
     artifactMode: "GITLAB_ONLY",
     inputPackageRef: ref("INPUT_PACKAGE"),
     identityPolicyRef: workspace.session.policyRef,

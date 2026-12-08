@@ -9,6 +9,55 @@
 ниже означает **текст JSON в одном поле KV**, а не вложенный объект в Vault.
 `AWP_RUNTIME_IMAGE_DIGEST` — обычная строка, не JSON.
 
+## Порядок выкатки с dev bootstrap
+
+1. Подготовьте из текущего `WORKSPACE_CONFIG` файл с каноническим identity ref:
+   `pnpm deploy:workspace:configure /secure/current-workspace.json /secure/new-workspace.json --valid-until 2028-12-31T23:59:59Z`.
+   Дата здесь пример: согласуйте срок с владельцем стенда. Параметр необязателен;
+   команда пересчитывает refs и не изменяет входной файл. Выходной файл должен
+   отсутствовать. Если hash network изменился, его версия увеличится на 1;
+   identity ref изменится только при изменении identity-документа.
+   Файлы держите вне репозитория. DevOps обновляет в Vault `WORKSPACE_CONFIG`
+   содержимым нового файла и задаёт `AWP_DEV_BOOTSTRAP_SSO_CIDRS` в том же KV:
+   список разрешённых CIDR для `sso.sberdevices.ru` через запятую, без пробелов
+   внутри CIDR. Также DevOps записывает в `AWP_RUNTIME_IMAGE_DIGEST` digest образа
+   из `build_workspace`. Пустое или некорректное значение останавливает hook.
+   Нужны также существующий `DATABASE_URL`, применённые миграции и созданные
+   workspace/project.
+2. Задеплойте workspace с обновлённым `WORKSPACE_CONFIG`, затем запустите
+   `deploy_dev_qa_api`. Его отдельный Helm pre-install/pre-upgrade Job получает
+   из Vault `DATABASE_URL`, `WORKSPACE_CONFIG`, CIDR и `AWP_RUNTIME_IMAGE_DIGEST`; публикует policy,
+   deployment и SERVICE grants. Он не записывает значения в Vault.
+3. Попросите DevOps получить лог **Kubernetes Job**, а не рассчитывать, что он
+   целиком попадёт в лог GitLab. Имя Job оканчивается на `-qa-runtime-bootstrap`;
+   успешный Job сохраняется до следующего запуска hook. Например:
+
+   ```bash
+   kubectl -n d-rndml-infra get jobs | grep qa-runtime-bootstrap
+   JOB='УКАЗАТЬ_ИМЯ_JOB_ИЗ_СПИСКА'
+   kubectl -n d-rndml-infra logs "job/$JOB" -c qa-runtime-bootstrap | grep -E '^(AWP_DEPLOYMENT_CONFIG|CORPORATE_QA_CONFIG|CORPORATE_AGENT_CONFIG|deploymentPolicyHash)='
+   ```
+
+   Первые три значения после `=` DevOps вставляет в одноимённые поля Vault;
+   `deploymentPolicyHash` — контрольная сумма, не отдельный обязательный ключ.
+   Вывод также содержит `DEV_RUNTIME_BOOTSTRAP_VALIDITY` с датой истечения и
+   остатком в секундах. Не передавайте в лог содержимое других файлов Vault.
+4. Проверьте digest из `build_workspace` (формат `sha256:` и 64 строчных
+   шестнадцатеричных символа) и его совпадение с выведенным deployment.
+   Bootstrap не выбирает значение по умолчанию. Новый digest создаёт следующую
+   версию deployment; остальные policy и grants не меняются. Повторный запуск с
+   тем же digest не создаёт новую версию. Другие изменения конфигурации по-прежнему
+   могут привести к конфликту. Сразу после публикации новая версия становится
+   текущей: старый qa-api может потерять readiness до обновления Vault и rollout.
+5. После внесения значений в Vault перезапустите deploy qa-api и проверьте
+   `/health/ready` и строку статусов провайдеров. При первом deploy приложение
+   может не стать ready до ручного обновления Vault и Helm может завершиться по
+   timeout; это не означает, что публикация hook откатилась. Сначала сохраните
+   вывод Job и заполните Vault, затем повторите deploy с тем же содержимым.
+
+Изменение identity ref приводит к отказу старых сессий: после обновления
+`WORKSPACE_CONFIG` пользователям может понадобиться повторный вход.
+
 Для qa-api доступен режим без провайдеров только при одновременно заданных
 `AWP_QA_WITHOUT_PROVIDERS_DEV=true` и `AWP_SUPERADMIN_ENVIRONMENT=dev`. Он не
 распространяется на worker и не создаёт фиктивные подключения. При наличии

@@ -34,7 +34,7 @@ export async function publishDevRuntimeBundle(
   raw: unknown,
   env: NodeJS.ProcessEnv,
   generated = false,
-): Promise<string | undefined> {
+): Promise<{ agentPrincipalId: string | undefined; deployment: ReturnType<typeof parseDeploymentPolicy> }> {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   const schema = JSON.parse(
@@ -117,6 +117,7 @@ export async function publishDevRuntimeBundle(
   }
   return await source.transaction("SERIALIZABLE", async (manager) => {
     let agentPrincipalId: string | undefined;
+    let publishedPolicy = policy;
     await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       "dev-runtime-bootstrap-service-identity",
     ]);
@@ -260,42 +261,57 @@ export async function publishDevRuntimeBundle(
     for (const { record: rawRecord, expectedRowVersion } of bundle.deployments) {
       const { contentHash: _contentHash, ...rawBody } = rawRecord;
       void _contentHash;
-      const body = { ...rawBody, actorRef: actorId };
-      const record = { ...body, contentHash: pilotContentHash(body) };
+      let body = { ...rawBody, actorRef: actorId };
+      let record = { ...body, contentHash: pilotContentHash(body) };
       const heads = (await manager.query(
-        "SELECT current_version,current_hash FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 FOR UPDATE",
+        "SELECT kind,current_version,current_hash,row_version FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 FOR UPDATE",
         [record.workspaceId, record.projectId, record.id],
-      )) as { current_version: number; current_hash: string }[];
-      if (heads[0] && heads[0].current_version > record.version)
+      )) as { kind: string; current_version: number; current_hash: string; row_version: string | number }[];
+      if (!generated && heads[0] && heads[0].current_version > record.version)
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-      if (generated && heads[0]?.current_version === record.version) {
+      let publishExpectedVersion = expectedRowVersion;
+      if (generated && heads[0]) {
+        const head = heads[0];
         const rows = (await manager.query(
           "SELECT kind,semantic_body,content_hash FROM pilot_record_revisions WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 AND version=$4",
-          [record.workspaceId, record.projectId, record.id, record.version],
+          [record.workspaceId, record.projectId, record.id, head.current_version],
         )) as { kind: string; semantic_body: Omit<PilotRecord, "contentHash">; content_hash: string }[];
         const current = rows[0];
         if (
           rows.length !== 1 ||
           !current ||
+          head.kind !== "DEPLOYMENT" ||
           current.kind !== "DEPLOYMENT" ||
-          current.content_hash !== heads[0].current_hash ||
+          current.content_hash !== head.current_hash ||
           pilotContentHash(current.semantic_body) !== current.content_hash ||
           current.semantic_body.id !== record.id ||
-          current.semantic_body.version !== record.version ||
+          current.semantic_body.version !== head.current_version ||
           current.semantic_body.workspaceId !== record.workspaceId ||
           current.semantic_body.projectId !== record.projectId ||
           current.semantic_body.actorRef !== actorId ||
-          current.semantic_body.kind !== "DEPLOYMENT" ||
-          pilotContentHash(current.semantic_body.body) !== pilotContentHash(record.body)
+          current.semantic_body.kind !== "DEPLOYMENT"
         ) throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-        continue;
+        const currentPolicy = parseDeploymentPolicy(current.semantic_body.body, { component: "api", env });
+        const expectedPolicy = { ...policy, version: head.current_version, imageDigest: currentPolicy.imageDigest };
+        if (pilotContentHash(currentPolicy) !== pilotContentHash(expectedPolicy))
+          throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        if (currentPolicy.imageDigest === policy.imageDigest) {
+          publishedPolicy = currentPolicy;
+          continue;
+        }
+        publishExpectedVersion = Number(head.row_version);
+        if (!Number.isSafeInteger(publishExpectedVersion) || publishExpectedVersion !== head.current_version)
+          throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        publishedPolicy = { ...policy, version: head.current_version + 1 };
+        body = { ...body, version: publishedPolicy.version, body: publishedPolicy as unknown as PilotRecord["body"] };
+        record = { ...body, contentHash: pilotContentHash(body) };
       }
       if (
         heads[0]?.current_version === record.version &&
         heads[0].current_hash !== record.contentHash
       )
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-      await pilots.publish(record, expectedRowVersion, manager);
+      await pilots.publish(record, publishExpectedVersion, manager);
       if (!heads.length || heads[0]?.current_version !== record.version) {
         const correlation = randomUUID();
         await manager.query(
@@ -312,7 +328,7 @@ export async function publishDevRuntimeBundle(
       }
     }
     if (generated && !agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
-    return agentPrincipalId;
+    return { agentPrincipalId, deployment: publishedPolicy };
   });
 }
 
@@ -320,15 +336,15 @@ export async function publishGeneratedDevRuntime(
   source: ReturnType<typeof createWorkspaceInstallationDataSource>,
   env: NodeJS.ProcessEnv,
 ) {
-  const { deployment, policies, identityDocument } = generateDevBootstrapDeployment(env);
+  const { deployment: requestedDeployment, policies, identityDocument } = generateDevBootstrapDeployment(env);
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
-  const projectIds = [...deployment.projectIds];
+  const projectIds = [...requestedDeployment.projectIds];
   const configurations = [
     ...policies,
     {
       kind: "IDENTITY_POLICY" as const,
-      ref: deployment.identityPolicyRef,
+      ref: requestedDeployment.identityPolicyRef,
       document: identityDocument as unknown as RuntimeConfigurationPublication["document"],
       validUntil,
     },
@@ -336,12 +352,12 @@ export async function publishGeneratedDevRuntime(
     expectedRowVersion: 0,
     publication: {
       schemaVersion: 1 as const,
-      workspaceId: deployment.workspaceId,
+      workspaceId: requestedDeployment.workspaceId,
       projectIds,
       kind: policy.kind,
       ref: policy.ref,
       document: policy.document,
-      publishedBy: deployment.workspaceId,
+      publishedBy: requestedDeployment.workspaceId,
       publishedAt,
       validUntil: policy.validUntil,
       correlationId: randomUUID(),
@@ -350,18 +366,18 @@ export async function publishGeneratedDevRuntime(
   const body = {
     schemaVersion: 1 as const,
     kind: "DEPLOYMENT" as const,
-    id: deployment.deploymentId,
-    version: deployment.version,
-    workspaceId: deployment.workspaceId,
+    id: requestedDeployment.deploymentId,
+    version: requestedDeployment.version,
+    workspaceId: requestedDeployment.workspaceId,
     projectId: projectIds[0]!,
-    actorRef: deployment.workspaceId,
+    actorRef: requestedDeployment.workspaceId,
     correlationId: randomUUID(),
     createdAt: publishedAt,
-    body: deployment as unknown as PilotRecord["body"],
+    body: requestedDeployment as unknown as PilotRecord["body"],
   };
-  const agentPrincipalId = await publishDevRuntimeBundle(source, {
+  const { agentPrincipalId, deployment } = await publishDevRuntimeBundle(source, {
     schemaVersion: 1,
-    deploymentPolicy: deployment,
+    deploymentPolicy: requestedDeployment,
     configurations,
     deployments: [{ expectedRowVersion: 0, record: { ...body, contentHash: pilotContentHash(body) } }],
   }, env, true);

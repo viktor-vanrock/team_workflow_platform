@@ -135,7 +135,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           network: { ...original.network, validUntil: new Date(Date.now() + 3_600_000).toISOString() },
         });
         writeFileSync(path, JSON.stringify(workspace));
-        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32" };
+        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}` };
         const generated = generateDevBootstrapDeployment(qaEnv);
         const deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv);
         expect(deployment).toEqual(generated.deployment);
@@ -168,7 +168,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(deployment).toMatchObject({
           workspaceId,
           projectIds: [projectId],
-          imageDigest: "sha256:d8b730c8aa5df15f21831b1374cf1f25ec07580b963b4dc6ea405d644051a165",
+          imageDigest: qaEnv.AWP_RUNTIME_IMAGE_DIGEST,
           identityPolicyRef: workspace.session.policyRef,
           connectorBindings: [],
         });
@@ -224,19 +224,42 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(await publishGeneratedDevRuntime(fixture.source, qaEnv)).toEqual(deployment);
         expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
         expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
+        const nextEnv = { ...qaEnv, AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"b".repeat(64)}` };
         log.mockClear();
-        await expect(publishGeneratedDevRuntime(fixture.source, { ...qaEnv, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        await expect(publishGeneratedDevRuntime(fixture.source, { ...qaEnv, AWP_RUNTIME_IMAGE_DIGEST: "" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");
+        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        expect(log).not.toHaveBeenCalled();
+        const nextDeployment = await publishGeneratedDevRuntime(fixture.source, nextEnv);
+        expect(nextDeployment).toEqual({ ...deployment, version: 2, imageDigest: nextEnv.AWP_RUNTIME_IMAGE_DIGEST });
+        expect(await counts()).toEqual([{ configs: 9, deployments: 2 }]);
+        expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
+        const nextLines = log.mock.calls.map(([value]) => String(value));
+        expect(nextLines).toContain(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(nextDeployment)}`);
+        const nextHash = pilotContentHash(nextDeployment);
+        expect(nextLines).toContain(`deploymentPolicyHash=${nextHash}`);
+        for (const key of ["CORPORATE_QA_CONFIG", "CORPORATE_AGENT_CONFIG"]) {
+          const output = nextLines.find((line) => line.startsWith(`${key}=`));
+          expect(output).toBeDefined();
+          expect(JSON.parse(output!.slice(key.length + 1)) as unknown).toMatchObject({ deploymentPolicyHash: nextHash });
+        }
+        expect(await publishGeneratedDevRuntime(fixture.source, nextEnv)).toEqual(nextDeployment);
+        expect(await counts()).toEqual([{ configs: 9, deployments: 2 }]);
+        expect(await publishGeneratedDevRuntime(fixture.source, qaEnv)).toEqual({ ...deployment, version: 3 });
+        expect(await publishGeneratedDevRuntime(fixture.source, qaEnv)).toEqual({ ...deployment, version: 3 });
+        expect(await counts()).toEqual([{ configs: 9, deployments: 3 }]);
+        log.mockClear();
+        await expect(publishGeneratedDevRuntime(fixture.source, { ...nextEnv, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
         expect(log).not.toHaveBeenCalled();
         await expect(publishGeneratedDevRuntime(fixture.source, { ...qaEnv, AWP_QA_WITHOUT_PROVIDERS_DEV: "false" })).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
         expect(log).not.toHaveBeenCalled();
-        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        expect(await counts()).toEqual([{ configs: 9, deployments: 3 }]);
         const changed = { ...workspace, tokens: { ...workspace.tokens, audience: "changed-audience" } };
         writeFileSync(path, JSON.stringify({ ...changed, session: { ...changed.session, policyRef: { ...workspace.session.policyRef, contentHash: pilotContentHash(workspaceIdentityPolicyDocument(changed)) } } }));
-        await expect(publishGeneratedDevRuntime(fixture.source, qaEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT");
-        expect(await counts()).toEqual([{ configs: 9, deployments: 1 }]);
+        await expect(publishGeneratedDevRuntime(fixture.source, nextEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT");
+        expect(await counts()).toEqual([{ configs: 9, deployments: 3 }]);
         writeFileSync(path, JSON.stringify(workspace));
         await fixture.source.query("UPDATE role_assignments SET revoked_at=clock_timestamp(),row_version=row_version+1 WHERE principal_id=$1", [principalId]);
-        await expect(publishGeneratedDevRuntime(fixture.source, qaEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_CONFLICT");
+        await expect(publishGeneratedDevRuntime(fixture.source, nextEnv)).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_CONFLICT");
         expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
         const revoked = (await fixture.source.query("SELECT revoked_at FROM role_assignments WHERE principal_id=$1", [principalId])) as { revoked_at: Date | null }[];
         expect(revoked[0]?.revoked_at).not.toBeNull();
