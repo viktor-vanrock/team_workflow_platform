@@ -50,6 +50,7 @@ interface CreatedSessionResponse {
 }
 
 const currentCommitSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NativePicker = "select";
 const boundedTargets: readonly QaAutomationTargetChoice[] = Object.freeze([
   Object.freeze({
     key: "current-reviewed-change",
@@ -172,7 +173,7 @@ export function QaAutomatedSessionRoute(props: Readonly<AutomatedSessionRoutePro
           setAvailability(undefined);
           setSuites([]);
           setNotice(
-            "Автоматизация недоступна: нет подтверждений готовности runner, сети и отсутствия deploy.",
+            "Автоматизация недоступна: нет подтверждений готовности исполнителя, сети и отсутствия развёртывания.",
           );
           return;
         }
@@ -350,7 +351,7 @@ export function QaAutomatedSessionRoute(props: Readonly<AutomatedSessionRoutePro
         <Typography component="label" htmlFor="automation-request">
           Запрос для автоматической проверки
         </Typography>
-        <select
+        <NativePicker
           id="automation-request"
           value={workItemId ?? ""}
           onChange={(event) => {
@@ -367,7 +368,7 @@ export function QaAutomatedSessionRoute(props: Readonly<AutomatedSessionRoutePro
               {item.currentRequestInputRevision.title}
             </option>
           ))}
-        </select>
+        </NativePicker>
         {!props.permissions?.includes("qa.automation.session.plan") && (
           <Alert severity="info">
             Доступен просмотр. Подготовка автоматических проверок требует права планирования QA.

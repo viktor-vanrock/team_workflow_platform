@@ -9,6 +9,7 @@ import {
   type TelemetryRuntime,
 } from "@awp/platform-runtime-nest";
 import {
+  CorporateProviderNotConfiguredError,
   createCorporateSigningAuthority,
   createCorporateSigningVaultClient,
   createCorporateVaultConnectorFactories,
@@ -16,6 +17,7 @@ import {
   DurablePilotEvidenceImport,
   GitLabPilotReportStore,
   loadEnvironment,
+  loadOptionalDevApiCorporateVaultConfig,
   loadWorkspaceInstallationConfig,
   type OutboundNetworkPolicy,
   PilotReadinessQuery,
@@ -29,25 +31,36 @@ import {
 } from "@awp/runtime-composition";
 
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
-import { reportCorporateStartupFailure } from "./corporate-startup-diagnostics.ts";
+import {
+  reportCorporateStartupFailure,
+  reportVaultFilesAtStartup,
+} from "./corporate-startup-diagnostics.ts";
 import { loadCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
 import { createCorporateReportLocators } from "./extensions/corporate-report-locators.ts";
 import { createCorporateStartupComposition } from "./extensions/corporate-startup-composition.ts";
-import { createCorporateTelemetryTransport } from "./extensions/corporate-telemetry-transport.ts";
-import { loadCorporateVaultConfig } from "./extensions/corporate-vault-config.ts";
+import {
+  createCorporateTelemetryTransport,
+  disableDevTelemetryExport,
+} from "./extensions/corporate-telemetry-transport.ts";
 import { createCorporateEvidenceCrypto } from "./extensions/onboarding/corporate-evidence-crypto.ts";
-import { loadCorporateSigningHostConfig } from "./extensions/onboarding/corporate-signing-config.ts";
+import {
+  hasCorporateSigningHostConfig,
+  loadCorporateSigningHostConfig,
+} from "./extensions/onboarding/corporate-signing-config.ts";
+import { EvidenceHttpError } from "./extensions/onboarding/evidence.application.ts";
 import { FileAccountInventory } from "./extensions/onboarding/resources.application.ts";
 
 /** Own the source and corporate session lifecycle; fail closed on incomplete configuration. */
 export async function startCorporateQaHost(): Promise<NestExpressApplication> {
+  reportVaultFilesAtStartup();
   let stage = "ENVIRONMENT";
   let source: ReturnType<typeof createWorkspaceInstallationDataSource> | undefined;
   let telemetry: TelemetryRuntime | undefined;
   try {
-    const environment = loadEnvironment();
+    const policyValidation = { component: "api" as const, env: process.env };
+    const environment = loadEnvironment(process.env, policyValidation);
     if (
       environment.profile !== "non-local" ||
       environment.environmentScope !== "NON_PROD" ||
@@ -78,6 +91,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       source,
       environment.deployment,
       timeoutMs,
+      policyValidation,
     ).load(environment.deployment, AbortSignal.timeout(timeoutMs));
     const networkPublication = approved.publications.find(
       (value) => value.kind === "NETWORK_POLICY",
@@ -93,57 +107,93 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       : undefined;
     const network = new PinnedNetworkTransport(networkPolicy, ca ? { tls: { ca } } : {});
     stage = "VAULT_CONFIG";
-    const vaultConfig = loadCorporateVaultConfig(environment, approved.publications);
+    const vaultConfig = loadOptionalDevApiCorporateVaultConfig(
+      environment,
+      approved.publications,
+      process.env,
+      policyValidation,
+    );
     stage = "CONNECTOR_FACTORIES";
-    const connectorFactories = createCorporateVaultConnectorFactories(source, network, vaultConfig);
+    const connectorFactories = vaultConfig
+      ? createCorporateVaultConnectorFactories(
+          source,
+          network,
+          vaultConfig,
+          undefined,
+          policyValidation,
+        )
+      : undefined;
     stage = "SIGNING_CONFIG";
-    const signingConfig = loadCorporateSigningHostConfig(environment, approved.publications);
-    const signingGrants = signingConfig.projects.map((entry) => entry.grant);
-    stage = "SIGNING_CLIENT";
-    const signingClient = createCorporateSigningVaultClient({
-      source,
-      network,
-      vaultOrigin: vaultConfig.vault.vaultOrigin,
-      namespace: vaultConfig.vault.namespace,
-      deadlineMs: vaultConfig.vault.deadlineMs,
-      maximumResponseBytes: vaultConfig.vault.maximumResponseBytes,
-      credentials: connectorFactories.workloadCredentials,
-      policyRef: environment.deployment.signingPolicyRef,
-      configurations: signingGrants.map((grant) => grant.configuration),
-    });
-    const evidenceCrypto = createCorporateEvidenceCrypto({
-      source: signingClient,
-      publicKeyHistoryDirectory: signingConfig.publicKeyHistoryDirectory,
-      signingPolicyRef: environment.deployment.signingPolicyRef,
-      projects: signingConfig.projects.map((entry) => ({
-        signing: entry.grant.configuration,
-        redactionPolicyRef: entry.redactionPolicyRef,
-        exportPolicyRef: entry.exportPolicyRef,
-        trustedPublicKeys: entry.trustedPublicKeys,
-      })),
-      authorize: createCorporateSigningAuthority(
+    let evidenceCrypto: ReturnType<typeof createCorporateEvidenceCrypto>;
+    const signingConfigured = hasCorporateSigningHostConfig(process.env, policyValidation);
+    if (signingConfigured) {
+      if (!vaultConfig || !connectorFactories) throw new Error("CORPORATE_VAULT_CONFIG_REQUIRED");
+      const signingConfig = loadCorporateSigningHostConfig(environment, approved.publications);
+      const signingGrants = signingConfig.projects.map((entry) => entry.grant);
+      stage = "SIGNING_CLIENT";
+      const signingClient = createCorporateSigningVaultClient({
         source,
-        environment.deployment.signingPolicyRef,
-        signingGrants,
-      ),
-    });
+        network,
+        vaultOrigin: vaultConfig.vault.vaultOrigin,
+        namespace: vaultConfig.vault.namespace,
+        deadlineMs: vaultConfig.vault.deadlineMs,
+        maximumResponseBytes: vaultConfig.vault.maximumResponseBytes,
+        credentials: connectorFactories.workloadCredentials,
+        policyRef: environment.deployment.signingPolicyRef,
+        configurations: signingGrants.map((grant) => grant.configuration),
+      });
+      evidenceCrypto = createCorporateEvidenceCrypto({
+        source: signingClient,
+        publicKeyHistoryDirectory: signingConfig.publicKeyHistoryDirectory,
+        signingPolicyRef: environment.deployment.signingPolicyRef,
+        projects: signingConfig.projects.map((entry) => ({
+          signing: entry.grant.configuration,
+          redactionPolicyRef: entry.redactionPolicyRef,
+          exportPolicyRef: entry.exportPolicyRef,
+          trustedPublicKeys: entry.trustedPublicKeys,
+        })),
+        authorize: createCorporateSigningAuthority(
+          source,
+          environment.deployment.signingPolicyRef,
+          signingGrants,
+        ),
+      });
+    } else {
+      evidenceCrypto = () => {
+        throw new EvidenceHttpError(503, "EVIDENCE_SIGNER_NOT_CONFIGURED");
+      };
+    }
     stage = "STARTUP_COMPOSITION";
     const composition = createCorporateStartupComposition({
       environment,
       network,
-      connectors: connectorFactories,
+      ...(connectorFactories ? { connectors: connectorFactories } : {}),
       imageDigest: process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "",
+      policyValidation,
     });
     stage = "REPORT_LOCATORS";
     const reportLocatorPath = process.env.AWP_CORPORATE_REPORT_LOCATORS_PATH;
     if (!reportLocatorPath) throw new Error("CORPORATE_REPORT_LOCATORS_INVALID");
-    const reportLocators = createCorporateReportLocators({
-      source,
-      environment,
-      connectors: vaultConfig,
-      factories: connectorFactories.factories,
-      path: reportLocatorPath,
-    });
+    const reportLocators =
+      vaultConfig && connectorFactories
+        ? createCorporateReportLocators({
+            source,
+            environment,
+            connectors: vaultConfig,
+            factories: connectorFactories.factories,
+            path: reportLocatorPath,
+          })
+        : {
+            report: async () => {
+              throw new CorporateProviderNotConfiguredError("GITLAB");
+            },
+            prerequisite: async () => {
+              throw new CorporateProviderNotConfiguredError("GITLAB");
+            },
+            client: async () => {
+              throw new CorporateProviderNotConfiguredError("GITLAB");
+            },
+          };
     stage = "REPORT_POLICY";
     const reportPolicyPath = process.env.AWP_CORPORATE_REPORT_POLICY_PATH;
     if (!reportPolicyPath) throw new Error("PILOT_REPORT_POLICY_CONFIGURATION_INVALID");
@@ -161,7 +211,12 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       new GitLabPilotReportStore(reportLocators),
       reportPolicies,
     );
-    const references = new PublishedDeploymentReferences(source, environment.deployment, timeoutMs);
+    const references = new PublishedDeploymentReferences(
+      source,
+      environment.deployment,
+      timeoutMs,
+      policyValidation,
+    );
     const api = {
       evidenceImport: new DurablePilotEvidenceImport(source, verifier),
       readinessQuery: new PilotReadinessQuery(
@@ -182,9 +237,11 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     const telemetryEndpoint = environment.deployment.endpoints.find(
       (value) => value.purpose === "telemetry",
     );
+    const telemetryDisabled = disableDevTelemetryExport(process.env);
     if (
       !telemetryPublication ||
-      !telemetryEndpoint ||
+      (!telemetryEndpoint &&
+        !(telemetryDisabled && telemetryPublication.document.export === "DISABLED_DEV")) ||
       !samePilotRef(telemetryPublication.ref, environment.deployment.telemetryPolicyRef) ||
       pilotContentHash(telemetryPublication.document) !== telemetryPublication.ref.contentHash
     )
@@ -195,41 +252,58 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     } as unknown as TelemetryPolicy;
     if (
       telemetryPolicy.mode !== "CORPORATE" ||
-      telemetryPolicy.collectorOrigin !== telemetryEndpoint.allowedOrigin
+      (telemetryEndpoint && telemetryPolicy.collectorOrigin !== telemetryEndpoint.allowedOrigin)
     )
       throw new Error("CORPORATE_TELEMETRY_POLICY_INVALID");
-    const telemetryTransport = createCorporateTelemetryTransport(network);
-    stage = "TELEMETRY_START";
-    const underlyingTelemetry = await startTelemetry(telemetryPolicy, {
-      ...telemetryTransport,
-      agentOptions: {
-        ...telemetryTransport.agentOptions,
-        ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
-        ...(telemetryTransport.agentOptions?.cert
-          ? { cert: telemetryTransport.agentOptions.cert }
-          : {}),
-        ...(telemetryTransport.agentOptions?.key
-          ? { key: telemetryTransport.agentOptions.key }
-          : {}),
-        ...(telemetryTransport.agentOptions?.passphrase
-          ? { passphrase: telemetryTransport.agentOptions.passphrase }
-          : {}),
-      },
-      authorizeExport: async (url, signal) =>
-        (await network.authorizeEndpoint(url, "POST", signal)) &&
-        (await telemetryTransport.authorizeExport(url, signal)),
-    });
-    let shutdown: Promise<void> | undefined;
-    telemetry = {
-      health: () => underlyingTelemetry.health(),
-      flush: async () => await underlyingTelemetry.flush(),
-      shutdown: async () => await (shutdown ??= underlyingTelemetry.shutdown()),
-    };
+    if (telemetryDisabled) {
+      telemetry = {
+        health: () => ({ ready: false, reasonCode: "TELEMETRY_NOT_OBSERVED" }),
+        flush: async () => {},
+        shutdown: async () => {},
+      };
+    } else {
+      const telemetryTransport = createCorporateTelemetryTransport(network);
+      stage = "TELEMETRY_START";
+      const underlyingTelemetry = await startTelemetry(telemetryPolicy, {
+        ...telemetryTransport,
+        agentOptions: {
+          ...telemetryTransport.agentOptions,
+          ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
+          ...(telemetryTransport.agentOptions?.cert
+            ? { cert: telemetryTransport.agentOptions.cert }
+            : {}),
+          ...(telemetryTransport.agentOptions?.key
+            ? { key: telemetryTransport.agentOptions.key }
+            : {}),
+          ...(telemetryTransport.agentOptions?.passphrase
+            ? { passphrase: telemetryTransport.agentOptions.passphrase }
+            : {}),
+        },
+        authorizeExport: async (url, signal) =>
+          (await network.authorizeEndpoint(url, "POST", signal)) &&
+          (await telemetryTransport.authorizeExport(url, signal)),
+      });
+      let shutdown: Promise<void> | undefined;
+      telemetry = {
+        health: () => underlyingTelemetry.health(),
+        flush: async () => await underlyingTelemetry.flush(),
+        shutdown: async () => await (shutdown ??= underlyingTelemetry.shutdown()),
+      };
+    }
     stage = "QA_CONFIG";
     const qaSource = source;
-    return await bootstrapCorporateQaApplication(
+    const providers = Object.fromEntries(
+      (["jira", "mattermost", "gitlab"] as const).map((provider) => {
+        const count = vaultConfig?.connectors.filter(
+          ({ grant }) => grant.binding.provider.toLowerCase() === provider,
+        ).length ?? 0;
+        return [provider, count === 0 ? "NOT_CONFIGURED" : count === environment.deployment!.projectIds.length ? "CONFIGURED" : "PARTIALLY_CONFIGURED"];
+      }),
+    );
+    const signing = signingConfigured ? "CONFIGURED" : "NOT_CONFIGURED";
+    const app = await bootstrapCorporateQaApplication(
       telemetry,
-      { source, composition, api },
+      { source, composition, api, devProviderStatus: { ...providers, signing } },
       (_connectors, deployment) => {
         const fences = new PublishedPilotFence(
           qaSource,
@@ -256,6 +330,15 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
         stage = nextStage;
       },
     );
+    if (
+      process.env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+    )
+      console.log(
+        `AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=${providers.jira}, mattermost=${providers.mattermost}, gitlab=${providers.gitlab}, signing=${signing}`,
+      );
+    if (telemetryDisabled) console.log("telemetry=DISABLED_DEV");
+    return app;
   } catch (error) {
     reportCorporateStartupFailure(stage, error);
     await telemetry?.shutdown();

@@ -19,7 +19,12 @@ import type { RuntimeEnvironment } from "../config/environment.ts";
 import { resolveCorporateGitLabC1 } from "../gitlab/corporate-c1-metadata.ts";
 import { connectorKey, jiraConnectionRuntimeContent } from "../jira/qa-connection-content.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { type DeploymentPolicy, parseDeploymentPolicy } from "./deployment-config.ts";
+import {
+  type DeploymentPolicy,
+  type DeploymentPolicyValidationOptions,
+  parseDeploymentPolicy,
+  qaApiWithoutProvidersDev,
+} from "./deployment-config.ts";
 import type { PilotInputReadiness, PilotInputReadinessPort } from "./readiness-query.ts";
 import { DeploymentStartup, type DeploymentStartupOptions } from "./startup.ts";
 
@@ -82,8 +87,9 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
     private readonly source: DataSource,
     policy: unknown,
     private readonly deadlineMs = 1000,
+    private readonly policyValidation: DeploymentPolicyValidationOptions = {},
   ) {
-    this.policy = parseDeploymentPolicy(policy);
+    this.policy = parseDeploymentPolicy(policy, policyValidation);
     if (
       !Number.isSafeInteger(deadlineMs) ||
       deadlineMs < 100 ||
@@ -190,6 +196,33 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
   private input(value: RuntimeConfigurationPublication, projectId: string): PilotInputReadiness {
     const input = value.document;
     const scope = record(input.scope);
+    if (qaApiWithoutProvidersDev(this.policyValidation) && input.status === "NOT_REVIEWED_DEV") {
+      if (
+        Object.keys(input).some((key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key)) ||
+        input.schemaVersion !== 1 ||
+        input.id !== value.ref.id ||
+        input.version !== value.ref.version ||
+        input.profile !== this.policy.deploymentProfile ||
+        scope.workspaceId !== this.policy.workspaceId ||
+        Object.keys(scope).some((key) => !["workspaceId", "projectIds"].includes(key)) ||
+        !Array.isArray(scope.projectIds) ||
+        !sameProjects(scope.projectIds as string[], this.policy.projectIds) ||
+        !sameProjects(value.projectIds, this.policy.projectIds)
+      ) denied();
+      return freezePilotValue({
+        workspaceId: this.policy.workspaceId,
+        projectId,
+        packageRef: value.ref,
+        observedAt: value.publishedAt,
+        validUntil: value.validUntil,
+        entries: ownerRoles.map((ownerRole, index) => ({
+          id: `IN-${String(index + 1).padStart(2, "0")}`,
+          ownerRole,
+          status: "BLOCKED_INPUT" as const,
+          reasonCodes: ["NOT_REVIEWED_DEV"],
+        })),
+      });
+    }
     const checked = validateInputPackage008(input, "N2");
     if (
       checked.status !== "PASS" ||
@@ -235,10 +268,14 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
     const projects = array(configuration.projects);
     if (
       configuration.provider !== provider ||
-      !sameProjects(
-        projects.map((value) => String(value.projectId)),
-        this.policy.projectIds,
-      )
+      (qaApiWithoutProvidersDev(this.policyValidation)
+        ? !projects.length ||
+          new Set(projects.map((value) => value.projectId)).size !== projects.length ||
+          projects.some((value) => !this.policy.projectIds.includes(String(value.projectId)))
+        : !sameProjects(
+            projects.map((value) => String(value.projectId)),
+            this.policy.projectIds,
+          ))
     )
       denied();
     for (const value of projects) {
@@ -331,6 +368,7 @@ export function createPublishedDeploymentStartup(
     source,
     input.policy,
     input.validationDeadlineMs,
+    input.policyValidation,
   );
   return new DeploymentStartup(source, { ...input, references });
 }

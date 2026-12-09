@@ -17,6 +17,7 @@ export function CommonRequests(props: {
   apiUrl: string;
   accessToken: string;
   request?: (path: string, init?: RequestInit) => Promise<Response>;
+  mode?: "local" | "corporate";
   workspaceId: string;
   projects: readonly WorkspaceProject[];
   requestId?: string;

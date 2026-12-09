@@ -8,6 +8,10 @@ import {
 } from "@awp/platform-core";
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
+import {
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
+} from "../pilot/deployment-config.ts";
 import type {
   VaultSecretAuthorization,
   VaultSecretMapping,
@@ -32,11 +36,12 @@ export class PublishedVaultSecretAuthorization implements VaultSecretAuthorizati
     grants: readonly PublishedVaultMappingGrant[],
     private readonly authorizeUse: (use: VaultSecretUse, signal: AbortSignal) => Promise<boolean>,
     private readonly projectionLifetimeMs = 1000,
+    options: DeploymentPolicyValidationOptions = {},
   ) {
     if (
       !source.isInitialized ||
       typeof authorizeUse !== "function" ||
-      !grants.length ||
+      (!grants.length && !qaApiWithoutProvidersDev(options)) ||
       grants.length > 256 ||
       !Number.isSafeInteger(projectionLifetimeMs) ||
       projectionLifetimeMs < 1 ||

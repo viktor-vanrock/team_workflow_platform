@@ -61,10 +61,10 @@ export function createCorporateSigningVaultClient(
           url !== `${input.vaultOrigin}/v1/${configuration.mount}/sign/${configuration.keyName}`
         )
           return false;
-        await input.source.transaction("REPEATABLE READ", async (manager) =>
+        const publication = await input.source.transaction("REPEATABLE READ", async (manager) =>
           repository.current(manager, configuration, input.policyRef, "SIGNING_POLICY"),
         );
-        return !signal.aborted;
+        return publication.document.status !== "NOT_CONFIGURED" && !signal.aborted;
       } catch {
         return false;
       }

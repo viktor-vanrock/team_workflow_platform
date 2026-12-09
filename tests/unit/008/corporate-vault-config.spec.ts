@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { parseCorporateVaultConfig } from "../../../apps/api/src/extensions/corporate-vault-config.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import { loadOptionalDevApiCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 
 const scope = { workspaceId: "workspace", projectId: "project", servicePrincipalId: "service" };
 const ref = { id: "approved", version: 1, contentHash: `sha256:${"a".repeat(64)}` };
@@ -103,6 +108,79 @@ function fixture() {
 }
 
 describe("corporate Vault configuration", () => {
+  it("only allows missing or empty vault config for the provider-free dev API", () => {
+    const { publications } = fixture();
+    const flags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    const options = { component: "api" as const, env: flags };
+    const directory = mkdtempSync(join(tmpdir(), "awp-vault-config-"));
+    try {
+      const path = join(directory, "vault-config");
+      const env = { ...flags, AWP_CORPORATE_VAULT_CONFIG_PATH: path };
+      const noProviders = publications.slice(0, 1) as never;
+      expect(
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, options),
+      ).toBeUndefined();
+      writeFileSync(path, "  ");
+      expect(
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, options),
+      ).toBeUndefined();
+      writeFileSync(path, "<no value>");
+      expect(
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, options),
+      ).toBeUndefined();
+      expect(() =>
+        loadOptionalDevApiCorporateVaultConfig(environment, publications as never, env, options),
+      ).toThrow("CORPORATE_VAULT_CONFIG_REQUIRED");
+      expect(() =>
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, {
+          component: "worker",
+          env: flags,
+        }),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+      writeFileSync(path, "not-json");
+      expect(() =>
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, options),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+      writeFileSync(path, "{}");
+      expect(() =>
+        loadOptionalDevApiCorporateVaultConfig(environment, noProviders, env, options),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+  it("permits missing connectors only for dev API and never skips a published project binding", () => {
+    const { config, publications } = fixture();
+    const flags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    const options = { component: "api" as const, env: flags };
+    const empty = { ...config, connectors: [] };
+    expect(() =>
+      parseCorporateVaultConfig(empty, environment, publications.slice(0, 1) as never),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    expect(() =>
+      parseCorporateVaultConfig(empty, environment, publications as never, options),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    expect(
+      parseCorporateVaultConfig(empty, environment, publications.slice(0, 1) as never, options)
+        .connectors,
+    ).toEqual([]);
+    expect(() =>
+      parseCorporateVaultConfig(empty, environment, publications.slice(0, 1) as never, {
+        component: "worker",
+        env: flags,
+      }),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    const jiraOnly = { ...config, connectors: config.connectors.slice(0, 1) };
+    expect(
+      parseCorporateVaultConfig(jiraOnly, environment, publications.slice(0, 2) as never, options)
+        .connectors,
+    ).toHaveLength(1);
+    const invalid = structuredClone(jiraOnly);
+    invalid.connectors[0]!.credentials[0]!.credential.mapping.field = "tampered";
+    expect(() =>
+      parseCorporateVaultConfig(invalid, environment, publications.slice(0, 2) as never, options),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+  });
   it("allows only mappings approved by the published scoped policies", () => {
     const { config, publications } = fixture();
     expect(

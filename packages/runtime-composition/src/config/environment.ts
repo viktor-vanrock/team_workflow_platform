@@ -1,4 +1,8 @@
-import { deploymentFromEnvironment, type DeploymentPolicy } from "../pilot/deployment-config.ts";
+import {
+  deploymentFromEnvironment,
+  type DeploymentPolicy,
+  type DeploymentPolicyValidationOptions,
+} from "../pilot/deployment-config.ts";
 
 export type RuntimeProfile = "local" | "test" | "non-local";
 export type RuntimeEnvironmentScope = "LOCAL" | "NON_PROD" | "PREPROD" | "PLATFORM_PROD";
@@ -142,7 +146,10 @@ function compatibleProfile(
   return parsed.scope === "LOCAL" ? "local" : "non-local";
 }
 
-export function loadEnvironment(source: NodeJS.ProcessEnv = process.env): RuntimeEnvironment {
+export function loadEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+  options: Omit<DeploymentPolicyValidationOptions, "env"> = {},
+): RuntimeEnvironment {
   const environmentInput = parseRuntimeEnvironmentScope(source);
   const profile = compatibleProfile(environmentInput, source);
   const local = environmentInput.scope === "LOCAL";
@@ -242,6 +249,7 @@ export function loadEnvironment(source: NodeJS.ProcessEnv = process.env): Runtim
     profile,
     environmentInput.scope,
     result.composition,
+    { ...options, env: source },
   );
   return Object.freeze({ ...result, ...(deployment ? { deployment } : {}) });
 }

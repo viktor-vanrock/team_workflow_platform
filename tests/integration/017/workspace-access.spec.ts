@@ -7,6 +7,7 @@ import {
   LocalPersonaSessionService,
 } from "../../../apps/api/src/local/local-persona.controller.ts";
 import { authorizeLocalQaApi } from "../../../apps/api/src/local/local-qa-authorization.ts";
+import { createLocalQueueHttpAuthority } from "../../../apps/api/src/local/local-queue-http-authority.ts";
 import { WorkspaceSubjectsController } from "../../../apps/api/src/local/workspace-subjects.controller.ts";
 import {
   createProjectEntitlementRevision,
@@ -106,6 +107,25 @@ async function setReaderCeiling(classificationCeilingKey: string) {
 }
 
 describe("017 workspace subjects and unified roles", () => {
+  it("limits the requester queue to authorized projects and respects workspace denies", async () => {
+    const authority = createLocalQueueHttpAuthority(source);
+    const request = { headers: {}, localPersonaKey: "requester.alpha" };
+    const permissions = ["queue.portfolio.read", "queue.capacity.read"];
+    const queue = await authority.portfolio(request, localSeedIds.workspaceFunctional, permissions);
+    expect(queue.projectIds).toEqual([localSeedIds.alpha]);
+    await source.query(
+      `INSERT INTO role_assignments(id,workspace_id,principal_id,role_key,effect,permissions,valid_from)
+       VALUES(gen_random_uuid(),$1,$2,'test-queue-deny','DENY','["queue.portfolio.read"]','2026-01-01')`,
+      [localSeedIds.workspaceFunctional, localPersonaIds["requester.alpha"]],
+    );
+    try {
+      await expect(
+        authority.portfolio(request, localSeedIds.workspaceFunctional, permissions),
+      ).rejects.toThrow();
+    } finally {
+      await source.query("DELETE FROM role_assignments WHERE role_key='test-queue-deny'");
+    }
+  });
   it("merges administrator functions, preserves identities and reader ceilings", async () => {
     const owner = await sessions.exchange("owner.local"),
       admin = await sessions.exchange("integration-admin.alpha");

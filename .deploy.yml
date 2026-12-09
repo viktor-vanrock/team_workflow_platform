@@ -68,6 +68,9 @@ deploy_dev_qa_api:
   variables:
     APP_NAME: qa-api
     VALUES_PATH: envs/qa-api-advosd-dev.yaml
+  before_script:
+    - !reference [.kube_deploy, before_script]
+    - cp tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl "$CHART_PATH/templates/qa-api-dev-runtime-bootstrap.yaml"
 
 deploy_prod_hermes:
   extends: .deploy_prod

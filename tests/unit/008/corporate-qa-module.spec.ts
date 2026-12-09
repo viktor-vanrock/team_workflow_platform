@@ -46,6 +46,40 @@ const bindings = {
 } as unknown as CorporateQaBindings;
 
 describe("corporate QA module", () => {
+  it("admits empty QA pins only for dev API with no published Jira projects", async () => {
+    const deployment = { workspaceId, projectIds: [projectId] };
+    const environment = { profile: "non-local", environmentScope: "NON_PROD", deployment } as never;
+    const config = {
+      schemaVersion: 1,
+      deploymentPolicyHash: pilotContentHash(deployment),
+      readinessPins: [], dodPins: [], defectPins: [], completionPins: [], stepUpPermissions: [],
+    };
+    const policyValidation = {
+      component: "api" as const,
+      env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    };
+    expect(() => parseCorporateQaHostConfig(config, environment)).toThrow("CORPORATE_QA_CONFIG_SCOPE_DENIED");
+    const parsed = parseCorporateQaHostConfig(config, environment, policyValidation);
+    expect(() => assertCorporateQaDeploymentPins(parsed, [], policyValidation)).not.toThrow();
+    expect(() => assertCorporateQaDeploymentPins(parsed, [{ kind: "CONNECTOR_BINDING", document: { provider: "jira", projects: [{ projectId }] } }] as never, policyValidation)).toThrow("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
+    const authority = { context: vi.fn(), guard: { assertEffectsAllowed: vi.fn() } };
+    const options = {
+      ...config,
+      responseChannels: { resolve: vi.fn() }, agentAuthority: { resolve: vi.fn() },
+      commandAdmission: authority, sessionAdmission: authority, policyValidation,
+    };
+    const runtime = createCorporateQaBindings({ isInitialized: true } as never, environment, options as never);
+    expect(() => runtime.session.profiles({} as never, {} as never, {} as never, "qa.session.plan")).toThrow("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+    for (const port of [runtime.session, runtime.readiness, runtime.defectPublication, runtime.defectApproval, runtime.dod, runtime.verdict, runtime.completion, runtime.completionApproval]) {
+      expect(await Promise.resolve(port)).toBe(port);
+      for (const hook of ["onModuleInit", "onApplicationBootstrap", "onModuleDestroy", "beforeApplicationShutdown", "onApplicationShutdown"]) {
+        expect(Reflect.get(port, hook)).toBeUndefined();
+      }
+      for (const method of Object.values(port)) {
+        expect(() => Reflect.apply(method, port, [])).toThrow("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
+      }
+    }
+  });
   it("requires explicit trusted dependencies and an initialized database", () => {
     expect(() =>
       CorporateQaModule.register({ isInitialized: false } as never, {} as never, [], bindings),

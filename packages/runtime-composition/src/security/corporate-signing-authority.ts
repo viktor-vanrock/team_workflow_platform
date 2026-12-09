@@ -88,9 +88,10 @@ export function createCorporateSigningAuthority(
       const project = await access.getProject(scope);
       if (workspace?.state !== "ACTIVE" || project?.state !== "ACTIVE" || signal.aborted)
         return false;
-      await source.transaction("REPEATABLE READ", async (manager) =>
+      const publication = await source.transaction("REPEATABLE READ", async (manager) =>
         policies.current(manager, scope, policyRef, "SIGNING_POLICY"),
       );
+      if (publication.document?.status === "NOT_CONFIGURED") return false;
       const at = new Date();
       const decision = evaluator.decide({
         context: {

@@ -4,6 +4,12 @@ import { join } from "node:path";
 
 import { afterAll, expect, it } from "vitest";
 
+import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import {
+  finalizeWorkspaceIdentityPolicy,
+  qaCanonicalIdentityPolicyId,
+  workspaceIdentityPolicyDocument,
+} from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import {
   createWorkspaceInstallationDataSource,
   loadWorkspaceInstallationConfig,
@@ -18,6 +24,40 @@ const load = (config: unknown) => {
   writeFileSync(path, JSON.stringify(config));
   return loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: path });
 };
+it("canonicalizes the identity policy pin once without changing the identity settings", () => {
+  const original = load(template());
+  const document = workspaceIdentityPolicyDocument(original);
+  const result = finalizeWorkspaceIdentityPolicy(original);
+  expect(result.session.policyRef).toEqual({
+    ...original.session.policyRef,
+    id: qaCanonicalIdentityPolicyId,
+    version: 1,
+    contentHash: pilotContentHash(document),
+  });
+  expect(workspaceIdentityPolicyDocument(result)).toEqual(document);
+  expect(result.tokens).toEqual(original.tokens);
+  expect(result.network).toEqual(original.network);
+  expect(result.encryptionKeyId).toBe(original.encryptionKeyId);
+  expect(finalizeWorkspaceIdentityPolicy(result)).toEqual(result);
+  expect(finalizeWorkspaceIdentityPolicy(original)).toEqual(result);
+  const alreadyCanonical = {
+    ...original,
+    session: { ...original.session, policyRef: { ...original.session.policyRef, contentHash: pilotContentHash(document) as `sha256:${string}` } },
+  };
+  expect(finalizeWorkspaceIdentityPolicy(alreadyCanonical).session.policyRef).toEqual(
+    alreadyCanonical.session.policyRef,
+  );
+  const changed = { ...result, tokens: { ...result.tokens, audience: "different-audience" } };
+  expect(finalizeWorkspaceIdentityPolicy(changed).session.policyRef.version).toBe(
+    result.session.policyRef.version + 1,
+  );
+  expect(() =>
+    finalizeWorkspaceIdentityPolicy({
+      ...original,
+      session: { ...original.session, policyRef: { ...original.session.policyRef, version: 0 } },
+    }),
+  ).toThrow("WORKSPACE_IDENTITY_POLICY_REF_INVALID");
+});
 it("requires corporate mode, an exact callback origin and all project return paths", () => {
   expect(load(template()).tokens.mode).toBe("CORPORATE");
   for (const change of [

@@ -15,6 +15,9 @@ import {
 
 import { projectSessionHeaders } from "./project-session.ts";
 
+const catalogCursorCycle = "catalog cursor cycle";
+const catalogChanged = "catalog changed";
+
 export interface AuthorizedProjectCatalogItem {
   readonly id: string;
   readonly key: string;
@@ -82,12 +85,12 @@ export function ProjectCatalogRoute(props: ProjectCatalogRouteProps) {
               setItems([...new Map(items.map((item) => [item.id, item])).values()]);
             return;
           }
-          if (seen.has(body.nextCursor)) throw new Error("catalog cursor cycle");
+          if (seen.has(body.nextCursor)) throw new Error(catalogCursorCycle);
           seen.add(body.nextCursor);
           cursor = body.nextCursor;
         }
       }
-      throw new Error("catalog changed");
+      throw new Error(catalogChanged);
     } catch {
       if (current === sequence.current)
         setError(

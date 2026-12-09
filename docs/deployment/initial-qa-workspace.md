@@ -107,11 +107,15 @@ policy блокирует новые исходящие обращения; пр
 Из корня проекта, с Node 24.20.0 и pnpm 11.21.0:
 
 ```sh
-pnpm deploy:workspace:configure "$AWP_QA_SECRETS_DIR/workspace.json"
+pnpm deploy:workspace:configure "$AWP_QA_SECRETS_DIR/workspace.json" "$AWP_QA_SECRETS_DIR/workspace-final.json"
 ```
 
-Команда отвергает незаполненный шаблон, проверяет сетевую policy и пересчитывает
-content hashes конфигурации. Это не проверка реального OIDC входа; её выполняют после запуска.
+Команда не изменяет входной файл; выходной файл должен отсутствовать. Она отвергает
+незаполненный шаблон, проверяет сетевую policy, пересчитывает content hashes и
+повышает версии при изменении hash. При необходимости задайте срок параметром
+`--valid-until 2028-12-31T23:59:59Z` (пример, срок нужно согласовать).
+Используйте итоговый `workspace-final.json` как `WORKSPACE_CONFIG`. Это не
+проверка реального OIDC входа; её выполняют после запуска.
 Секреты в конфигурацию и web env не добавляются. Корпоративный host отклоняет `LOCAL_FIXTURE`.
 
 ## 3. Образ, bootstrap и запуск

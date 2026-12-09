@@ -11,6 +11,10 @@ import {
   type CorporateConnectorCredential,
   CorporateConnectorFactories,
 } from "../pilot/connector-factories.ts";
+import {
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
+} from "../pilot/deployment-config.ts";
 import type { PinnedNetworkTransport } from "../pilot/network-policy.ts";
 import { PublishedVaultSecretAuthorization } from "./published-vault-authorization.ts";
 import { VaultHttpClient } from "./vault-http-client.ts";
@@ -38,8 +42,9 @@ export function createCorporateVaultConnectorFactories(
   network: PinnedNetworkTransport,
   input: CorporateVaultConnectorConfiguration,
   commands?: CorporateConnectorCommandAdmission,
+  options: DeploymentPolicyValidationOptions = {},
 ) {
-  if (!source.isInitialized || network.policy.mode !== "CORPORATE" || !input.connectors.length)
+  if (!source.isInitialized || network.policy.mode !== "CORPORATE" || (!input.connectors.length && !qaApiWithoutProvidersDev(options)))
     throw new Error("CORPORATE_VAULT_CONFIGURATION_INVALID");
   input = freezePilotValue(structuredClone(input));
   const grants = input.connectors.map(({ grant }) => grant);
@@ -89,6 +94,8 @@ export function createCorporateVaultConnectorFactories(
         signal,
       );
     },
+    1000,
+    options,
   );
   const credentials = new VaultKubernetesCredentials({ ...input.vault, network });
   const vault = new VaultHttpClient({
@@ -134,6 +141,6 @@ export function createCorporateVaultConnectorFactories(
       authority,
       secretAuthorization,
       bindings,
-    }),
+    }, options),
   };
 }

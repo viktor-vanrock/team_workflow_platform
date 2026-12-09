@@ -20,3 +20,4 @@ test-results/
 reports/
 **/.local/evidence-public-keys/
 .workspace-secrets/
+**/node_modules/

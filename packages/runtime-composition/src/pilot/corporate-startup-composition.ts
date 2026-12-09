@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import { createCorporateVaultConnectorFactories } from "../security/corporate-vault-connectors.ts";
 import type { PilotNonLocalCompositionOptions } from "./composition.ts";
+import type { DeploymentPolicyValidationOptions } from "./deployment-config.ts";
 import type { PinnedNetworkTransport } from "./network-policy.ts";
 
 /** Build API startup from the same published network and connector configuration. */
@@ -10,10 +11,11 @@ export function createCorporateStartupComposition(
   input: Readonly<{
     environment: RuntimeEnvironment;
     network: PinnedNetworkTransport;
-    connectors: ReturnType<typeof createCorporateVaultConnectorFactories>;
+    connectors?: ReturnType<typeof createCorporateVaultConnectorFactories>;
     imageDigest: string;
     leaseMs?: number;
     validationDeadlineMs?: number;
+    policyValidation?: DeploymentPolicyValidationOptions;
   }>,
 ): Omit<PilotNonLocalCompositionOptions, "component"> {
   const deployment = input.environment.deployment;
@@ -21,7 +23,7 @@ export function createCorporateStartupComposition(
     !deployment ||
     input.environment.profile !== "non-local" ||
     input.imageDigest !== deployment.imageDigest ||
-    input.connectors.network !== input.network
+    (input.connectors && input.connectors.network !== input.network)
   )
     throw new Error("CORPORATE_STARTUP_CONFIGURATION_INVALID");
   const requests = deployment.endpoints
@@ -50,6 +52,7 @@ export function createCorporateStartupComposition(
       imageDigest: input.imageDigest,
       leaseMs: input.leaseMs ?? 15_000,
       validationDeadlineMs: input.validationDeadlineMs ?? 5000,
+      ...(input.policyValidation ? { policyValidation: input.policyValidation } : {}),
       network: input.network,
       requests,
       browser: {
@@ -58,12 +61,16 @@ export function createCorporateStartupComposition(
         identityPolicyRef: deployment.identityPolicyRef,
       },
     },
-    connectorFactories: {
-      network: input.network,
-      vault: input.connectors.vault,
-      authority: input.connectors.authority,
-      secretAuthorization: input.connectors.secretAuthorization,
-      bindings: input.connectors.bindings,
-    },
+    ...(input.connectors
+      ? {
+          connectorFactories: {
+            network: input.network,
+            vault: input.connectors.vault,
+            authority: input.connectors.authority,
+            secretAuthorization: input.connectors.secretAuthorization,
+            bindings: input.connectors.bindings,
+          },
+        }
+      : {}),
   };
 }

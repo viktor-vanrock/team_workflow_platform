@@ -337,6 +337,7 @@ export function CorporateAccessApp() {
                 )
               ) : path === "/qa/requests" && workspace ? (
                 <CommonRequests
+                  mode="corporate"
                   apiUrl="/qa-api"
                   accessToken=""
                   request={qaRequest}
@@ -352,6 +353,7 @@ export function CorporateAccessApp() {
                 />
               ) : workspace ? (
                 <QueueWorkspaceRoute
+                  mode="corporate"
                   apiUrl="/qa-api"
                   accessToken=""
                   request={qaRequest}

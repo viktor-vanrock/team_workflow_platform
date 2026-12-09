@@ -101,6 +101,30 @@ podAnnotations:
     {{- with secret "rndml/team-workflow-platform/workspace" -}}
     {{ .Data.data.QA_ACCOUNT_INVENTORY }}
     {{- end -}}
+qaApiBootstrapPodAnnotations:
+  vault.hashicorp.com/agent-inject: "true"
+  vault.hashicorp.com/agent-pre-populate-only: "true"
+  vault.hashicorp.com/role: d-rndml
+  vault.hashicorp.com/agent-inject-secret-database_url: rndml/team-workflow-platform/workspace
+  vault.hashicorp.com/agent-inject-template-database_url: |
+    {{- with secret "rndml/team-workflow-platform/workspace" -}}
+    {{ .Data.data.DATABASE_URL }}
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-workspace_config: rndml/team-workflow-platform/workspace
+  vault.hashicorp.com/agent-inject-template-workspace_config: |
+    {{- with secret "rndml/team-workflow-platform/workspace" -}}
+    {{ .Data.data.WORKSPACE_CONFIG }}
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-sso_cidrs: rndml/team-workflow-platform/workspace
+  vault.hashicorp.com/agent-inject-template-sso_cidrs: |
+    {{- with secret "rndml/team-workflow-platform/workspace" -}}
+    {{ .Data.data.AWP_DEV_BOOTSTRAP_SSO_CIDRS }}
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-runtime_image_digest: rndml/team-workflow-platform/workspace
+  vault.hashicorp.com/agent-inject-template-runtime_image_digest: |
+    {{- with secret "rndml/team-workflow-platform/workspace" -}}
+    {{ .Data.data.AWP_RUNTIME_IMAGE_DIGEST }}
+    {{- end -}}
 securityContext:
   runAsNonRoot: true
   allowPrivilegeEscalation: false
@@ -124,6 +148,7 @@ configMap:
     PORT: "3000"
     AWP_ENVIRONMENT: NON_PROD
     AWP_SUPERADMIN_ENVIRONMENT: dev
+    AWP_QA_WITHOUT_PROVIDERS_DEV: "true"
     AWP_RUNTIME_PROFILE: non-local
     AWP_COMPOSITION: qa-jira-gitlab-mattermost-test
     AWP_EXTERNAL_NETWORK_MODE: allowlisted

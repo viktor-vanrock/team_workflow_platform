@@ -39,7 +39,9 @@ pnpm exec playwright test tests/e2e/019 tests/e2e/020 tests/e2e/021 tests/e2e/02
 
 ## Первоначальная корпоративная область QA
 
-`pnpm deploy:workspace:configure /absolute/path/workspace.json` завершает заполненную
+`pnpm deploy:workspace:configure /absolute/path/workspace.json /absolute/path/workspace-final.json`
+пишет конфигурацию в новый файл, не изменяя исходный; необязательный параметр
+`--valid-until <ISO UTC>` задаёт срок network policy. Команда завершает заполненную
 конфигурацию, `pnpm deploy:workspace:bootstrap` применяет миграции и создаёт область
 в пустой БД. API запускается `pnpm --filter @awp/api start:workspace` после сборки
 корпоративного web. Полный порядок с Docker, секретами, Keycloak и HTTPS —

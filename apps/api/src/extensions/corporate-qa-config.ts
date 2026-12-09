@@ -8,6 +8,8 @@ import {
 } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 import {
+  type DeploymentPolicyValidationOptions,
+  qaApiWithoutProvidersDev,
   type QaCompletionPins,
   type QaDefectPublicationPins,
   type QaDodPolicyPins,
@@ -39,6 +41,7 @@ const allowedKeys = new Set([
 export function parseCorporateQaHostConfig(
   value: unknown,
   environment: RuntimeEnvironment,
+  options: DeploymentPolicyValidationOptions = {},
 ): CorporateQaHostConfig {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("CORPORATE_QA_CONFIG_INVALID");
@@ -97,7 +100,10 @@ export function parseCorporateQaHostConfig(
       throw new Error("CORPORATE_QA_CONFIG_SCOPE_DENIED");
   };
   const pins = (value: unknown[], keys: readonly string[], refs: readonly string[]) => {
-    if (value.length !== deployment.projectIds.length)
+    if (
+      value.length > deployment.projectIds.length ||
+      (!qaApiWithoutProvidersDev(options) && value.length !== deployment.projectIds.length)
+    )
       throw new Error("CORPORATE_QA_CONFIG_SCOPE_DENIED");
     const projects = new Set<string>();
     for (const raw of value) {
@@ -168,13 +174,14 @@ export function parseCorporateQaHostConfig(
 export function loadCorporateQaHostConfig(
   environment: RuntimeEnvironment,
   env: NodeJS.ProcessEnv = process.env,
+  options: DeploymentPolicyValidationOptions = {},
 ): CorporateQaHostConfig {
   const path = env.AWP_CORPORATE_QA_CONFIG_PATH;
   if (!path) throw new Error("CORPORATE_QA_CONFIG_REQUIRED");
   try {
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.length > 100_000) throw new Error();
-    return parseCorporateQaHostConfig(JSON.parse(bytes.toString("utf8")), environment);
+    return parseCorporateQaHostConfig(JSON.parse(bytes.toString("utf8")), environment, options);
   } catch {
     throw new Error("CORPORATE_QA_CONFIG_INVALID");
   }
@@ -184,13 +191,31 @@ export function loadCorporateQaHostConfig(
 export function assertCorporateQaDeploymentPins(
   config: CorporateQaHostConfig,
   publications: readonly RuntimeConfigurationPublication[],
+  options: DeploymentPolicyValidationOptions = {},
 ): void {
   const jira = publications.filter(
     (item) => item.kind === "CONNECTOR_BINDING" && item.document.provider === "jira",
   );
-  if (jira.length !== 1 || !Array.isArray(jira[0]!.document.projects))
+  if (jira.length > 1 || (jira.length === 0 && !qaApiWithoutProvidersDev(options)))
     throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
-  const projects = jira[0]!.document.projects as unknown[];
+  if (jira.length && !Array.isArray(jira[0]!.document.projects))
+    throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
+  const projects = (jira[0]?.document.projects ?? []) as unknown[];
+  if (qaApiWithoutProvidersDev(options)) {
+    const projectIds = projects.map((value) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>).projectId
+        : undefined,
+    );
+    if (
+      projectIds.some((id) => typeof id !== "string") ||
+      new Set(projectIds).size !== projectIds.length ||
+      [config.readinessPins, config.dodPins, config.defectPins, config.completionPins].some(
+        (pins) => pins.length !== projectIds.length || pins.some((pin) => !projectIds.includes(pin.projectId)),
+      )
+    )
+      throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
+  }
   const same = (value: unknown, ref: ExactRevisionRef): boolean => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const candidate = value as Record<string, unknown>;

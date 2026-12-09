@@ -14,6 +14,7 @@ export function useWorkspaceSubjects(context: {
   workspaceId: string;
   projects?: readonly { projectId: string; projectKey: string; permissions?: readonly string[] }[];
   request?: (path: string, init?: RequestInit) => Promise<Response>;
+  mode?: "local" | "corporate";
 }) {
   const [revision, setRevision] = useState(0);
   const reload = () => setRevision((value) => value + 1);
@@ -21,6 +22,8 @@ export function useWorkspaceSubjects(context: {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const { apiUrl, accessToken, workspaceId } = context;
+  const request = context.mode === "local" ? undefined : context.request;
+  const projects = request ? context.projects : undefined;
   useEffect(() => {
     const controller = new AbortController();
     queueMicrotask(() => {
@@ -31,11 +34,11 @@ export function useWorkspaceSubjects(context: {
       }
     });
     const load = async (): Promise<{ items: WorkspaceSubject[] }> => {
-      if (context.request) {
+      if (request) {
         const items: WorkspaceSubject[] = [];
-        for (const project of context.projects ?? []) {
+        for (const project of projects ?? []) {
           if (!project.permissions?.includes("work-item.read")) continue;
-          const response = await context.request(
+          const response = await request(
             `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${project.projectId}/qa/backlog`,
             { signal: controller.signal },
           );
@@ -87,7 +90,7 @@ export function useWorkspaceSubjects(context: {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [apiUrl, accessToken, workspaceId, revision, context.projects, context.request]);
+  }, [apiUrl, accessToken, workspaceId, revision, projects, request]);
   return { items, error, loading, reload };
 }
 export const requestHref = (projectId: string, id: string) =>

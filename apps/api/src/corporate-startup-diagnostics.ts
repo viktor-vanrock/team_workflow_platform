@@ -1,4 +1,46 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const plainTextFiles = new Set([
+  "database_url",
+  "identity_issuer",
+  "identity_audience",
+  "runtime_image_digest",
+  "oidc_client_secret",
+]);
+
+export function reportVaultFilesAtStartup(directory = "/vault/secrets"): void {
+  if (process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return;
+  let names: string[];
+  try {
+    names = readdirSync(directory).sort();
+  } catch {
+    console.error("CORPORATE_QA_VAULT_DIAGNOSTIC directory=UNREADABLE");
+    return;
+  }
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9_.-]{1,128}$/u.test(name)) {
+      console.error("CORPORATE_QA_VAULT_DIAGNOSTIC file=UNSAFE_NAME status=UNREADABLE");
+      continue;
+    }
+    let status = "OK";
+    try {
+      const value = readFileSync(join(directory, name), "utf8").trim();
+      if (!value) status = "EMPTY";
+      else if (value === "<no value>") status = "NO_VALUE";
+      else if (!plainTextFiles.has(name)) {
+        try {
+          JSON.parse(value);
+        } catch {
+          status = "INVALID_JSON";
+        }
+      }
+    } catch {
+      status = "UNREADABLE";
+    }
+    console.error(`CORPORATE_QA_VAULT_DIAGNOSTIC file=${name} status=${status}`);
+  }
+}
 
 const files: Readonly<Record<string, readonly [string, boolean]>> = {
   WORKSPACE_CONFIG: ["AWP_WORKSPACE_CONFIG_PATH", true],
