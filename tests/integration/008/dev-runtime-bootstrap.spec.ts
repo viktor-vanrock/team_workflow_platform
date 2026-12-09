@@ -14,6 +14,7 @@ import {
   workspaceIdentityPolicyDocument,
 } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { loadDevQaDeployment } from "../../../packages/runtime-composition/src/pilot/dev-qa-database.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import { publishDevRuntimeBundle, publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
@@ -231,6 +232,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(log).not.toHaveBeenCalled();
         const nextDeployment = await publishGeneratedDevRuntime(fixture.source, nextEnv);
         expect(nextDeployment).toEqual({ ...deployment, version: 2, imageDigest: nextEnv.AWP_RUNTIME_IMAGE_DIGEST });
+        expect(await loadDevQaDeployment(fixture.source, { workspaceId, projectId }, nextEnv.AWP_RUNTIME_IMAGE_DIGEST, nextEnv)).toEqual(nextDeployment);
+        await expect(loadDevQaDeployment(fixture.source, { workspaceId, projectId }, qaEnv.AWP_RUNTIME_IMAGE_DIGEST, qaEnv)).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_NOT_FOUND");
         expect(await counts()).toEqual([{ configs: 9, deployments: 2 }]);
         expect(await grants()).toEqual([{ memberships: 1, roles: 1, entitlements: 1, revisions: 1, platform_roles: 0, grant_audits: 1 }]);
         const nextLines = log.mock.calls.map(([value]) => String(value));
