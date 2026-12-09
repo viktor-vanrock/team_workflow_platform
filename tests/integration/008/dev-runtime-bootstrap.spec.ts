@@ -5,8 +5,11 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
+import * as corporateMain from "../../../apps/api/src/corporate-main.ts";
 import { loadCorporateAgentConfig } from "../../../apps/api/src/extensions/corporate-agent-config.ts";
 import { parseCorporateQaHostConfig } from "../../../apps/api/src/extensions/corporate-qa-config.ts";
+import * as apiMain from "../../../apps/api/src/main.ts";
 import { defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy, pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { TypeOrmScopedAccessRepository } from "../../../packages/platform-persistence-typeorm/src/index.ts";
 import {
@@ -14,11 +17,23 @@ import {
   workspaceIdentityPolicyDocument,
 } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { loadDevQaDeployment } from "../../../packages/runtime-composition/src/pilot/dev-qa-database.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import { publishDevRuntimeBundle, publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:dns/promises")>();
+  return {
+    ...original,
+    lookup: async (hostname: string, options: { all: true; verbatim: true }) =>
+      hostname === "sso.sberdevices.ru"
+        ? [{ address: "192.0.2.1", family: 4 }]
+        : await original.lookup(hostname, options),
+  };
+});
 
 const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
 const kinds = [
@@ -118,6 +133,173 @@ function bundle(workspaceId: string, projectId: string, actorId: string) {
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "dev runtime bootstrap PostgreSQL",
   () => {
+    it.each(["absent", "present", "partial"] as const)("starts qa-api from published DB configuration without Vault JSON (credentials=%s)", async (credentials) => {
+      const fixture = await startUs3DatabaseFixture({ postgresImage: POSTGRES_TEST_IMAGES[0] });
+      const directory = mkdtempSync(join(tmpdir(), "awp-bootstrap-host-"));
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const corporateBootstrap = vi.spyOn(corporateMain, "bootstrapCorporateQaApplication");
+      const apiBootstrap = vi.spyOn(apiMain, "bootstrapApi");
+      const prepareDatabase = vi.spyOn(runtime, "prepareDevQaDatabase");
+      const originalLoadDeployment = runtime.loadDevQaDeployment;
+      const loadDeployment = vi.spyOn(runtime, "loadDevQaDeployment");
+      const loadEnvironment = vi.spyOn(runtime, "loadEnvironment");
+      const expectDatabaseClosed = () => {
+        const result = prepareDatabase.mock.results.at(-1);
+        if (!result || result.type !== "return") throw new Error("EXPECTED_DATABASE_SOURCE");
+        expect(result.value.source.isInitialized).toBe(false);
+      };
+      let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
+      try {
+        const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+        const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+        await fixture.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')", [workspaceId]);
+        await fixture.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
+        const original = loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+        const issuer = "https://sso.sberdevices.ru/realms/sberdevices";
+        const networkDocument = {
+          mode: original.network.mode,
+          validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+          deadlineMs: original.network.deadlineMs,
+          maximumRequestBytes: original.network.maximumRequestBytes,
+          maximumResponseBytes: original.network.maximumResponseBytes,
+          endpoints: [{
+            origin: "https://sso.sberdevices.ru",
+            addressRanges: ["192.0.2.1/32"],
+            routes: [
+              { path: "/realms/sberdevices/protocol/openid-connect/certs", match: "EXACT" as const, methods: ["GET"], queryKeys: [] },
+              { path: "/realms/sberdevices/protocol/openid-connect/token", match: "EXACT" as const, methods: ["POST"], queryKeys: [] },
+            ],
+          }],
+        };
+        const workspace = finalizeWorkspaceIdentityPolicy({
+          ...original,
+          tokens: { ...original.tokens, issuer, jwksUri: `${issuer}/protocol/openid-connect/certs` },
+          session: { ...original.session, browserOrigin: "https://workflow-platform.dev.sberdevices.ru", callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback", authorizationEndpoint: `${issuer}/protocol/openid-connect/auth`, tokenEndpoint: `${issuer}/protocol/openid-connect/token` },
+          network: { ...networkDocument, ref: { id: "qa-workspace-network", version: 1, contentHash: pilotContentHash(networkDocument) as `sha256:${string}` } },
+        });
+        const path = join(directory, "workspace.json");
+        const keys = join(directory, "session-keys.json");
+        writeFileSync(path, JSON.stringify(workspace));
+        writeFileSync(keys, JSON.stringify({ [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") }));
+        const cert = join(directory, "cert.pem");
+        const key = join(directory, "key.pem");
+        writeFileSync(cert, "test certificate");
+        writeFileSync(key, "test key");
+        const digest = `sha256:${"a".repeat(64)}`;
+        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_RUNTIME_IMAGE_DIGEST: digest };
+        const deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv);
+        const environment: Record<string, string | undefined> = {
+          ...qaEnv,
+          NODE_ENV: "test",
+          AWP_PILOT_ADAPTER_MODE: "controlled-sandbox",
+          AWP_RUNTIME_PROFILE: "non-local",
+          AWP_COMPOSITION: deployment.compositionKey,
+          AWP_DATABASE_URL: fixture.postgres.url,
+          AWP_WORKSPACE_DATABASE_URL: fixture.postgres.url,
+          AWP_WORKSPACE_DATABASE_URL_FILE: undefined,
+          AWP_WORKSPACE_DATABASE_TLS: "disable",
+          AWP_EXTERNAL_NETWORK_MODE: "allowlisted",
+          AWP_MOCK_HUB_URL: undefined,
+          AWP_IDENTITY_ISSUER: workspace.tokens.issuer,
+          AWP_IDENTITY_AUDIENCE: workspace.tokens.audience,
+          AWP_SESSION_KEYS_PATH: keys,
+          AWP_DEPLOYMENT_CONFIG: undefined,
+          AWP_CORPORATE_QA_CONFIG_PATH: undefined,
+          AWP_CORPORATE_AGENT_CONFIG_PATH: undefined,
+          AWP_CORPORATE_VAULT_CONFIG_PATH: join(directory, "absent-vault"),
+          AWP_CORPORATE_SIGNING_CONFIG_PATH: join(directory, "absent-signing"),
+          AWP_CORPORATE_REPORT_POLICY_PATH: join(directory, "absent-policy"),
+          AWP_CORPORATE_REPORT_LOCATORS_PATH: join(directory, "absent-locators"),
+          AWP_TELEMETRY_CLIENT_CERT_PATH: credentials === "absent" ? undefined : cert,
+          AWP_TELEMETRY_CLIENT_KEY_PATH: credentials === "present" ? key : undefined,
+          PORT: "0",
+        };
+        for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+        if (credentials === "absent") {
+          vi.stubEnv("AWP_DATABASE_URL", "invalid-database-url");
+          vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", undefined);
+          await expect(startCorporateQaHost()).rejects.toThrow("BLOCKED_INPUT:AWP_DEPLOYMENT_CONFIG");
+          expect(prepareDatabase).not.toHaveBeenCalled();
+          expect(loadEnvironment).toHaveBeenCalledOnce();
+          vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+          vi.stubEnv("AWP_QA_WITHOUT_PROVIDERS_DEV", undefined);
+          await expect(startCorporateQaHost()).rejects.toThrow("BLOCKED_INPUT:AWP_DEPLOYMENT_CONFIG");
+          expect(prepareDatabase).not.toHaveBeenCalled();
+          expect(loadEnvironment).toHaveBeenCalledTimes(2);
+          vi.stubEnv("AWP_QA_WITHOUT_PROVIDERS_DEV", "true");
+          vi.stubEnv("AWP_DATABASE_URL", fixture.postgres.url);
+          vi.stubEnv("AWP_DEPLOYMENT_CONFIG", JSON.stringify(deployment));
+          vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", `sha256:${"b".repeat(64)}`);
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_NOT_FOUND");
+          expectDatabaseClosed();
+          vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", digest);
+          vi.stubEnv("AWP_DEPLOYMENT_CONFIG", undefined);
+          vi.stubEnv("AWP_DATABASE_URL", fixture.postgres.url.replace(/\/[a-zA-Z0-9_]+$/u, "/other"));
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DATABASE_URL_MISMATCH");
+          vi.stubEnv("AWP_DATABASE_URL", fixture.postgres.url);
+          loadDeployment.mockImplementationOnce(async (...args) => {
+            const result = await originalLoadDeployment(...args);
+            vi.stubEnv("AWP_WORKSPACE_DATABASE_TLS", "verify-full");
+            return result;
+          });
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DATABASE_URL_MISMATCH");
+          expectDatabaseClosed();
+          vi.stubEnv("AWP_WORKSPACE_DATABASE_TLS", "disable");
+          writeFileSync(path, JSON.stringify({ ...workspace, tokens: { ...workspace.tokens, audience: "other" } }));
+          vi.stubEnv("AWP_IDENTITY_AUDIENCE", "other");
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_IDENTITY_CONFIGURATION_MISMATCH");
+          expectDatabaseClosed();
+          writeFileSync(path, JSON.stringify(workspace));
+          vi.stubEnv("AWP_IDENTITY_AUDIENCE", workspace.tokens.audience);
+          const bindingId = randomUUID();
+          await fixture.source.query("INSERT INTO project_integration_binding_headers(id,workspace_id,project_id,key,current_published_version) VALUES($1,$2,$3,'test-binding',1)", [bindingId, workspaceId, projectId]);
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEV_BINDING_UNSUPPORTED");
+          expectDatabaseClosed();
+          await fixture.source.query("DELETE FROM project_integration_binding_headers WHERE id=$1", [bindingId]);
+          await fixture.source.query("UPDATE identities SET kind='HUMAN' WHERE issuer='urn:awp:bootstrap' AND subject='dev-qa-agent'");
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEV_SERVICE_IDENTITY_INVALID");
+          expectDatabaseClosed();
+          await fixture.source.query("UPDATE identities SET kind='SERVICE' WHERE issuer='urn:awp:bootstrap' AND subject='dev-qa-agent'");
+          corporateBootstrap.mockRejectedValueOnce(new Error("TEST_STARTUP_FAILURE"));
+          await expect(startCorporateQaHost()).rejects.toThrow("TEST_STARTUP_FAILURE");
+          expectDatabaseClosed();
+          corporateBootstrap.mockClear();
+          apiBootstrap.mockClear();
+        }
+        if (credentials !== "absent") {
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_TELEMETRY_POLICY_REQUIRED");
+          expectDatabaseClosed();
+          return;
+        }
+        app = await startCorporateQaHost();
+        expect((await fetch(`${await app.getUrl()}/health/ready`)).status).toBe(200);
+        expect(log).toHaveBeenCalledWith(`source=DB digest=${digest} deploymentId=${deployment.deploymentId} version=${deployment.version}`);
+        expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
+        expect(corporateBootstrap).toHaveBeenCalledOnce();
+        expect(apiBootstrap).toHaveBeenCalledOnce();
+        expect(apiBootstrap.mock.calls[0]![2]).toBe(corporateBootstrap.mock.calls[0]![4]);
+        expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
+        expect(log.mock.calls.map((call) => call.join(" ")).join("\n")).not.toContain(fixture.postgres.url);
+        if (credentials === "absent") {
+          await app.close();
+          app = undefined;
+          await fixture.source.query("UPDATE runtime_configuration_headers SET state='REVOKED',row_version=row_version+1 WHERE workspace_id=$1 AND configuration_id=$2", [workspaceId, deployment.identityPolicyRef.id]);
+          await expect(startCorporateQaHost()).rejects.toThrow("DEPLOYMENT_INPUT_UNAVAILABLE");
+          expectDatabaseClosed();
+        }
+      } finally {
+        await app?.close();
+        vi.unstubAllEnvs();
+        log.mockRestore();
+        corporateBootstrap.mockRestore();
+        apiBootstrap.mockRestore();
+        prepareDatabase.mockRestore();
+        loadDeployment.mockRestore();
+        loadEnvironment.mockRestore();
+        rmSync(directory, { recursive: true, force: true });
+        await stopUs3DatabaseFixture(fixture);
+      }
+    }, 120_000);
     it.each(POSTGRES_TEST_IMAGES)("generates and atomically publishes the dev deployment without duplicates on %s", async (image) => {
       const fixture = await startUs3DatabaseFixture({ postgresImage: image });
       const directory = mkdtempSync(join(tmpdir(), "awp-generated-bootstrap-"));

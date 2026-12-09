@@ -49,6 +49,10 @@ helm template qa-api "$check_dir/chart" -f envs/qa-api-advosd-dev.yaml \
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/qa-api.yaml"
 check_pod_annotations "$check_dir/qa-api.yaml"
+if grep -E 'agent-inject-(secret|template)-(deployment_config|qa_config|agent_config)|AWP_DEPLOYMENT_CONFIG|AWP_CORPORATE_(QA|AGENT)_CONFIG_PATH' "$check_dir/qa-api.yaml" >/dev/null; then
+  echo "qa-api still injects a DB-backed configuration from Vault" >&2
+  exit 1
+fi
 grep -F 'helm.sh/hook: pre-install,pre-upgrade' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'name: qa-runtime-bootstrap' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'name: AWP_QA_WITHOUT_PROVIDERS_DEV' "$check_dir/qa-api.yaml" >/dev/null

@@ -11,6 +11,15 @@ describe("corporate startup diagnostics", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
+  it("prints only allowlisted database failure codes", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.stubEnv("AWP_QA_WITHOUT_PROVIDERS_DEV", "true");
+    reportCorporateStartupFailure("DEPLOYMENT", new Error("CORPORATE_QA_DEPLOYMENT_NOT_FOUND"));
+    expect(log).toHaveBeenLastCalledWith("CORPORATE_QA_STARTUP_DIAGNOSTIC stage=DEPLOYMENT error=Error file=NONE status=NOT_CHECKED reason=CORPORATE_QA_DEPLOYMENT_NOT_FOUND");
+    reportCorporateStartupFailure("DEPLOYMENT", new Error("postgres://secret-canary"));
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret-canary");
+  });
   it("reports every injected file once before startup without exposing contents", () => {
     const directory = mkdtempSync(join(tmpdir(), "awp-vault-"));
     try {

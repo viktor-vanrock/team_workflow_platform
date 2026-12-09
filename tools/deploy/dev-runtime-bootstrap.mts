@@ -10,11 +10,12 @@ import {
   RuntimeConfigurationRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { workspaceIdentityPolicyDocument } from "../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import {
   createWorkspaceInstallationDataSource,
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
-import { devQaAgentPermission, ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
+import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
@@ -382,31 +383,7 @@ export async function publishGeneratedDevRuntime(
     deployments: [{ expectedRowVersion: 0, record: { ...body, contentHash: pilotContentHash(body) } }],
   }, env, true);
   if (!agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
-  const deploymentPolicyHash = pilotContentHash(deployment);
-  const qaConfig = {
-    schemaVersion: 1,
-    deploymentPolicyHash,
-    readinessPins: [],
-    dodPins: [],
-    defectPins: [],
-    completionPins: [],
-    stepUpPermissions: [],
-  };
-  const agentConfig = {
-    schemaVersion: 1,
-    deploymentPolicyHash,
-    projects: [{
-      workspaceId: deployment.workspaceId,
-      projectId: projectIds[0]!,
-      servicePrincipalId: agentPrincipalId,
-      serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-qa-agent", serviceKey: "dev-qa-agent" },
-      actions: ["facts.read", "work-item.read"].map((action) => ({
-        action,
-        humanPermission: "work-item.read",
-        servicePermission: devQaAgentPermission,
-      })),
-    }],
-  };
+  const { deploymentPolicyHash, qaConfig, agentConfig } = buildDevQaConfigs(deployment, agentPrincipalId);
   console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
   console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);
   console.log(`CORPORATE_AGENT_CONFIG=${JSON.stringify(agentConfig)}`);

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
@@ -87,6 +91,21 @@ describe("dev QA database boundary", () => {
     expect(() => prepared.assertUnchanged({ ...env, AWP_WORKSPACE_DATABASE_URL: `${databaseUrl}2` })).toThrow("CORPORATE_QA_DATABASE_URL_MISMATCH");
   });
 
+  it("rejects a changed CA after the initial connection configuration", () => {
+    const directory = mkdtempSync(join(tmpdir(), "dev-qa-ca-"));
+    const path = join(directory, "ca.pem");
+    try {
+      writeFileSync(path, "original ca");
+      const secure = { ...env, AWP_WORKSPACE_DATABASE_TLS: "verify-full", AWP_WORKSPACE_DATABASE_CA_PATH: path };
+      const prepared = prepareDevQaDatabase(secure);
+      expect(() => prepared.assertUnchanged(secure)).not.toThrow();
+      writeFileSync(path, "changed ca");
+      expect(() => prepared.assertUnchanged(secure)).toThrow("CORPORATE_QA_DATABASE_URL_MISMATCH");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("rejects invalid URLs, conflicting sources and invalid TLS without disclosing credentials", () => {
     expect(() => prepareDevQaDatabase({ ...env, AWP_WORKSPACE_DATABASE_URL: "not-a-url" })).toThrow("ENDPOINT_POLICY_DENIED");
     expect(() => prepareDevQaDatabase({ ...env, AWP_WORKSPACE_DATABASE_URL_FILE: "/unused" })).toThrow("WORKSPACE_DATABASE_CONFIGURATION_CONFLICT");
@@ -112,5 +131,21 @@ describe("dev QA database boundary", () => {
     await expect(loadDevQaDeployment(source, scope, digest, env)).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH");
     await expect(loadDevQaDeployment(source, scope, "invalid", env)).rejects.toThrow("CORPORATE_QA_IMAGE_DIGEST_INVALID");
     await expect(loadDevQaDeployment(source, scope, digest, { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" })).rejects.toThrow("CORPORATE_QA_DATABASE_MODE_DENIED");
+  });
+
+  it("rejects inconsistent scoped records and a different selected digest", async () => {
+    const selected = row();
+    const wrongScope = { ...selected.semantic_body, workspaceId: "other" };
+    const wrongDigest = { ...selected.semantic_body, body: { ...selected.semantic_body.body, imageDigest: `sha256:${"b".repeat(64)}` } };
+    const rows = [wrongScope, wrongDigest].map((semantic_body) => ({
+      ...selected,
+      semantic_body,
+      current_hash: pilotContentHash(semantic_body),
+      content_hash: pilotContentHash(semantic_body),
+    }));
+    const query = vi.fn().mockResolvedValueOnce([rows[0]]).mockResolvedValueOnce([rows[1]]);
+    const scope = { workspaceId, projectId };
+    await expect(loadDevQaDeployment({ query } as never, scope, digest, env)).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH");
+    await expect(loadDevQaDeployment({ query } as never, scope, digest, env)).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_SCOPE_MISMATCH");
   });
 });

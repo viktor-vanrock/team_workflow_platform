@@ -22,8 +22,23 @@ export function loadCorporateAgentConfig(
       throw new Error();
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.length > 100_000) throw new Error();
-    const value = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+    return parseCorporateAgentConfig(JSON.parse(bytes.toString("utf8")), environment);
+  } catch {
+    throw new Error("CORPORATE_AGENT_CONFIG_INVALID");
+  }
+}
+
+export function parseCorporateAgentConfig(
+  input: unknown,
+  environment: RuntimeEnvironment,
+): readonly CorporateAgentGrantConfiguration[] {
+  try {
+    const deployment = environment.deployment;
+    const value = input as Record<string, unknown>;
     if (
+      environment.profile !== "non-local" ||
+      environment.environmentScope !== "NON_PROD" ||
+      !deployment ||
       !value ||
       typeof value !== "object" ||
       Array.isArray(value) ||

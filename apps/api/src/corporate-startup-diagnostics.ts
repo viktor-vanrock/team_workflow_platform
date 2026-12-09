@@ -54,6 +54,18 @@ const files: Readonly<Record<string, readonly [string, boolean]>> = {
   QA_CONFIG: ["AWP_CORPORATE_QA_CONFIG_PATH", true],
 };
 
+const safeDatabaseErrors = new Set([
+  "CORPORATE_QA_DATABASE_URL_MISMATCH",
+  "CORPORATE_QA_DEPLOYMENT_NOT_FOUND",
+  "CORPORATE_QA_DEPLOYMENT_AMBIGUOUS",
+  "CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH",
+  "CORPORATE_QA_DEPLOYMENT_SCOPE_MISMATCH",
+  "CORPORATE_QA_IMAGE_DIGEST_INVALID",
+  "CORPORATE_QA_DEV_BINDING_UNSUPPORTED",
+  "CORPORATE_QA_DEV_SERVICE_IDENTITY_INVALID",
+  "CORPORATE_QA_IDENTITY_CONFIGURATION_MISMATCH",
+]);
+
 /** Log only fixed identifiers and bounded classifications, never exception text or file contents. */
 export function reportCorporateStartupFailure(stage: string, error: unknown): void {
   if (process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return;
@@ -98,7 +110,11 @@ export function reportCorporateStartupFailure(stage: string, error: unknown): vo
     }
   }
   const safeStage = /^[A-Z_]{1,48}$/u.test(stage) ? stage : "UNKNOWN";
+  const reason = process.env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" &&
+    error instanceof Error && safeDatabaseErrors.has(error.message)
+    ? ` reason=${error.message}`
+    : "";
   console.error(
-    `CORPORATE_QA_STARTUP_DIAGNOSTIC stage=${safeStage} error=${name} file=${entry?.[0] ?? "NONE"} status=${fileStatus}`,
+    `CORPORATE_QA_STARTUP_DIAGNOSTIC stage=${safeStage} error=${name} file=${entry?.[0] ?? "NONE"} status=${fileStatus}${reason}`,
   );
 }

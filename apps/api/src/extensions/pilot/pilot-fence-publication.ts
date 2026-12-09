@@ -22,6 +22,7 @@ import {
   type PilotFenceActionDetails,
   pilotFenceCohortRecord,
   type PilotReadinessQuery,
+  type RuntimeEnvironment,
 } from "@awp/runtime-composition";
 
 import {
@@ -96,10 +97,11 @@ export class PilotFencePublicationApplication {
   constructor(
     private readonly source: DataSource,
     private readonly readiness: PilotReadinessQuery,
+    private readonly environment?: RuntimeEnvironment,
   ) {}
 
   private async ready(request: OnboardingRequest, deploymentRef: ExactRevisionRef): Promise<void> {
-    const environment = loadEnvironment();
+    const environment = this.environment ?? loadEnvironment();
     if (
       environment.profile !== "non-local" ||
       environment.environmentScope !== "NON_PROD" ||
@@ -197,7 +199,7 @@ export class PilotFencePublicationApplication {
     }[];
     if (!matchesCurrentPilotGates(gates, cohort.gateRefs, Date.now()))
       return reject("PILOT_COHORT_GATE_STALE", 409);
-    const environment = loadEnvironment();
+    const environment = this.environment ?? loadEnvironment();
     if (!environment.deployment) return reject("PILOT_DEPLOYMENT_UNAVAILABLE", 403);
     const input = await new RuntimeConfigurationRepository().current(
       manager,

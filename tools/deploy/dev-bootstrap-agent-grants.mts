@@ -4,12 +4,12 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { createProjectEntitlementRevision, type ProjectEntitlementRevision } from "../../packages/platform-core/src/index.ts";
 import { ProjectEntitlementRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { devQaAgentPermission } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 
 const membershipId = "82d3b226-9328-4b6e-b67b-0a291b45f301";
 const roleId = "82d3b226-9328-4b6e-b67b-0a291b45f302";
 const entitlementId = "82d3b226-9328-4b6e-b67b-0a291b45f303";
-export const devQaAgentPermission = "work-item.read";
 const permissions = [devQaAgentPermission];
 
 type GrantRow = {

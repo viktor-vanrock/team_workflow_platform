@@ -51,6 +51,18 @@ describe("dev runtime bootstrap template", () => {
         "NETWORK_POLICY", "ARTIFACT_POLICY", "MODEL_POLICY", "RECOVERY_POLICY",
       ]);
       expect(generateDevBootstrapPolicies(env)).toEqual(policies);
+      const previousDocuments = [
+        { schemaVersion: 1, id: "qa-input-package", version: 1, profile: "integration", scope: { workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c", projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"] }, status: "NOT_REVIEWED_DEV" },
+        { status: "NOT_CONFIGURED" },
+        { status: "NOT_CONFIGURED" },
+        { mode: "CORPORATE", export: "DISABLED_DEV" },
+        { mode: "CORPORATE", validUntil, deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [{ origin: "https://sso.sberdevices.ru", addressRanges: ["192.0.2.1/32", "192.0.2.2/32"], routes: [{ path: "/realms/sberdevices", match: "EXACT", methods: ["GET"], queryKeys: [] }] }] },
+        { status: "NOT_CONFIGURED" },
+        { status: "NOT_CONFIGURED" },
+        { status: "NOT_CONFIGURED" },
+      ];
+      expect(policies.map((policy) => policy.document)).toEqual(previousDocuments);
+      expect(policies.map((policy) => policy.ref.contentHash)).toEqual(previousDocuments.map(pilotContentHash));
       expect(new Set(policies.map((policy) => policy.ref.id)).size).toBe(8);
       for (const policy of policies) {
         expect(policy.ref.version).toBe(1);

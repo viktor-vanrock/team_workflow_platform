@@ -112,6 +112,7 @@ export async function bootstrapApi(
       ? PilotNonLocalApiModule.register({
           ...nonLocal!.api,
           source: nonLocal!.source,
+          environment,
           ...(nonLocal!.qa && environment.deployment
             ? {
                 qa: {

@@ -53,6 +53,7 @@ import {
   type QaUs1OperationalBrokerMap,
   qaUs1OperationalRoute,
   type QueueHttpAuthority,
+  type RuntimeEnvironment,
   selectRuntimeComposition,
   TypeOrmGitLabArtifactStorage,
   TypeOrmGitLabAutomationAttemptQuery,
@@ -1046,6 +1047,7 @@ export class CoreApiModule {}
 
 export interface PilotNonLocalApiBindings {
   readonly source: DataSource;
+  readonly environment?: RuntimeEnvironment;
   readonly identity?: QaHttpIdentity;
   readonly onboarding?: CorporateOnboardingBindings;
   readonly evidenceImport: DurablePilotEvidenceImport;
@@ -1103,7 +1105,7 @@ export class PilotNonLocalApiModule {
           ? [
               {
                 provide: PILOT_FENCE_PUBLICATION,
-                useValue: new PilotFencePublicationApplication(input.source, input.readinessQuery),
+                useValue: new PilotFencePublicationApplication(input.source, input.readinessQuery, input.environment),
               },
             ]
           : []),
