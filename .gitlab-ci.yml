@@ -79,3 +79,10 @@ build_workspace:
     DOCKER_ADDITION_ARGS_LIST: >-
       --cache-repo=${CI_REGISTRY_IMAGE}/workspace/cache
       --build-arg NPM_REGISTRY=${NPM_REGISTRY}
+      --digest-file=${CI_PROJECT_DIR}/image-digest.txt
+  after_script:
+    - |
+      if [ "$CI_JOB_STATUS" = success ]; then
+        digest=$(tr -d '[:space:]' < "$CI_PROJECT_DIR/image-digest.txt")
+        printf 'IMAGE_DIGEST=%s\n' "$digest" >> build.env
+      fi

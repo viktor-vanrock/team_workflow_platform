@@ -61,6 +61,8 @@ deploy_dev_worker:
   before_script:
     - !reference [.kube_deploy, before_script]
     - cp tools/deploy/dev-runtime-bootstrap.job.tpl "$CHART_PATH/templates/dev-runtime-bootstrap.yaml"
+    - test -n "$IMAGE_DIGEST"
+    - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST}"
 
 deploy_dev_qa_api:
   extends: .deploy_dev
@@ -71,6 +73,8 @@ deploy_dev_qa_api:
   before_script:
     - !reference [.kube_deploy, before_script]
     - cp tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl "$CHART_PATH/templates/qa-api-dev-runtime-bootstrap.yaml"
+    - test -n "$IMAGE_DIGEST"
+    - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST} --set-string runtimeImageDigest=${IMAGE_DIGEST}"
 
 deploy_prod_hermes:
   extends: .deploy_prod
