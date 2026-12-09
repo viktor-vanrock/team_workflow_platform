@@ -10,11 +10,11 @@ import {
   RuntimeConfigurationRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { workspaceIdentityPolicyDocument } from "../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
-import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import {
   createWorkspaceInstallationDataSource,
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
+import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";

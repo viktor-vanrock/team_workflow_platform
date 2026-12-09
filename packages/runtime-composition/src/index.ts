@@ -1,6 +1,7 @@
 export * from "./bootstrap/local-bootstrap.ts";
 export * from "./bootstrap/local-readiness.ts";
 export { prepareQaWorkspace } from "./bootstrap/qa-workspace.ts";
+export * from "./bootstrap/workspace-identity-policy.ts";
 export {
   createWorkspaceInstallationDataSource,
   loadWorkspaceInstallationConfig,
@@ -179,7 +180,6 @@ export * from "./pilot/defect-publication-runtime.ts";
 export * from "./pilot/deployment-config.ts";
 export * from "./pilot/dev-qa-config.ts";
 export * from "./pilot/dev-qa-database.ts";
-export * from "./bootstrap/workspace-identity-policy.ts";
 export * from "./pilot/development-probes.ts";
 export * from "./pilot/development-seed.ts";
 export * from "./pilot/dod-policy.ts";

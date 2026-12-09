@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
-import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { finalizeWorkspaceIdentityPolicy, workspaceIdentityPolicyDocument } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { runtimePersistence } from "../../../packages/runtime-composition/src/pilot/composition.ts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
@@ -141,6 +141,47 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });
         expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
         expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
+        await app.close();
+        app = undefined;
+
+        vi.stubEnv("AWP_DEPLOYMENT_CONFIG", undefined);
+        vi.stubEnv("AWP_CORPORATE_QA_CONFIG_PATH", undefined);
+        vi.stubEnv("AWP_CORPORATE_AGENT_CONFIG_PATH", undefined);
+        const source = fixture.source;
+        const policies = async () => await source.query(
+          "SELECT kind,configuration_id,version,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 ORDER BY kind,configuration_id,version",
+          [workspaceId],
+        ) as { kind: string; configuration_id: string; version: number; content_hash: string; semantic_body: unknown }[];
+        const originalPolicies = await policies();
+        expect(originalPolicies).toHaveLength(9);
+        const digestB = `sha256:${"b".repeat(64)}`;
+        for (const [digest, version] of [
+          [bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST, 1],
+          [bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST, 1],
+          [digestB, 2],
+        ] as const) {
+          const current = await publishGeneratedDevRuntime(source, { ...bootstrapEnv, AWP_RUNTIME_IMAGE_DIGEST: digest });
+          expect(current.version).toBe(version);
+          expect(current.imageDigest).toBe(digest);
+          expect(current.identityPolicyRef).toEqual(workspace.session.policyRef);
+          expect(current.identityPolicyRef.contentHash).toBe(pilotContentHash(workspaceIdentityPolicyDocument(workspace)));
+          expect(await policies()).toEqual(originalPolicies);
+          const revisions = await source.query(
+            "SELECT version FROM pilot_record_revisions WHERE workspace_id=$1 AND project_id=$2 AND kind='DEPLOYMENT' ORDER BY version",
+            [workspaceId, projectId],
+          ) as { version: number }[];
+          expect(revisions.map((revision) => revision.version)).toEqual(version === 1 ? [1] : [1, 2]);
+          vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", digest);
+          log.mockClear();
+          app = await startCorporateQaHost();
+          expect((await fetch(`${await app.getUrl()}/health/ready`)).status).toBe(200);
+          expect(log).toHaveBeenCalledWith(`source=DB digest=${digest} deploymentId=${deployment.deploymentId} version=${version}`);
+          await app.close();
+          app = undefined;
+        }
+        vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST);
+        await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_NOT_FOUND");
+        expect(await policies()).toEqual(originalPolicies);
       } finally {
         await app?.close();
         if (fixture) await stopUs3DatabaseFixture(fixture);
