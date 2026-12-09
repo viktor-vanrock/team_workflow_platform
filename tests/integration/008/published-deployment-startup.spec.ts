@@ -8,6 +8,10 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
+import * as corporateMain from "../../../apps/api/src/corporate-main.ts";
+import * as agentConfig from "../../../apps/api/src/extensions/corporate-agent-config.ts";
+import * as qaConfig from "../../../apps/api/src/extensions/corporate-qa-config.ts";
+import * as apiMain from "../../../apps/api/src/main.ts";
 import {
   type ExactRevisionRef,
   executeProjectEffect,
@@ -24,6 +28,7 @@ import {
   type RuntimeConfigurationPublication,
   RuntimeConfigurationRepository,
 } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { runtimePersistence } from "../../../packages/runtime-composition/src/pilot/composition.ts";
 import { parseDeploymentPolicy } from "../../../packages/runtime-composition/src/pilot/deployment-config.ts";
 import { PilotEffectGuard } from "../../../packages/runtime-composition/src/pilot/effect-guard.ts";
@@ -586,6 +591,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         const originalEnv = { ...process.env };
         const directory = mkdtempSync(join(tmpdir(), "qa-host-dev-"));
         const log = vi.spyOn(console, "log");
+        const loadEnvironment = vi.spyOn(runtime, "loadEnvironment");
+        const loadQa = vi.spyOn(qaConfig, "loadCorporateQaHostConfig");
+        const loadAgent = vi.spyOn(agentConfig, "loadCorporateAgentConfig");
+        const corporateBootstrap = vi.spyOn(corporateMain, "bootstrapCorporateQaApplication");
+        const apiBootstrap = vi.spyOn(apiMain, "bootstrapApi");
         let f: Awaited<ReturnType<typeof fixture>> | undefined;
         let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         try {
@@ -653,6 +663,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             PORT: "0",
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+          loadEnvironment.mockClear();
+          loadQa.mockClear();
+          loadAgent.mockClear();
+          corporateBootstrap.mockClear();
+          apiBootstrap.mockClear();
           if (expected === "strict") {
             await expect(startCorporateQaHost()).rejects.toThrow("REQUIRED_CONNECTOR_MISSING");
             return;
@@ -662,6 +677,18 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             return;
           }
           app = await startCorporateQaHost();
+          expect(loadEnvironment).toHaveBeenCalledOnce();
+          expect(loadQa).toHaveBeenCalledOnce();
+          expect(loadAgent).toHaveBeenCalledOnce();
+          expect(corporateBootstrap).toHaveBeenCalledOnce();
+          expect(apiBootstrap).toHaveBeenCalledOnce();
+          const context = corporateBootstrap.mock.calls[0]![4];
+          expect(context.environment).toBe(loadEnvironment.mock.results[0]!.value);
+          expect(context.qaConfig).toBe(loadQa.mock.results[0]!.value);
+          expect(context.agentConfig).toBe(loadAgent.mock.results[0]!.value);
+          expect(loadQa.mock.calls[0]![0]).toBe(context.environment);
+          expect(loadAgent.mock.calls[0]![0]).toBe(context.environment);
+          expect(apiBootstrap.mock.calls[0]![2]).toBe(context);
           if (expected === "disabled") {
             const references = new PublishedDeploymentReferences(f.source, f.policy, 1000, {
               component: "api",
@@ -703,6 +730,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           }
           Object.assign(process.env, originalEnv);
           log.mockRestore();
+          loadEnvironment.mockRestore();
+          loadQa.mockRestore();
+          loadAgent.mockRestore();
+          corporateBootstrap.mockRestore();
+          apiBootstrap.mockRestore();
           rmSync(directory, { recursive: true, force: true });
         }
       },

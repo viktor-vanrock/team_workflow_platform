@@ -25,6 +25,7 @@ import {
 } from "@awp/runtime-composition";
 
 import type { PilotNonLocalApiBindings } from "./app.module.ts";
+import type { CorporateQaStartupContext } from "./corporate-qa-startup-context.ts";
 import { CorporateProviderErrorFilter } from "./extensions/corporate-provider-error.filter.ts";
 import type { CorporateQaBindings } from "./extensions/corporate-qa.module.ts";
 
@@ -42,8 +43,10 @@ export interface PilotNonLocalApiEntrypoint {
 export async function bootstrapApi(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalApiEntrypoint,
+  startupContext?: CorporateQaStartupContext,
 ): Promise<NestExpressApplication> {
-  const environment = loadEnvironment(process.env, { component: "api" });
+  const environment =
+    startupContext?.environment ?? loadEnvironment(process.env, { component: "api" });
   const composition = selectRuntimeComposition(process.env, environment);
   if ((environment.profile === "non-local") !== Boolean(nonLocal))
     throw new Error(

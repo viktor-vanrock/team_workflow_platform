@@ -31,6 +31,7 @@ import {
 } from "@awp/runtime-composition";
 
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
+import type { CorporateQaStartupContext } from "./corporate-qa-startup-context.ts";
 import {
   reportCorporateStartupFailure,
   reportVaultFilesAtStartup,
@@ -38,6 +39,7 @@ import {
 import { loadCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
+import { loadCorporateQaHostConfig } from "./extensions/corporate-qa-config.ts";
 import { createCorporateReportLocators } from "./extensions/corporate-report-locators.ts";
 import { createCorporateStartupComposition } from "./extensions/corporate-startup-composition.ts";
 import {
@@ -203,10 +205,8 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       reportPolicyPath,
     );
     stage = "AGENT_CONFIG";
-    const agentAuthority = createCorporateAgentGrantAuthority(
-      source,
-      loadCorporateAgentConfig(environment),
-    );
+    const agentConfig = loadCorporateAgentConfig(environment);
+    const agentAuthority = createCorporateAgentGrantAuthority(source, agentConfig);
     const verifier = new SignedPilotReportVerifier(
       new GitLabPilotReportStore(reportLocators),
       reportPolicies,
@@ -291,6 +291,11 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       };
     }
     stage = "QA_CONFIG";
+    const startupContext: CorporateQaStartupContext = {
+      environment,
+      qaConfig: loadCorporateQaHostConfig(environment, process.env, policyValidation),
+      agentConfig,
+    };
     const qaSource = source;
     const providers = Object.fromEntries(
       (["jira", "mattermost", "gitlab"] as const).map((provider) => {
@@ -329,6 +334,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       (nextStage) => {
         stage = nextStage;
       },
+      startupContext,
     );
     if (
       process.env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" &&
