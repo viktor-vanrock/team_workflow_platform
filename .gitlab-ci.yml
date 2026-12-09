@@ -72,6 +72,9 @@ build_workspace:
   stage: pack
   tags: [d-rndml-build]
   dependencies: [get_version]
+  artifacts:
+    reports:
+      dotenv: build.env
   variables:
     PROJECT_NAME: workspace
     DOCKERFILE: ${CI_PROJECT_DIR}/infra/deploy/workspace.Dockerfile
