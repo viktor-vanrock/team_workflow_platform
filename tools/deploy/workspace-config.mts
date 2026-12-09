@@ -5,8 +5,7 @@ import { finalizeWorkspaceIdentityPolicy } from "../../packages/runtime-composit
 import { loadWorkspaceInstallationConfig } from "../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { PinnedNetworkTransport } from "../../packages/runtime-composition/src/pilot/network-policy.ts";
 
-try {
-  const args = process.argv.slice(2);
+export function configureWorkspace(args: readonly string[]): void {
   const paths: string[] = [];
   let validUntil: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
@@ -39,10 +38,16 @@ try {
   const config = { ...identity, network: { ...network, ref: { ...ref, version, contentHash } } };
   new PinnedNetworkTransport(config.network);
   writeFileSync(output, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-  console.log("WORKSPACE_CONFIGURATION_FINALIZED");
-} catch {
-  console.error(
-    "WORKSPACE_CONFIGURATION_INVALID: provide input and new output paths, reviewed configuration and optional --valid-until ISO UTC date",
-  );
-  process.exitCode = 1;
+}
+
+if (process.argv[1]?.endsWith("workspace-config.mts")) {
+  try {
+    configureWorkspace(process.argv.slice(2));
+    console.log("WORKSPACE_CONFIGURATION_FINALIZED");
+  } catch {
+    console.error(
+      "WORKSPACE_CONFIGURATION_INVALID: provide input and new output paths, reviewed configuration and optional --valid-until ISO UTC date",
+    );
+    process.exitCode = 1;
+  }
 }

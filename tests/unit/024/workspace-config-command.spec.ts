@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { finalizeWorkspaceIdentityPolicy, workspaceIdentityPolicyDocument } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import type { WorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { configureWorkspace } from "../../../tools/deploy/workspace-config.mts";
 
 describe("workspace configure command", () => {
   it("updates and versions network while keeping the input and identity unchanged", () => {
@@ -46,12 +47,12 @@ describe("workspace configure command", () => {
       expect(updatedRef).toEqual({ ...workspace.network.ref, version: workspace.network.ref.version + 1, contentHash: pilotContentHash(updatedNetwork) });
       expect(configured.session.policyRef).toEqual(workspace.session.policyRef);
       expect(configured.session.policyRef.contentHash).toBe(pilotContentHash(workspaceIdentityPolicyDocument(configured)));
-      expect(command(output, unchangedOutput).status).toBe(0);
+      configureWorkspace([output, unchangedOutput]);
       expect(JSON.parse(readFileSync(unchangedOutput, "utf8")) as unknown).toEqual(configured);
       const legacyInput = join(directory, "legacy-input.json");
       const legacyOutput = join(directory, "legacy-output.json");
       writeFileSync(legacyInput, JSON.stringify({ ...workspace, network: { ...workspace.network, ref: { ...workspace.network.ref, contentHash: `sha256:${"f".repeat(64)}` } } }));
-      expect(command(legacyInput, legacyOutput).status).toBe(0);
+      configureWorkspace([legacyInput, legacyOutput]);
       const canonicalized = JSON.parse(readFileSync(legacyOutput, "utf8")) as WorkspaceInstallationConfig;
       expect(canonicalized.network.ref.contentHash).toBe(workspace.network.ref.contentHash);
       expect(canonicalized.network.ref.version).toBe(workspace.network.ref.version + 1);
@@ -60,20 +61,21 @@ describe("workspace configure command", () => {
       const changed = { ...configured, tokens: { ...configured.tokens, audience: "another-audience" } };
       const changedInput = join(directory, "identity-input.json");
       writeFileSync(changedInput, JSON.stringify(changed));
-      expect(command(changedInput, changedIdentityOutput).status).toBe(0);
+      configureWorkspace([changedInput, changedIdentityOutput]);
       const identity = JSON.parse(readFileSync(changedIdentityOutput, "utf8")) as WorkspaceInstallationConfig;
       expect(identity.network.ref).toEqual(configured.network.ref);
       expect(identity.session.policyRef.version).toBe(configured.session.policyRef.version + 1);
       expect(identity.session.policyRef.contentHash).toBe(pilotContentHash(workspaceIdentityPolicyDocument(identity)));
 
+      expect(() => configureWorkspace([input, "--valid-until", expiry])).toThrow();
+      expect(() => configureWorkspace([input, input, "--valid-until", expiry])).toThrow();
       const missingOutput = command(input, "--valid-until", expiry);
       expect(missingOutput.status).not.toBe(0);
-      expect(command(input, input, "--valid-until", expiry).status).not.toBe(0);
+      expect(missingOutput.stderr).toContain("WORKSPACE_CONFIGURATION_INVALID");
+      expect(`${missingOutput.stdout}${missingOutput.stderr}`).not.toContain("private-canary");
       for (const date of ["invalid", "2026-02-30", "2030-01-01T24:00:00Z", "2000-01-01T00:00:00Z"]) {
         const invalidOutput = join(directory, `invalid-${date.replaceAll(/[^a-z0-9]/giu, "-")}.json`);
-        const invalid = command(input, invalidOutput, "--valid-until", date);
-        expect(invalid.status).not.toBe(0);
-        expect(`${invalid.stdout}${invalid.stderr}`).not.toContain("private-canary");
+        expect(() => configureWorkspace([input, invalidOutput, "--valid-until", date])).toThrow();
         expect(existsSync(invalidOutput)).toBe(false);
       }
       expect(readFileSync(input, "utf8")).toBe(inputText);
