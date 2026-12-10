@@ -61,6 +61,8 @@ deploy_dev_worker:
   before_script:
     - !reference [.kube_deploy, before_script]
     - cp tools/deploy/dev-runtime-bootstrap.job.tpl "$CHART_PATH/templates/dev-runtime-bootstrap.yaml"
+    - 'digest="${IMAGE_DIGEST:-}"; { [ "${#digest}" -eq 71 ] && printf "%s\n" "$digest" | grep -Eq "^sha256:[0-9a-f]{64}$"; } || { echo "ERROR: IMAGE_DIGEST must match sha256:<64 lowercase hex characters>" >&2; exit 1; }'
+    - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST} --set-string podAnnotations.awp\\.sberdevices\\.ru/image-digest=${IMAGE_DIGEST}"
 
 deploy_dev_qa_api:
   extends: .deploy_dev
@@ -71,6 +73,8 @@ deploy_dev_qa_api:
   before_script:
     - !reference [.kube_deploy, before_script]
     - cp tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl "$CHART_PATH/templates/qa-api-dev-runtime-bootstrap.yaml"
+    - 'digest="${IMAGE_DIGEST:-}"; { [ "${#digest}" -eq 71 ] && printf "%s\n" "$digest" | grep -Eq "^sha256:[0-9a-f]{64}$"; } || { echo "ERROR: IMAGE_DIGEST must match sha256:<64 lowercase hex characters>" >&2; exit 1; }'
+    - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST} --set-string runtimeImageDigest=${IMAGE_DIGEST} --set-string podAnnotations.awp\\.sberdevices\\.ru/image-digest=${IMAGE_DIGEST}"
 
 deploy_prod_hermes:
   extends: .deploy_prod

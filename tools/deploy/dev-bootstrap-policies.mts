@@ -3,11 +3,12 @@ import type {
   RuntimeConfigurationKind,
   RuntimeConfigurationPublication,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { devQaProjectId, devQaWorkspaceId } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 
-export const devBootstrapWorkspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
-export const devBootstrapProjectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+export const devBootstrapWorkspaceId = devQaWorkspaceId;
+export const devBootstrapProjectId = devQaProjectId;
 export const devBootstrapMinimumValidityMs = 300_000;
 
 type GeneratedPolicy = Readonly<{

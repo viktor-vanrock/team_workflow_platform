@@ -8,6 +8,10 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
+import * as corporateMain from "../../../apps/api/src/corporate-main.ts";
+import * as agentConfig from "../../../apps/api/src/extensions/corporate-agent-config.ts";
+import * as qaConfig from "../../../apps/api/src/extensions/corporate-qa-config.ts";
+import * as apiMain from "../../../apps/api/src/main.ts";
 import {
   type ExactRevisionRef,
   executeProjectEffect,
@@ -24,6 +28,7 @@ import {
   type RuntimeConfigurationPublication,
   RuntimeConfigurationRepository,
 } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { runtimePersistence } from "../../../packages/runtime-composition/src/pilot/composition.ts";
 import { parseDeploymentPolicy } from "../../../packages/runtime-composition/src/pilot/deployment-config.ts";
 import { PilotEffectGuard } from "../../../packages/runtime-composition/src/pilot/effect-guard.ts";
@@ -53,13 +58,20 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
     ...(withoutProviders ? { entities: persistence.entities, migrations: persistence.migrations } : {}),
   });
   try {
+    const workspaceId = withoutProviders ? runtime.devQaWorkspaceId : f.workspaceId;
+    const projectId = withoutProviders ? runtime.devQaProjectId : f.projectId;
+    if (withoutProviders) {
+      await f.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'startup-dev','QA','ACTIVE')", [workspaceId]);
+      await f.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-dev','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
+      await f.source.query("INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-qa-agent','SERVICE','Dev QA agent')", [randomUUID()]);
+    }
     const otherProject = randomUUID();
-    await f.source.query(
+    if (!withoutProviders) await f.source.query(
       "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-second','Second','ACTIVE','INTERNAL')",
-      [otherProject, f.workspaceId],
+      [otherProject, workspaceId],
     );
-    const projectIds = [f.projectId, otherProject];
-    const scope = { workspaceId: f.workspaceId, projectIds };
+    const projectIds = withoutProviders ? [projectId] : [projectId, otherProject];
+    const scope = { workspaceId, projectIds };
     const publications: RuntimeConfigurationPublication[] = [];
     const repository = new RuntimeConfigurationRepository();
     const publish = async (
@@ -230,6 +242,12 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       if (!disabledDevTelemetry)
         endpoints.push({ purpose: "telemetry", url: "https://10.42.0.2/v1/traces", allowedOrigin: "https://10.42.0.2" });
     }
+    const workspace = runtime.loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+    const identityWorkspace = {
+      ...workspace,
+      tokens: { ...workspace.tokens, issuer: "https://10.42.0.1/oidc", audience: "awp-api" },
+      session: { ...workspace.session, browserOrigin: "https://web.example.test", callbackUrl: "https://web.example.test/api/v1/auth/callback" },
+    };
     for (const [key, kind] of Object.entries({
       identityPolicyRef: "IDENTITY_POLICY",
       secretResolverPolicyRef: "SECRET_RESOLVER_POLICY",
@@ -239,7 +257,9 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       modelPolicyRef: "MODEL_POLICY",
       recoveryPolicyRef: "RECOVERY_POLICY",
     } as const))
-      policyRefs[key] = await publish(kind, withoutProviders && kind === "TELEMETRY_POLICY"
+      policyRefs[key] = await publish(kind, withoutProviders && kind === "IDENTITY_POLICY"
+        ? runtime.workspaceIdentityPolicyDocument(identityWorkspace)
+        : withoutProviders && kind === "TELEMETRY_POLICY"
         ? disabledDevTelemetry
           ? { mode: "CORPORATE", export: "DISABLED_DEV" }
           : { mode: "CORPORATE", collectorOrigin: "https://10.42.0.2", deadlineMs: 1000, exportIntervalMs: 2000, maximumQueueSize: 16, maximumBatchSize: 1, freshnessMs: 4000 }
@@ -283,7 +303,7 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       connectorBindings,
       endpoints,
     }, withoutProviders ? { component: "api", env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" } } : {});
-    return { ...f, policy, publications, publish, input, networkBody, networkRef, repository };
+    return { ...f, workspaceId, projectId, policy, publications, publish, input, networkBody, networkRef, repository };
   } catch (error) {
     await stopUs3DatabaseFixture(f);
     throw error;
@@ -586,6 +606,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         const originalEnv = { ...process.env };
         const directory = mkdtempSync(join(tmpdir(), "qa-host-dev-"));
         const log = vi.spyOn(console, "log");
+        const loadEnvironment = vi.spyOn(runtime, "loadEnvironment");
+        const loadQa = vi.spyOn(qaConfig, "parseCorporateQaHostConfig");
+        const loadAgent = vi.spyOn(agentConfig, "parseCorporateAgentConfig");
+        const loadQaFile = vi.spyOn(qaConfig, "loadCorporateQaHostConfig");
+        const loadAgentFile = vi.spyOn(agentConfig, "loadCorporateAgentConfig");
+        const corporateBootstrap = vi.spyOn(corporateMain, "bootstrapCorporateQaApplication");
+        const apiBootstrap = vi.spyOn(apiMain, "bootstrapApi");
         let f: Awaited<ReturnType<typeof fixture>> | undefined;
         let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         try {
@@ -653,15 +680,38 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             PORT: "0",
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+          loadEnvironment.mockClear();
+          loadQa.mockClear();
+          loadAgent.mockClear();
+          loadQaFile.mockClear();
+          loadAgentFile.mockClear();
+          corporateBootstrap.mockClear();
+          apiBootstrap.mockClear();
           if (expected === "strict") {
             await expect(startCorporateQaHost()).rejects.toThrow("REQUIRED_CONNECTOR_MISSING");
             return;
           }
           if (expected === "rejected") {
             await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED");
+            expect(loadQaFile).not.toHaveBeenCalled();
+            expect(loadAgentFile).not.toHaveBeenCalled();
             return;
           }
           app = await startCorporateQaHost();
+          expect(loadEnvironment).toHaveBeenCalledOnce();
+          expect(loadQa).toHaveBeenCalledOnce();
+          expect(loadAgent).toHaveBeenCalledOnce();
+          expect(loadQaFile).not.toHaveBeenCalled();
+          expect(loadAgentFile).not.toHaveBeenCalled();
+          expect(corporateBootstrap).toHaveBeenCalledOnce();
+          expect(apiBootstrap).toHaveBeenCalledOnce();
+          const context = corporateBootstrap.mock.calls[0]![4];
+          expect(context.environment).toBe(loadEnvironment.mock.results[0]!.value);
+          expect(context.qaConfig).toBe(loadQa.mock.results[0]!.value);
+          expect(context.agentConfig).toBe(loadAgent.mock.results[0]!.value);
+          expect(loadQa.mock.calls[0]![1]).toBe(context.environment);
+          expect(loadAgent.mock.calls[0]![1]).toBe(context.environment);
+          expect(apiBootstrap.mock.calls[0]![2]).toBe(context);
           if (expected === "disabled") {
             const references = new PublishedDeploymentReferences(f.source, f.policy, 1000, {
               component: "api",
@@ -703,6 +753,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           }
           Object.assign(process.env, originalEnv);
           log.mockRestore();
+          loadEnvironment.mockRestore();
+          loadQa.mockRestore();
+          loadAgent.mockRestore();
+          loadQaFile.mockRestore();
+          loadAgentFile.mockRestore();
+          corporateBootstrap.mockRestore();
+          apiBootstrap.mockRestore();
           rmSync(directory, { recursive: true, force: true });
         }
       },

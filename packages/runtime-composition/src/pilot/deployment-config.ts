@@ -81,6 +81,35 @@ const localComponent = (value: string): boolean =>
 const digest = (value: unknown): boolean =>
   typeof value === "string" && /^sha256:[a-f0-9]{64}$/u.test(value);
 
+export function validateCorporateDatabaseUrl(
+  value: string | undefined,
+  source: NodeJS.ProcessEnv,
+  environment: RuntimeEnvironmentScope,
+): void {
+  const controlledSandbox =
+    source.NODE_ENV === "test" &&
+    source.AWP_PILOT_ADAPTER_MODE === "controlled-sandbox" &&
+    environment === "NON_PROD";
+  if (!value) throw new Error("BLOCKED_INPUT:AWP_DATABASE_URL");
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error("ENDPOINT_POLICY_DENIED");
+  }
+  if (
+    !controlledSandbox &&
+    (localComponent(value) ||
+      /^(?:localhost|127\.|0\.|169\.254\.|\[?::1)/iu.test(parsed.hostname) ||
+      ["postgres", "password", "changeme", "local-only", "awp-test-only"].includes(
+        decodeURIComponent(parsed.password).toLowerCase(),
+      ))
+  )
+    throw new Error("LOCAL_COMPONENT_FORBIDDEN");
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol) || parsed.hash)
+    throw new Error("ENDPOINT_POLICY_DENIED");
+}
+
 function exactRef(value: unknown, local: boolean): void {
   const ref = object(value);
   if (Object.keys(ref).some((key) => !["id", "version", "contentHash"].includes(key)))
@@ -247,31 +276,7 @@ export function deploymentFromEnvironment(
   )
     throw new Error("CONFIG_PROFILE_CONFLICT");
   if (profile === "non-local") {
-    const controlledSandbox =
-      source.NODE_ENV === "test" &&
-      source.AWP_PILOT_ADAPTER_MODE === "controlled-sandbox" &&
-      environment === "NON_PROD";
-    for (const key of ["AWP_DATABASE_URL"] as const) {
-      const value = source[key];
-      if (!value) throw new Error(`BLOCKED_INPUT:${key}`);
-      let parsed: URL;
-      try {
-        parsed = new URL(value);
-      } catch {
-        throw new Error("ENDPOINT_POLICY_DENIED");
-      }
-      if (
-        !controlledSandbox &&
-        (localComponent(value) ||
-          /^(?:localhost|127\.|0\.|169\.254\.|\[?::1)/iu.test(parsed.hostname) ||
-          ["postgres", "password", "changeme", "local-only", "awp-test-only"].includes(
-            decodeURIComponent(parsed.password).toLowerCase(),
-          ))
-      )
-        throw new Error("LOCAL_COMPONENT_FORBIDDEN");
-      if (!["postgres:", "postgresql:"].includes(parsed.protocol) || parsed.hash)
-        throw new Error("ENDPOINT_POLICY_DENIED");
-    }
+    validateCorporateDatabaseUrl(source.AWP_DATABASE_URL, source, environment);
     for (const key of ["AWP_IDENTITY_ISSUER", "AWP_IDENTITY_AUDIENCE"] as const)
       if (!source[key]) throw new Error(`BLOCKED_INPUT:${key}`);
     if (

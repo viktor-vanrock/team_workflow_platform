@@ -7,7 +7,7 @@
 массив или объект, замените всю строку placeholder значением нужного типа.
 Не добавляйте значения токенов и приватные ключи в git или логи. Один JSON-файл
 ниже означает **текст JSON в одном поле KV**, а не вложенный объект в Vault.
-`AWP_RUNTIME_IMAGE_DIGEST` — обычная строка, не JSON.
+`AWP_RUNTIME_IMAGE_DIGEST` — обычная строка, не JSON; в dev его передаёт CI через Helm, не Vault.
 
 ## Порядок выкатки с dev bootstrap
 
@@ -20,13 +20,13 @@
    Файлы держите вне репозитория. DevOps обновляет в Vault `WORKSPACE_CONFIG`
    содержимым нового файла и задаёт `AWP_DEV_BOOTSTRAP_SSO_CIDRS` в том же KV:
    список разрешённых CIDR для `sso.sberdevices.ru` через запятую, без пробелов
-   внутри CIDR. Также DevOps записывает в `AWP_RUNTIME_IMAGE_DIGEST` digest образа
-   из `build_workspace`. Пустое или некорректное значение останавливает hook.
+   внутри CIDR. Digest образа `build_workspace` передаётся через Helm;
+   пустое или некорректное значение останавливает deploy.
    Нужны также существующий `DATABASE_URL`, применённые миграции и созданные
    workspace/project.
 2. Задеплойте workspace с обновлённым `WORKSPACE_CONFIG`, затем запустите
    `deploy_dev_qa_api`. Его отдельный Helm pre-install/pre-upgrade Job получает
-   из Vault `DATABASE_URL`, `WORKSPACE_CONFIG`, CIDR и `AWP_RUNTIME_IMAGE_DIGEST`; публикует policy,
+   из Vault `DATABASE_URL`, `WORKSPACE_CONFIG`, CIDR и из Helm digest; публикует policy,
    deployment и SERVICE grants. Он не записывает значения в Vault.
 3. Попросите DevOps получить лог **Kubernetes Job**, а не рассчитывать, что он
    целиком попадёт в лог GitLab. Имя Job оканчивается на `-qa-runtime-bootstrap`;
@@ -38,8 +38,7 @@
    kubectl -n d-rndml-infra logs "job/$JOB" -c qa-runtime-bootstrap | grep -E '^(AWP_DEPLOYMENT_CONFIG|CORPORATE_QA_CONFIG|CORPORATE_AGENT_CONFIG|deploymentPolicyHash)='
    ```
 
-   Первые три значения после `=` DevOps вставляет в одноимённые поля Vault;
-   `deploymentPolicyHash` — контрольная сумма, не отдельный обязательный ключ.
+   Эти значения информационные; в Vault их вставлять не нужно.
    Вывод также содержит `DEV_RUNTIME_BOOTSTRAP_VALIDITY` с датой истечения и
    остатком в секундах. Не передавайте в лог содержимое других файлов Vault.
 4. Проверьте digest из `build_workspace` (формат `sha256:` и 64 строчных
@@ -48,12 +47,13 @@
    версию deployment; остальные policy и grants не меняются. Повторный запуск с
    тем же digest не создаёт новую версию. Другие изменения конфигурации по-прежнему
    могут привести к конфликту. Сразу после публикации новая версия становится
-   текущей: старый qa-api может потерять readiness до обновления Vault и rollout.
-5. После внесения значений в Vault перезапустите deploy qa-api и проверьте
-   `/health/ready` и строку статусов провайдеров. При первом deploy приложение
-   может не стать ready до ручного обновления Vault и Helm может завершиться по
-   timeout; это не означает, что публикация hook откатилась. Сначала сохраните
-   вывод Job и заполните Vault, затем повторите deploy с тем же содержимым.
+   текущей: старый qa-api может потерять readiness до rollout.
+5. После deploy проверьте `/health/ready` и строки статусов провайдеров и
+   `source=DB digest=... deploymentId=... version=...` в логе qa-api.
+
+Порядок CI: `build_workspace` → `deploy_dev_hermes` → `deploy_dev_workspace` →
+`deploy_dev_qa_api`. Worker не переведён на этот механизм и по-прежнему требует
+`RUNTIME_BOOTSTRAP_CONFIG`.
 
 Изменение identity ref приводит к отказу старых сессий: после обновления
 `WORKSPACE_CONFIG` пользователям может понадобиться повторный вход.
@@ -80,15 +80,12 @@ Kubernetes auth, политики Vault и SERVICE grants подготавлив
   `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` — конфигурация БД и входа.
 - `OIDC_CLIENT_SECRET` — нужен для входа, если OIDC client использует secret;
   host читает его при запросе токена, а не при старте.
-- `AWP_DEPLOYMENT_CONFIG` — действующая deployment policy; для полностью
-  неподключённого стенда `connectorBindings: []`, без фиктивных refs. Она
-  обязательно содержит `telemetryPolicyRef`. При отключённом экспорте dev-policy
-  `{ "mode": "CORPORATE", "export": "DISABLED_DEV" }` endpoint telemetry не нужен.
-- `AWP_RUNTIME_IMAGE_DIGEST` — digest запущенного образа.
-- `CORPORATE_QA_CONFIG` — JSON ниже с общим hash; при отсутствии Jira binding
-  все четыре массива pins пусты.
-- `CORPORATE_AGENT_CONFIG` — действующая конфигурация для каждого проекта,
-  раздел 5; этот ключ не зависит от провайдеров.
+- `AWP_DEV_BOOTSTRAP_SSO_CIDRS` — список CIDR для SSO, необходимый hook.
+
+`AWP_DEPLOYMENT_CONFIG`, `CORPORATE_QA_CONFIG` и `CORPORATE_AGENT_CONFIG`
+в этом режиме из Vault не читаются: deployment выбирается из БД по scope и
+digest, QA/agent config строятся в памяти. При отсутствии или неоднозначности
+deployment запуск завершается ошибкой, fallback на Vault отсутствует.
 
 Обязательны также **не как отдельные ключи Vault**:
 
@@ -102,9 +99,8 @@ Kubernetes auth, политики Vault и SERVICE grants подготавлив
   `AWP_DEPLOYMENT_CONFIG`. Соответствующие policy и deployment должны быть
   опубликованы в БД до старта, одного заполнения Vault недостаточно.
 
-Манифест `envs/qa-api-advosd-dev.yaml` считывает `AWP_DEPLOYMENT_CONFIG` из
-Vault и передаёт его приложению; отдельно telemetry policy и endpoint в нём не
-задаются. Опциональные пути mTLS задаются переменными окружения при включении
+Манифест `envs/qa-api-advosd-dev.yaml` получает digest из Helm; отдельно
+telemetry policy и endpoint в нём не задаются. Опциональные пути mTLS задаются переменными окружения при включении
 экспорта, а не в самой policy.
 
 ```json
@@ -156,6 +152,9 @@ Bootstrap следует перезапустить после подготов�
 функций, зависящих от Jira, GitLab или Mattermost.
 
 ## 1. Deployment policy и digest
+
+Следующие шаблоны до раздела 5 относятся к файловому пути вне dev-режима без
+провайдеров. Для автоматического dev bootstrap их не заполняют и в Vault не передают.
 
 В защищённой рабочей директории **вне репозитория** создайте шаблоны из примеров
 текущей ревизии. Исходные файлы — часть этой инструкции: команда выдаёт полный
@@ -399,15 +398,7 @@ SERVICE identity; сам config их не выдаёт. Для каждого п
 
 ## 9. Передача и диагностика
 
-Для запуска без провайдеров передайте только обязательные поля:
-
-```bash
-vault kv patch rndml/team-workflow-platform/workspace \
-  AWP_DEPLOYMENT_CONFIG=@/tmp/qa-api-vault-dev/deployment.json \
-  CORPORATE_QA_CONFIG=@/tmp/qa-api-vault-dev/qa.json \
-  CORPORATE_AGENT_CONFIG=@/tmp/qa-api-vault-dev/agent.json \
-  AWP_RUNTIME_IMAGE_DIGEST='<ЗАПОЛНИТЬ: подтверждённый sha256 digest образа>'
-```
+Для dev-режима без провайдеров три JSON и digest в Vault не передаются.
 
 Предполагается, что обязательные ключи подключения к БД и входа из списка выше
 уже созданы оператором. Следующая команда — **только для полного режима** после

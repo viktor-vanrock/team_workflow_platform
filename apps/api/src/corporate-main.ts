@@ -7,18 +7,15 @@ import type { TelemetryRuntime } from "@awp/platform-runtime-nest";
 import {
   type CorporateConnectorFactories,
   type DeploymentStartup,
-  loadEnvironment,
   PublishedDeploymentReferences,
 } from "@awp/runtime-composition";
 
+import type { CorporateQaStartupContext } from "./corporate-qa-startup-context.ts";
 import {
   type CorporateQaCompositionOptions,
   createCorporateQaBindings,
 } from "./extensions/corporate-qa-composition.ts";
-import {
-  assertCorporateQaDeploymentPins,
-  loadCorporateQaHostConfig,
-} from "./extensions/corporate-qa-config.ts";
+import { assertCorporateQaDeploymentPins } from "./extensions/corporate-qa-config.ts";
 import { createUnresolvedCorporateQaResponseChannels } from "./extensions/corporate-qa-response-channels.ts";
 import { bootstrapApi, type PilotNonLocalApiEntrypoint } from "./main.ts";
 
@@ -26,9 +23,10 @@ import { bootstrapApi, type PilotNonLocalApiEntrypoint } from "./main.ts";
 export async function bootstrapCorporateQaApi(
   telemetry: TelemetryRuntime,
   bindings: PilotNonLocalApiEntrypoint,
+  startupContext?: CorporateQaStartupContext,
 ): Promise<NestExpressApplication> {
   if (!bindings.qa || !bindings.api.onboarding) throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
-  return await bootstrapApi(telemetry, bindings);
+  return await bootstrapApi(telemetry, bindings, startupContext);
 }
 
 /** Compose the concrete QA runtimes only after the scoped connector factories are ready. */
@@ -48,14 +46,14 @@ export async function bootstrapCorporateQaApplication(
     | "responseChannels"
   > &
     Partial<Pick<CorporateQaCompositionOptions, "responseChannels">>,
-  setStartupStage?: (stage: string) => void,
+  setStartupStage: ((stage: string) => void) | undefined,
+  startupContext: CorporateQaStartupContext,
 ): Promise<NestExpressApplication> {
   if (typeof qaOptions !== "function") throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
   setStartupStage?.("ENVIRONMENT");
   const policyValidation = { component: "api" as const, env: process.env };
-  const environment = loadEnvironment(process.env, policyValidation);
+  const { environment, qaConfig: config } = startupContext;
   setStartupStage?.("QA_CONFIG");
-  const config = loadCorporateQaHostConfig(environment, process.env, policyValidation);
   setStartupStage?.("QA_PUBLICATIONS");
   if (!environment.deployment || !bindings.source.isInitialized)
     throw new Error("CORPORATE_QA_BINDINGS_REQUIRED");
@@ -70,22 +68,26 @@ export async function bootstrapCorporateQaApplication(
   );
   assertCorporateQaDeploymentPins(config, publications.publications, policyValidation);
   setStartupStage?.("API_STARTUP");
-  return await bootstrapCorporateQaApi(telemetry, {
-    ...bindings,
-    qa: (connectors, deployment) => {
-      const ports = qaOptions(connectors, deployment);
-      return createCorporateQaBindings(bindings.source, environment, {
-        ...ports,
-        responseChannels: ports.responseChannels ?? createUnresolvedCorporateQaResponseChannels(),
-        readinessPins: config.readinessPins,
-        dodPins: config.dodPins,
-        defectPins: config.defectPins,
-        completionPins: config.completionPins,
-        stepUpPermissions: config.stepUpPermissions,
-        policyValidation,
-      });
+  return await bootstrapCorporateQaApi(
+    telemetry,
+    {
+      ...bindings,
+      qa: (connectors, deployment) => {
+        const ports = qaOptions(connectors, deployment);
+        return createCorporateQaBindings(bindings.source, environment, {
+          ...ports,
+          responseChannels: ports.responseChannels ?? createUnresolvedCorporateQaResponseChannels(),
+          readinessPins: config.readinessPins,
+          dodPins: config.dodPins,
+          defectPins: config.defectPins,
+          completionPins: config.completionPins,
+          stepUpPermissions: config.stepUpPermissions,
+          policyValidation,
+        });
+      },
     },
-  });
+    startupContext,
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

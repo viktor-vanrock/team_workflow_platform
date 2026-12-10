@@ -30,13 +30,14 @@ spec:
           args:
             - |
               export AWP_DEV_BOOTSTRAP_SSO_CIDRS="$(cat /vault/secrets/sso_cidrs)"
-              export AWP_RUNTIME_IMAGE_DIGEST="$(cat /vault/secrets/runtime_image_digest)"
               exec node /workspace/node_modules/tsx/dist/cli.mjs --tsconfig /workspace/tsconfig.base.json /workspace/tools/deploy/dev-runtime-bootstrap.mts
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           env:
+            - name: AWP_RUNTIME_IMAGE_DIGEST
+              value: {{ required "runtimeImageDigest" .Values.runtimeImageDigest | quote }}
             - name: AWP_ENVIRONMENT
               value: NON_PROD
             - name: AWP_SUPERADMIN_ENVIRONMENT
