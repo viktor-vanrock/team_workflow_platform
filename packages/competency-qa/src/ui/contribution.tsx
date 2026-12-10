@@ -657,17 +657,19 @@ export type QaWorkItemDetailProps = QaBrowserApiContext &
     view?: "create" | "requests";
     permissions?: readonly string[];
     projectLabel?: string;
+    draftId?: string;
     onOpenRequest?: (workItemId: string) => void;
     onCreateRequest?: () => void;
   }>;
 
 export function QaWorkItemDetail(props: Readonly<QaWorkItemDetailProps>) {
-  const contextKey = `${props.workspaceId}:${props.projectId}:${props.accessToken}`;
+  const contextKey = `${props.workspaceId}:${props.projectId}:${props.accessToken}:${props.draftId ?? ""}`;
   if (props.view === "create")
     return (
       <QaRequesterIntake
         key={contextKey}
         context={props}
+        {...(props.draftId ? { draftId: props.draftId } : {})}
         {...(props.projectLabel ? { projectLabel: props.projectLabel } : {})}
         {...(props.onOpenRequest ? { onConfirmed: props.onOpenRequest } : {})}
       />

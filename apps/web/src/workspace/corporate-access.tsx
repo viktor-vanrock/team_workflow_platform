@@ -316,6 +316,7 @@ export function CorporateAccessApp() {
                     permissions={selectedQaProject.permissions}
                     draftStorageKey={`awp:qa-draft:${session.principalId}:${workspace.workspaceId}:${selectedQaProject.projectId}`}
                     view="create"
+                    {...(new URLSearchParams(window.location.search).get("draft") ? { draftId: new URLSearchParams(window.location.search).get("draft")! } : {})}
                     onOpenRequest={(id) => {
                       window.location.href = `/qa/requests?project=${encodeURIComponent(selectedQaProject.projectId)}&request=${encodeURIComponent(id)}`;
                     }}

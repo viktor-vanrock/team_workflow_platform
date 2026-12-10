@@ -1,0 +1,75 @@
+import { createRequire } from "node:module";
+
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+import { OwnQaDrafts } from "../../../apps/web/src/workspace/own-qa-drafts.tsx";
+import { QaRequesterIntake } from "../../../packages/competency-qa/src/ui/intake.tsx";
+
+const requireWeb = createRequire(new URL("../../../apps/web/package.json", import.meta.url));
+const { JSDOM } = requireWeb("jsdom") as { JSDOM: new (html: string, options: { url: string }) => { window: Window & typeof globalThis; }; };
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+vi.stubGlobal("window", dom.window);
+vi.stubGlobal("document", dom.window.document);
+vi.stubGlobal("navigator", dom.window.navigator);
+vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+vi.stubGlobal("sessionStorage", dom.window.sessionStorage);
+const { createElement } = requireWeb("react") as { createElement: (component: unknown, props: object) => unknown };
+const { render, cleanup, fireEvent, waitFor } = requireWeb("@testing-library/react") as {
+  render: (element: unknown) => { container: HTMLElement; getByText: (text: string) => HTMLElement; queryByText: (text: string) => HTMLElement | null };
+  cleanup: () => void;
+  fireEvent: { click: (element: HTMLElement) => void };
+  waitFor: (assertion: () => void) => Promise<void>;
+};
+afterEach(() => { cleanup(); dom.window.sessionStorage.clear(); });
+afterAll(() => { dom.window.close(); vi.unstubAllGlobals(); });
+const context = { apiUrl: "", accessToken: "token", workspaceId: "w", projectId: "p" };
+const project = { projectId: "p", projectKey: "QA", permissions: ["work-item.read"] };
+const draft = { draftId: "draft-id", title: "Мой запрос", createdAt: "2026-01-01T00:00:00Z" };
+
+describe("QA drafts UI", () => {
+  it("shows own drafts and confirms the same idempotency key on retry", async () => {
+    const request = vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST"
+      ? Response.json({ code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED" }, { status: 409 })
+      : Response.json({ items: [draft] }));
+    const navigate = vi.fn();
+    const view = render(createElement(OwnQaDrafts, { ...context, projects: [project], request, navigate }));
+    await waitFor(() => expect(view.getByText("Мои черновики")).toBeTruthy());
+    expect(view.getByText("Мой запрос")).toBeTruthy();
+    expect(view.getByText("Черновик")).toBeTruthy();
+    fireEvent.click(view.getByText("Открыть"));
+    expect(navigate).toHaveBeenCalledWith("/qa/new?project=p&draft=draft-id");
+    for (let count = 1; count <= 2; count++) {
+      fireEvent.click(view.getByText("Подтвердить"));
+      await waitFor(() => expect(request.mock.calls.filter((call) => call[1]?.method === "POST")).toHaveLength(count));
+      await waitFor(() => expect(view.getByText("Jira не подключена. Запрос сохранён как черновик, он в разделе «Запросы» → «Мои черновики»")).toBeTruthy());
+    }
+    for (const [, init] of request.mock.calls.filter((call) => call[1]?.method === "POST")) {
+      expect(new Headers(init?.headers).get("idempotency-key")).toBe("qa-ui:draft-id");
+    }
+  });
+  it("does not render the block when the list is empty", async () => {
+    const request = vi.fn(async () => Response.json({ items: [] }));
+    const view = render(createElement(OwnQaDrafts, { ...context, projects: [project], request, navigate: vi.fn() }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(view.queryByText("Мои черновики")).toBeNull();
+  });
+  it("loads server content instead of session storage and confirms the same draft", async () => {
+    sessionStorage.setItem("draft", JSON.stringify({ draft: { draftId: "old" }, snapshot: { title: "Старый" } }));
+    const request = vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST"
+      ? Response.json({ code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED" }, { status: 409 })
+      : Response.json({ ...draft, state: "DRAFT", resourceVersion: 1, content: { title: "С сервера", requestKind: "smoke", goal: "Цель проверки" } }));
+    const view = render(createElement(QaRequesterIntake, { context: { ...context, request, draftStorageKey: "draft" }, draftId: "draft-id" }));
+    await waitFor(() => expect(view.getByText("С сервера")).toBeTruthy());
+    expect(view.getByText("Цель проверки")).toBeTruthy();
+    expect(view.queryByText("Старый")).toBeNull();
+    fireEvent.click(view.getByText("Отправить запрос"));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(new Headers(request.mock.calls[1]![1]?.headers).get("idempotency-key")).toBe("qa-ui:draft-id");
+  });
+  it("reports unavailable or foreign drafts without showing a stale saved draft", async () => {
+    const request = vi.fn(async () => new Response(null, { status: 404 }));
+    const view = render(createElement(QaRequesterIntake, { context: { ...context, request }, draftId: "missing" }));
+    await waitFor(() => expect(view.getByText("Черновик не найден или недоступен. Вернитесь в раздел «Запросы» → «Мои черновики».")).toBeTruthy());
+    expect(view.queryByText("Отправить запрос")).toBeNull();
+  });
+});

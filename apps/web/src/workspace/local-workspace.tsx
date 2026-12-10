@@ -675,6 +675,7 @@ export function LocalWorkspaceApp() {
       <QaWorkItemDetailRoute
         {...context}
         view="create"
+        {...(params.get("draft") ? { draftId: params.get("draft")! } : {})}
         {...(params.get("request") ? { workItemId: params.get("request")! } : {})}
         permissions={permissions}
         projectLabel={pageProjectKey ?? ""}

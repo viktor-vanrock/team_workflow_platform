@@ -105,11 +105,13 @@ export function QaRequesterIntake({
   onChanged,
   onConfirmed,
   projectLabel,
+  draftId,
 }: Readonly<{
   context: QaBrowserApiContext;
   onChanged?: () => void;
   onConfirmed?: (workItemId: string) => void;
   projectLabel?: string;
+  draftId?: string;
 }>) {
   const [title, setTitle] = useState("");
   const [requestKind, setRequestKind] = useState<QaRequestKind>("feature-validation");
@@ -123,7 +125,7 @@ export function QaRequesterIntake({
   const [historicalVersion, setHistoricalVersion] = useState("");
   const [historicalHash, setHistoricalHash] = useState("");
   const [saved] = useState(() => {
-    if (!context.draftStorageKey) return undefined;
+    if (draftId || !context.draftStorageKey) return undefined;
     try {
       const raw = sessionStorage.getItem(context.draftStorageKey);
       if (!raw || raw.length > 30_000) return undefined;
@@ -148,6 +150,7 @@ export function QaRequesterIntake({
   const [isError, setIsError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [polling, setPolling] = useState(false);
+  const [loadingDraft, setLoadingDraft] = useState(Boolean(draftId));
   const inFlight = useRef(false);
   const live = useRef(true);
   const confirmedId = useRef<string | undefined>(undefined);
@@ -169,6 +172,59 @@ export function QaRequesterIntake({
     () => `/api/v1/workspaces/${context.workspaceId}/projects/${context.projectId}`,
     [context.projectId, context.workspaceId],
   );
+  useEffect(() => {
+    if (!draftId) {
+      return;
+    }
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) {
+        setLoadingDraft(true);
+        setDraft(undefined);
+        setSnapshot(undefined);
+        setNotice("");
+      }
+    });
+    void qaFetch(context, `${base}/qa/drafts/${encodeURIComponent(draftId)}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error("draft");
+        }
+        return (await response.json()) as { draftId: string; state: string; resourceVersion: number; content: Record<string, unknown> };
+      })
+      .then((result) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const content = result.content;
+        const historical = (content.previousSessionRef as { historicalSessionRef?: { id?: string; version?: string; contentHash?: string } } | undefined)?.historicalSessionRef;
+        const kind = typeof content.requestKind === "string" && content.requestKind in requestDescriptions ? content.requestKind as QaRequestKind : "feature-validation";
+        setDraft({ draftId: result.draftId, state: result.state, resourceVersion: result.resourceVersion });
+        setSnapshot({
+          title: typeof content.title === "string" ? content.title : "Черновик QA",
+          requestKind: kind,
+          goal: typeof content.goal === "string" ? content.goal : "",
+          scope: typeof content.scope === "string" ? content.scope : "",
+          acceptanceOutcome: typeof content.acceptanceOutcome === "string" ? content.acceptanceOutcome : "",
+          businessImpact: typeof content.businessImpact === "string" ? content.businessImpact : "",
+          blockersDeclared: Array.isArray(content.blockers) && content.blockers.length === 0,
+          dependenciesDeclared: Array.isArray(content.dependencies) && content.dependencies.length === 0,
+          historicalSessionId: historical?.id ?? "",
+          historicalVersion: historical?.version ?? "",
+          historicalHash: historical?.contentHash ?? "",
+        });
+        setPhase("review");
+        setIsError(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setIsError(true);
+          setNotice("Черновик не найден или недоступен. Вернитесь в раздел «Запросы» → «Мои черновики».");
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) { setLoadingDraft(false); } });
+    return () => controller.abort();
+  }, [base, context, draftId]);
   const acceptStatus = useCallback(
     (current: Record<string, unknown>) => {
       if (!live.current) return;
@@ -349,7 +405,7 @@ export function QaRequesterIntake({
           if (live.current) {
             setPhase("review");
             setIsError(true);
-            setNotice("Jira не подключена, запрос сохранён как черновик");
+            setNotice("Jira не подключена. Запрос сохранён как черновик, он в разделе «Запросы» → «Мои черновики»");
           }
           return;
         }
@@ -421,7 +477,8 @@ export function QaRequesterIntake({
             </Typography>
             {projectLabel && <Typography color="text.secondary">Проект {projectLabel}</Typography>}
           </Box>
-          {phase === "editing" && (
+          {loadingDraft && <Typography role="status">Загружаем черновик…</Typography>}
+          {phase === "editing" && !draftId && (
             <Box
               component="form"
               onSubmit={(event) => {
@@ -642,7 +699,7 @@ export function QaRequesterIntake({
                 <Button variant="contained" onClick={() => void confirmDraft()} disabled={busy}>
                   Отправить запрос
                 </Button>
-                <Button
+                {!draftId && <Button
                   disabled={busy}
                   onClick={() => {
                     if (context.draftStorageKey)
@@ -658,7 +715,7 @@ export function QaRequesterIntake({
                   }}
                 >
                   Изменить
-                </Button>
+                </Button>}
               </Stack>
             </>
           )}

@@ -11,6 +11,7 @@ import {
 } from "@awp/platform-ui";
 
 import type { WorkspaceProject } from "./navigation.ts";
+import { OwnQaDrafts } from "./own-qa-drafts.tsx";
 import { requestHref, useWorkspaceSubjects } from "./subjects.ts";
 
 export function CommonRequests(props: {
@@ -65,6 +66,7 @@ export function CommonRequests(props: {
   const requests = items.filter((item) => item.kind === "WORK_ITEM");
   return (
     <Stack spacing={2} aria-label="Запросы всех проектов">
+      <OwnQaDrafts {...props} onConfirmed={reload} />
       <Typography variant="h5" component="h2">
         Запросы всех проектов · {requests.length}
       </Typography>
