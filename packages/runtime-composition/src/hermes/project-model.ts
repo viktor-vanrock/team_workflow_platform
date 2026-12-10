@@ -1,6 +1,7 @@
 import type { ProjectDialogueDraft } from "@awp/competency-ui-sdk";
 
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
+import { HermesModelFailure, logHermesFailure, modelFailure } from "./failure.ts";
 import {
   describeHermesDraft,
   type HermesProposal,
@@ -26,6 +27,7 @@ export async function runProjectModel(
     throw new Error("HERMES_MODEL_DEADLINE_INVALID");
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const output = await Promise.race([
       Promise.resolve().then(() =>
@@ -33,20 +35,28 @@ export async function runProjectModel(
       ),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           controller.abort();
           reject(new Error("HERMES_MODEL_TIMEOUT"));
         }, deadlineMs);
       }),
     ]);
-    const draft = parseHermesDraft(output);
+    let draft: ProjectDialogueDraft;
+    try {
+      draft = parseHermesDraft(output);
+    } catch {
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    }
     return {
       ...describeHermesDraft(draft),
       schemaVersion: 1,
       requestHash: hermesRequestHash(input),
       mode: "MODEL",
     };
-  } catch {
-    return { ...baseline, mode: "DETERMINISTIC_FALLBACK", reasonCode: "MODEL_UNAVAILABLE" };
+  } catch (error) {
+    const failure = modelFailure(error, timedOut);
+    logHermesFailure(failure);
+    return { ...baseline, mode: "DETERMINISTIC_FALLBACK", ...failure };
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -98,8 +108,9 @@ export function createHermesJsonModel(options: {
     let response = await send(false);
     if (response.status === 400 && options.retryWithoutOptionalFieldsOn400 && !signal.aborted)
       response = await send(true);
-    if (!response.ok) throw new Error("HERMES_MODEL_UNAVAILABLE");
-    const body = (await response.json()) as {
+    if (!response.ok)
+      throw new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: response.status });
+    let body: {
       choices?: {
         finish_reason?: unknown;
         message?: {
@@ -110,10 +121,17 @@ export function createHermesJsonModel(options: {
         };
       }[];
     };
-    if (!Array.isArray(body.choices) || body.choices.length !== 1)
-      throw new Error("HERMES_MODEL_INVALID");
-    const choice = body.choices[0]!,
-      result = choice.message;
+    try {
+      body = (await response.json()) as typeof body;
+    } catch {
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    }
+    if (!body || !Array.isArray(body.choices) || body.choices.length !== 1)
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    const choice = body.choices[0];
+    if (!choice || typeof choice !== "object")
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    const result = choice.message;
     if (
       choice.finish_reason !== "stop" ||
       !result ||
@@ -123,8 +141,12 @@ export function createHermesJsonModel(options: {
       typeof result.content !== "string" ||
       result.content.length > 8192
     )
-      throw new Error("HERMES_MODEL_INVALID");
-    return JSON.parse(result.content) as unknown;
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    try {
+      return JSON.parse(result.content) as unknown;
+    } catch {
+      throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" });
+    }
   };
 }
 

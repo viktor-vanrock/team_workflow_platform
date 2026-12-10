@@ -43,6 +43,7 @@ describe("Hermes model boundary", () => {
     );
   });
   it("bounds a provider ignoring abort and never exposes its failure", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     let signal: AbortSignal | undefined;
     const result = await runProjectModel(
       input(),
@@ -55,7 +56,7 @@ describe("Hermes model boundary", () => {
     expect(signal?.aborted).toBe(true);
     expect(result).toMatchObject({
       mode: "DETERMINISTIC_FALLBACK",
-      reasonCode: "MODEL_UNAVAILABLE",
+      reasonCode: "MODEL_TIMEOUT",
     });
     expect(
       JSON.stringify(
@@ -64,6 +65,12 @@ describe("Hermes model boundary", () => {
         }),
       ),
     ).not.toContain("SECRET");
+    expect(log.mock.calls).toEqual([
+      [JSON.stringify({ reasonCode: "MODEL_TIMEOUT" })],
+      [JSON.stringify({ reasonCode: "MODEL_NETWORK_ERROR" })],
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET");
+    log.mockRestore();
   });
   it("preserves the legacy two-second default deadline", async () => {
     vi.useFakeTimers();

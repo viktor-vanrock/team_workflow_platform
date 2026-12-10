@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import {
   createChatCompletionsModel,
@@ -15,13 +15,19 @@ let origin: string,
   observed: Record<string, unknown>,
   requests: Record<string, unknown>[] = [],
   statuses: number[] = [],
-  delayMs = 0;
+  delayMs = 0,
+  disconnect = false,
+  rawContent: string | undefined;
 const server = createServer((request, response) => {
   void (async () => {
     const chunks: Buffer[] = [];
     for await (const part of request) chunks.push(Buffer.from(part as Uint8Array));
     observed = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(observed);
+    if (disconnect) {
+      request.socket.destroy();
+      return;
+    }
     if (delayMs)
       await new Promise((resolve) => {
         setTimeout(resolve, delayMs);
@@ -29,7 +35,9 @@ const server = createServer((request, response) => {
     response.writeHead(statuses.shift() ?? status, { "content-type": "application/json" });
     response.end(
       JSON.stringify({
-        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+        choices: [
+          { finish_reason: "stop", message: { content: rawContent ?? JSON.stringify(output) } },
+        ],
       }),
     );
   })().catch(() => response.destroy());
@@ -40,6 +48,8 @@ beforeEach(() => {
   requests = [];
   statuses = [];
   delayMs = 0;
+  disconnect = false;
+  rawContent = undefined;
 });
 beforeAll(async () => {
   await new Promise<void>((resolve) => {
@@ -64,9 +74,14 @@ const input = () =>
     draft: { key: "P-TEST" },
     message: "Оплата",
   });
-const model = (retryWithoutOptionalFieldsOn400 = false) =>
+const model = (
+  retryWithoutOptionalFieldsOn400 = false,
+  addressRanges = ["127.0.0.1/32"],
+  modelOrigin = origin,
+  deadlineMs = 1000,
+) =>
   createChatCompletionsModel({
-    endpoint: `${origin}/v1/chat/completions`,
+    endpoint: `${modelOrigin}/v1/chat/completions`,
     model: "fixture",
     token: "fixture-model-only",
     retryWithoutOptionalFieldsOn400,
@@ -74,13 +89,13 @@ const model = (retryWithoutOptionalFieldsOn400 = false) =>
       ref: { id: "hermes-test-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` },
       mode: "LOCAL_FIXTURE",
       validUntil: new Date(Date.now() + 60000).toISOString(),
-      deadlineMs: 1000,
+      deadlineMs,
       maximumRequestBytes: 16384,
       maximumResponseBytes: 32768,
       endpoints: [
         {
-          origin,
-          addressRanges: ["127.0.0.1/32"],
+          origin: modelOrigin,
+          addressRanges,
           routes: [
             { path: "/v1/chat/completions", match: "EXACT", methods: ["POST"], queryKeys: [] },
           ],
@@ -134,13 +149,69 @@ it.each([
 it("shares one deadline across both attempts", async () => {
   statuses = [400, 200];
   delayMs = 80;
-  expect((await runProjectModel(input(), model(true), 120)).mode).toBe("DETERMINISTIC_FALLBACK");
+  expect(await runProjectModel(input(), model(true), 120)).toMatchObject({
+    mode: "DETERMINISTIC_FALLBACK",
+    reasonCode: "MODEL_TIMEOUT",
+  });
   expect(requests).toHaveLength(2);
 });
 it("does not retry a second 400", async () => {
   statuses = [400, 400, 200];
   expect((await runProjectModel(input(), model(true))).mode).toBe("DETERMINISTIC_FALLBACK");
   expect(requests).toHaveLength(2);
+});
+it("reports safe HTTP, format, network and policy failures without logging secrets", async () => {
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    status = 429;
+    expect(await runProjectModel(input(), model())).toMatchObject({
+      reasonCode: "MODEL_HTTP_ERROR",
+      httpStatus: 429,
+    });
+    status = 200;
+    rawContent = "SECRET-BODY-not-json";
+    expect(await runProjectModel(input(), model())).toMatchObject({
+      reasonCode: "MODEL_FORMAT_ERROR",
+    });
+    rawContent = undefined;
+    output = { key: "P-TEST", grants: ["SECRET-VALIDATION"] };
+    expect(await runProjectModel(input(), model())).toMatchObject({
+      reasonCode: "MODEL_FORMAT_ERROR",
+    });
+    disconnect = true;
+    expect(await runProjectModel(input(), model())).toMatchObject({
+      reasonCode: "MODEL_NETWORK_ERROR",
+    });
+    disconnect = false;
+    expect(await runProjectModel(input(), model(false, ["127.0.0.2/32"]))).toMatchObject({
+      reasonCode: "MODEL_POLICY_DENIED",
+    });
+    const logs = log.mock.calls.map(([value]) => JSON.parse(String(value)));
+    expect(logs).toEqual([
+      { reasonCode: "MODEL_HTTP_ERROR", httpStatus: 429 },
+      { reasonCode: "MODEL_FORMAT_ERROR" },
+      { reasonCode: "MODEL_FORMAT_ERROR" },
+      { reasonCode: "MODEL_NETWORK_ERROR" },
+      { reasonCode: "MODEL_POLICY_DENIED" },
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /SECRET|fixture-model-only|authorization|messages/iu,
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+it("classifies TLS failure and the network policy deadline", async () => {
+  expect(
+    await runProjectModel(
+      input(),
+      model(false, ["127.0.0.1/32"], origin.replace("http:", "https:")),
+    ),
+  ).toMatchObject({ reasonCode: "MODEL_NETWORK_ERROR" });
+  delayMs = 100;
+  expect(await runProjectModel(input(), model(false, ["127.0.0.1/32"], origin, 20))).toMatchObject({
+    reasonCode: "MODEL_TIMEOUT",
+  });
 });
 it("falls back on rate errors and unsafe provider output", async () => {
   status = 429;

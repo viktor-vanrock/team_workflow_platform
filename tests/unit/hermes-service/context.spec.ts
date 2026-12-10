@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, it } from "vitest";
 
+import { HermesModelFailure } from "../../../packages/runtime-composition/src/hermes/failure.ts";
 import {
   localHermesContext,
   parseHermesContextRequest,
@@ -53,6 +54,23 @@ it("rejects foreign response hashes and extra context fields", () => {
   expect(() =>
     parseHermesProposal({ ...localHermesProposal(project), requestHash: "foreign" }, project),
   ).toThrow();
+  const fallback = localHermesProposal(project, "MODEL_UNAVAILABLE");
+  expect(() =>
+    parseHermesProposal(
+      { ...fallback, reasonCode: "MODEL_HTTP_ERROR", httpStatus: "503" },
+      project,
+    ),
+  ).toThrow();
+  expect(() =>
+    parseHermesProposal(
+      { ...fallback, reasonCode: "MODEL_NETWORK_ERROR", httpStatus: 503 },
+      project,
+    ),
+  ).toThrow();
+  expect(() =>
+    parseHermesProposal({ ...fallback, reasonCode: "MODEL_HTTP_ERROR", httpStatus: 700 }, project),
+  ).toThrow();
+  expect(() => parseHermesProposal({ ...fallback, reasonCode: "TOKEN_SECRET" }, project)).toThrow();
 });
 it("prepares only allowlisted QA fields without grants or model-owned scope", async () => {
   expect(
@@ -75,4 +93,18 @@ it("does not turn model questions into actions or active external links", async 
   expect((await runHermesContext(request, async () => new Promise(() => {}), 20)).mode).toBe(
     "DETERMINISTIC_FALLBACK",
   );
+});
+it("preserves safe failure details through the context response contract", async () => {
+  const request = input();
+  const result = await runHermesContext(request, async () => {
+    throw new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 503 });
+  });
+  expect(result).toMatchObject({
+    mode: "DETERMINISTIC_FALLBACK",
+    reasonCode: "MODEL_HTTP_ERROR",
+    httpStatus: 503,
+  });
+  expect(parseHermesContextResponse(result, request)).toEqual(result);
+  expect(() => parseHermesContextResponse({ ...result, httpStatus: "503" }, request)).toThrow();
+  expect(() => parseHermesContextResponse({ ...result, mode: "MODEL" }, request)).toThrow();
 });

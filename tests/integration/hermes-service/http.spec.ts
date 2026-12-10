@@ -1,10 +1,22 @@
 import { randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { createHermesServer } from "../../../apps/hermes/src/server.ts";
-import { createHermesDialogueClient } from "../../../packages/runtime-composition/src/hermes/service-client.ts";
-import { parseHermesRequest } from "../../../packages/runtime-composition/src/hermes/service-contract.ts";
+import { HermesModelFailure } from "../../../packages/runtime-composition/src/hermes/failure.ts";
+import {
+  parseHermesContextRequest,
+  parseHermesContextResponse,
+} from "../../../packages/runtime-composition/src/hermes/project-context.ts";
+import {
+  createHermesContextClient,
+  createHermesDialogueClient,
+} from "../../../packages/runtime-composition/src/hermes/service-client.ts";
+import {
+  hermesObject,
+  parseHermesProposal,
+  parseHermesRequest,
+} from "../../../packages/runtime-composition/src/hermes/service-contract.ts";
 
 const token = "local-hermes-test-only-token-32-bytes";
 const server = createHermesServer({ token, port: 3020, mode: "deterministic", ready: () => true });
@@ -82,6 +94,7 @@ it("rejects unauthorized, foreign fields, wrong schemas and oversized requests",
   ).toBe(413);
 });
 it("falls back on an unavailable or unauthenticated service", async () => {
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   const client = createHermesDialogueClient({
     AWP_HERMES_URL: origin,
     AWP_ENVIRONMENT: "LOCAL",
@@ -93,4 +106,94 @@ it("falls back on an unavailable or unauthenticated service", async () => {
     reasonCode: "SERVICE_UNAVAILABLE",
     state: "READY",
   });
+  expect(log.mock.calls).toEqual([[JSON.stringify({ reasonCode: "SERVICE_UNAVAILABLE" })]]);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("wrong-token");
+  log.mockRestore();
+});
+it("negotiates diagnostics while preserving both legacy Hermes response contracts", async () => {
+  const failing = () => {
+    throw new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 503 });
+  };
+  const failureServer = createHermesServer({
+    token,
+    port: 3020,
+    mode: "openai-compatible",
+    ready: () => true,
+    model: async () => failing(),
+    jsonModel: async () => failing(),
+  });
+  await new Promise<void>((resolve) => {
+    failureServer.listen(0, "127.0.0.1", resolve);
+  });
+  const failureOrigin = `http://127.0.0.1:${(failureServer.address() as { port: number }).port}`;
+  const env = {
+    AWP_HERMES_URL: failureOrigin,
+    AWP_ENVIRONMENT: "LOCAL",
+    AWP_HERMES_LOCAL_TOKEN: token,
+  };
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const project = input();
+    const legacyProject = await (
+      await fetch(`${failureOrigin}/v1/project-dialogue`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(project),
+      })
+    ).json();
+    hermesObject(legacyProject, [
+      "schemaVersion",
+      "requestHash",
+      "draft",
+      "state",
+      "reply",
+      "mode",
+      "reasonCode",
+    ]);
+    expect(legacyProject).toMatchObject({
+      mode: "DETERMINISTIC_FALLBACK",
+      reasonCode: "MODEL_UNAVAILABLE",
+    });
+    expect(parseHermesProposal(legacyProject, project).reasonCode).toBe("MODEL_UNAVAILABLE");
+    expect(await createHermesDialogueClient(env).advance(project)).toMatchObject({
+      reasonCode: "MODEL_HTTP_ERROR",
+      httpStatus: 503,
+    });
+
+    const context = parseHermesContextRequest({
+      schemaVersion: 1,
+      requestKey: randomUUID(),
+      operation: "ask",
+      message: "Вопрос",
+      context: {
+        workspaceId: randomUUID(),
+        projectId: randomUUID(),
+        version: 1,
+        key: "ALPHA",
+        name: "Альфа",
+        purpose: "Проверка",
+        stage: "DRAFT",
+        capability: "MANUAL_ONLY",
+      },
+    });
+    const legacyContext = await (
+      await fetch(`${failureOrigin}/v1/project-context`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(context),
+      })
+    ).json();
+    hermesObject(legacyContext, ["schemaVersion", "requestHash", "mode", "answer", "proposal"]);
+    expect(parseHermesContextResponse(legacyContext, context).mode).toBe("DETERMINISTIC_FALLBACK");
+    expect(await createHermesContextClient(env).respond(context)).toMatchObject({
+      reasonCode: "MODEL_HTTP_ERROR",
+      httpStatus: 503,
+    });
+  } finally {
+    log.mockRestore();
+    failureServer.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      failureServer.close(() => resolve());
+    });
+  }
 });
