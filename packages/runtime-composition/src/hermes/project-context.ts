@@ -162,7 +162,7 @@ export async function runHermesContext(
 ): Promise<HermesContextResponse> {
   const baseline = localHermesContext(input);
   if (!model) return baseline;
-  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2000) return invalid();
+  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 20000) return invalid();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const instruction =

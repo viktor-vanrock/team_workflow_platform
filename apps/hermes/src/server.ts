@@ -72,10 +72,15 @@ export function createHermesServer(config: HermesServiceConfig) {
             await runHermesContext(
               parseHermesContextRequest(await body(request)),
               config.jsonModel,
+              config.modelTimeoutMs,
             ),
           );
         const input = parseHermesRequest(await body(request));
-        return send(response, 200, await runProjectModel(input, config.model));
+        return send(
+          response,
+          200,
+          await runProjectModel(input, config.model, config.modelTimeoutMs),
+        );
       })().catch((error: unknown) => {
         if (!response.destroyed && !response.headersSent)
           send(
@@ -86,6 +91,6 @@ export function createHermesServer(config: HermesServiceConfig) {
       });
     },
   );
-  server.setTimeout(5000, (socket) => socket.destroy());
+  server.setTimeout(25000, (socket) => socket.destroy());
   return server;
 }

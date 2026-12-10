@@ -22,7 +22,7 @@ export async function runProjectModel(
 ): Promise<HermesProposal> {
   const baseline = localHermesProposal(input);
   if (!model) return baseline;
-  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2000)
+  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 20000)
     throw new Error("HERMES_MODEL_DEADLINE_INVALID");
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -64,28 +64,40 @@ export function createHermesJsonModel(options: {
   token: string;
   network: OutboundNetworkPolicy;
   ca?: string;
+  retryWithoutOptionalFieldsOn400?: boolean;
 }): HermesJsonModel {
   const transport = new PinnedNetworkTransport(
     options.network,
     options.ca ? { tls: { ca: options.ca } } : {},
   );
   return async (instruction, input, signal) => {
-    const response = await transport.fetch(options.endpoint, {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${options.token}` },
-      body: JSON.stringify({
-        model: options.model,
-        stream: false,
-        store: false,
-        max_completion_tokens: 1024,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: instruction },
-          { role: "user", content: JSON.stringify(input) },
-        ],
-      }),
-    });
+    const payload = {
+      model: options.model,
+      stream: false,
+      messages: [
+        { role: "system", content: instruction },
+        { role: "user", content: JSON.stringify(input) },
+      ],
+    };
+    const send = (retry: boolean) =>
+      transport.fetch(options.endpoint, {
+        method: "POST",
+        signal,
+        headers: { "content-type": "application/json", authorization: `Bearer ${options.token}` },
+        body: JSON.stringify({
+          ...payload,
+          ...(retry
+            ? {}
+            : {
+                store: false,
+                max_completion_tokens: 1024,
+                response_format: { type: "json_object" },
+              }),
+        }),
+      });
+    let response = await send(false);
+    if (response.status === 400 && options.retryWithoutOptionalFieldsOn400 && !signal.aborted)
+      response = await send(true);
     if (!response.ok) throw new Error("HERMES_MODEL_UNAVAILABLE");
     const body = (await response.json()) as {
       choices?: {

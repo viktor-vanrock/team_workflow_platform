@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { runProjectModel } from "../../../packages/runtime-composition/src/hermes/project-model.ts";
 import { parseHermesRequest } from "../../../packages/runtime-composition/src/hermes/service-contract.ts";
@@ -64,5 +64,20 @@ describe("Hermes model boundary", () => {
         }),
       ),
     ).not.toContain("SECRET");
+  });
+  it("preserves the legacy two-second default deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const result = runProjectModel(input(), async () => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(1999);
+      const pending = vi.fn();
+      void result.then(pending);
+      await Promise.resolve();
+      expect(pending).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).mode).toBe("DETERMINISTIC_FALLBACK");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

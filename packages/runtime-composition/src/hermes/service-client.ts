@@ -78,7 +78,7 @@ export function createHermesDialogueClient(
         const response = await fetch(`${origin}/v1/project-dialogue`, {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(23000),
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: JSON.stringify(input),
         });
@@ -122,7 +122,7 @@ export function createHermesContextClient(env = process.env): HermesContextPort 
         const response = await fetch(`${origin}/v1/project-context`, {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(23000),
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: JSON.stringify(input),
         });
