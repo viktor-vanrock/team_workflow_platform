@@ -1,3 +1,4 @@
+import { logHermesFailure } from "./failure.ts";
 import {
   type HermesContextRequest,
   type HermesContextResponse,
@@ -78,12 +79,17 @@ export function createHermesDialogueClient(
         const response = await fetch(`${origin}/v1/project-dialogue`, {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(3000),
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          signal: AbortSignal.timeout(23000),
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-awp-hermes-diagnostics": "1",
+          },
           body: JSON.stringify(input),
         });
         return parseHermesProposal(await readHermesJson(response), input);
       } catch {
+        logHermesFailure({ reasonCode: "SERVICE_UNAVAILABLE" });
         return fallback;
       }
     },
@@ -122,13 +128,19 @@ export function createHermesContextClient(env = process.env): HermesContextPort 
         const response = await fetch(`${origin}/v1/project-context`, {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(3000),
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          signal: AbortSignal.timeout(23000),
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "x-awp-hermes-diagnostics": "1",
+          },
           body: JSON.stringify(input),
         });
         return parseHermesContextResponse(await readHermesJson(response), input);
       } catch {
-        return localHermesContext(input, true);
+        const failure = { reasonCode: "SERVICE_UNAVAILABLE" } as const;
+        logHermesFailure(failure);
+        return localHermesContext(input, true, failure);
       }
     },
   };

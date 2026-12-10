@@ -30,7 +30,12 @@ test("customer without projects completes Hermes dialogue, keeps draft through s
 }) => {
   let dialogue: ProjectDialogueView | undefined,
     stepped = false,
-    uncertain = true;
+    uncertain = true,
+    failMessage = false;
+  let releaseMessage!: () => void;
+  let messageGate = new Promise<void>((resolve) => {
+    releaseMessage = resolve;
+  });
   const confirmations: string[] = [];
   const session = () => ({
     accessToken: stepped ? "stepped" : "customer",
@@ -57,7 +62,9 @@ test("customer without projects completes Hermes dialogue, keeps draft through s
     if (request.method() === "GET")
       return route.fulfill({ json: { items: dialogue ? [dialogue] : [] } });
     const body = request.postDataJSON() as Record<string, unknown>;
-    if (path.endsWith("/messages"))
+    if (path.endsWith("/messages")) {
+      await messageGate;
+      if (failMessage) return route.fulfill({ status: 503, json: { code: "UNAVAILABLE" } });
       dialogue = {
         ...dialogue!,
         version: 2,
@@ -69,7 +76,7 @@ test("customer without projects completes Hermes dialogue, keeps draft through s
           { role: "assistant", text: "Проверьте карточку проекта и подтвердите создание." },
         ],
       };
-    else if (path.endsWith("/confirm")) {
+    } else if (path.endsWith("/confirm")) {
       confirmations.push(String(body.requestKey));
       if (!stepped) return route.fulfill({ status: 403, json: { code: "STEP_UP_REQUIRED" } });
       dialogue = { ...dialogue!, state: "CREATED", version: 3, projectId: "created" };
@@ -94,7 +101,37 @@ test("customer without projects completes Hermes dialogue, keeps draft through s
   await page.getByRole("button", { name: "Начать диалог", exact: true }).click();
   await page.getByLabel("Сообщение Hermes").fill("Создай проект «Магазин» для проверки оплаты");
   await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Hermes обрабатывает запрос" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Сообщение Hermes")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
+  releaseMessage();
   await expect(page.getByRole("heading", { name: "Магазин", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Hermes обрабатывает запрос" }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Сообщение Hermes")).toBeEnabled();
+  failMessage = true;
+  messageGate = new Promise<void>((resolve) => {
+    releaseMessage = resolve;
+  });
+  await page.getByLabel("Сообщение Hermes").fill("Уточнение цели");
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Hermes обрабатывает запрос" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Сообщение Hermes")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
+  releaseMessage();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Не удалось выполнить действие" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Hermes обрабатывает запрос" }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Сообщение Hermes")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeEnabled();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     expect(

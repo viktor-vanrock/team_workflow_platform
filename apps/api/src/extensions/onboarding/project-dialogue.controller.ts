@@ -236,7 +236,18 @@ export class ProjectDialogueController {
           next.project_id,
         ],
       );
-      const response = view(next);
+      const response: ProjectDialogueView = {
+        ...view(next),
+        ...(proposal
+          ? {
+              hermes: {
+                mode: proposal.mode,
+                ...(proposal.reasonCode ? { reasonCode: proposal.reasonCode } : {}),
+                ...(proposal.httpStatus !== undefined ? { httpStatus: proposal.httpStatus } : {}),
+              },
+            }
+          : {}),
+      };
       await manager.query(
         "INSERT INTO project_dialogue_commands(dialogue_id,request_key,request_hash,response) VALUES($1,$2,$3,$4)",
         [id, requestKey, hash, JSON.stringify(response)],
