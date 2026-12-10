@@ -31,10 +31,11 @@ export class WorkspaceSubjectsController {
     const items = [];
     for (const project of projects) {
       let ceiling: string;
+      let principalId: string;
       try {
-        ceiling = (
-          await authorizeLocalQaApi(this.source, request, workspaceId, project.id, "work-item.read")
-        ).classificationCeiling;
+        const authorization = await authorizeLocalQaApi(this.source, request, workspaceId, project.id, "work-item.read");
+        ceiling = authorization.classificationCeiling;
+        principalId = authorization.actor.principalId;
       } catch {
         continue;
       }
@@ -48,7 +49,7 @@ export class WorkspaceSubjectsController {
         SELECT d.id,'DRAFT',COALESCE(d.intake_payload->>'title','Черновик QA'),d.state,
           COALESCE(d.intake_payload->>'requestedClassificationKey','INTERNAL'),COALESCE(d.intake_payload->>'requestedClassificationKey','INTERNAL')
         FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id
-        WHERE d.workspace_id=$1 AND d.project_id=$2 AND t.work_type_key='qa.validation'
+        WHERE d.workspace_id=$1 AND d.project_id=$2 AND (d.state<>'DRAFT' OR d.created_by=$3) AND t.work_type_key='qa.validation'
         UNION ALL
         SELECT c.id,'CANDIDATE',COALESCE(o.minimal_summary->>'title',o.minimal_summary->>'summary','Входящее обращение'),c.state,
           COALESCE(o.minimal_summary->>'requestedClassificationKey','INTERNAL'),COALESCE(o.minimal_summary->>'requestedClassificationKey','INTERNAL')
@@ -56,7 +57,7 @@ export class WorkspaceSubjectsController {
         WHERE c.workspace_id=$1 AND c.project_id=$2
         ORDER BY kind,title,id
       `,
-        [workspaceId, project.id],
+        [workspaceId, project.id, principalId],
       )) as SubjectRow[];
       for (const row of rows) {
         try {

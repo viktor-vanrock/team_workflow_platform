@@ -165,14 +165,30 @@ describe("017 workspace subjects and unified roles", () => {
     await expect(authorize("executor.alpha", localSeedIds.beta)).rejects.toThrow();
     await source.query("DELETE FROM role_assignments WHERE role_key='test-deny'");
   });
-  it("lists named drafts across projects for both QA people, without foreign or classified rows", async () => {
+  it("only lists QA drafts for their author in local workspace subjects", async () => {
+    const draftId = randomUUID();
+    await source.query(
+      "INSERT INTO intake_drafts(id,workspace_id,project_id,work_type_definition_id,created_by,state,intake_payload,intake_schema_ref,created_at) SELECT $1,$2,$3,id,$4,'DRAFT',$5::jsonb,'{}',clock_timestamp() FROM work_type_definitions WHERE work_type_key='qa.validation'",
+      [draftId, localSeedIds.workspaceFunctional, localSeedIds.alpha, localPersonaIds["executor.alpha"], JSON.stringify({ title: "Private QA draft", requestedClassificationKey: "INTERNAL" })],
+    );
+    try {
+      const catalog = new WorkspaceSubjectsController(source);
+      const own = await catalog.list({ headers: {}, localPersonaKey: "executor.alpha" }, localSeedIds.workspaceFunctional);
+      const foreign = await catalog.list({ headers: {}, localPersonaKey: "executor.qa2" }, localSeedIds.workspaceFunctional);
+      expect(own.items.some((item) => item.id === draftId)).toBe(true);
+      expect(foreign.items.some((item) => item.id === draftId)).toBe(false);
+    } finally {
+      await source.query("DELETE FROM intake_drafts WHERE id=$1", [draftId]);
+    }
+  });
+  it("lists submitted QA requests across projects for readers, without classified rows", async () => {
     for (const [projectId, title, classification] of [
       [localSeedIds.alpha, "Alpha visible", "INTERNAL"],
       [localSeedIds.beta, "Beta visible", "RESTRICTED"],
       [localSeedIds.alpha, "Secret hidden", "CONFIDENTIAL"],
     ]) {
       await source.query(
-        "INSERT INTO intake_drafts(id,workspace_id,project_id,work_type_definition_id,created_by,state,intake_payload,intake_schema_ref,created_at) SELECT gen_random_uuid(),$1,$2,id,$3,'DRAFT',$4::jsonb,'{}',clock_timestamp() FROM work_type_definitions WHERE work_type_key='qa.validation'",
+        "INSERT INTO intake_drafts(id,workspace_id,project_id,work_type_definition_id,created_by,state,intake_payload,intake_schema_ref,created_at) SELECT gen_random_uuid(),$1,$2,id,$3,'SUBMITTED',$4::jsonb,'{}',clock_timestamp() FROM work_type_definitions WHERE work_type_key='qa.validation'",
         [
           localSeedIds.workspaceFunctional,
           projectId,

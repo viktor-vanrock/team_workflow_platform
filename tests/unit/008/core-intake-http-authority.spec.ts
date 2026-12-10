@@ -34,7 +34,11 @@ describe("008 generic intake HTTP authorization", () => {
   });
 
   it("rechecks scoped permissions for each call and does not reuse a previous allow after revocation", async () => {
-    const query = vi.fn(async () => []);
+    const query = vi.fn(async (sql: string) =>
+      sql.startsWith("SELECT d.state,d.created_by")
+        ? [{ state: "DRAFT", created_by: "human", work_type_key: "qa.validation", intake_payload: { requestedClassificationKey: "INTERNAL" } }]
+        : [],
+    );
     const resolve = vi.fn();
     const api = createCoreIntakeHttpApis({ query } as never, { resolve });
     const request = { headers: {}, method: "GET" };
@@ -78,6 +82,33 @@ describe("008 generic intake HTTP authorization", () => {
     await expect(
       api.drafts.list({ workspaceId: "w", projectId: "p", draftId: "d", request }),
     ).rejects.toThrow("QA_SCOPE_DENIED");
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("restricts only QA drafts while preserving reads of other drafts and submitted QA", async () => {
+    let draft = { state: "DRAFT", created_by: "other", work_type_key: "qa.validation", intake_payload: { requestedClassificationKey: "INTERNAL" } };
+    const query = vi.fn(async (sql: string) => sql.startsWith("SELECT d.state,d.created_by") ? [draft] : [{ id: "revision" }]);
+    const api = createCoreIntakeHttpApis({ query } as never, { resolve: vi.fn() });
+    const request = { headers: {}, method: "GET" };
+    await new QaSessionGuard({ authenticate: async () => async (input) => ({
+      actor: { kind: "HUMAN" as const, principalId: "human", issuer: "issuer", subject: "subject" },
+      scope: input.scope,
+      classificationCeiling: "INTERNAL" as const,
+      basis: { kind: "PROJECT" as const, policyVersion: "current", membershipRef: { id: "m", version: 1 }, roleAssignmentRefs: [{ id: "r", version: 1 }], entitlementRefs: [{ id: "e", version: 1 }], skillContext: "NOT_APPLICABLE" as const },
+    }) }).canActivate({ switchToHttp: () => ({ getRequest: () => request }) } as never);
+    const list = () => api.drafts.list({ workspaceId: "w", projectId: "p", draftId: "d", request });
+    await expect(list()).rejects.toThrow("QA_DRAFT_NOT_FOUND");
+    draft = { ...draft, state: "SUBMITTED" };
+    await expect(list()).resolves.toEqual({ items: [{ id: "revision" }] });
+    draft = { ...draft, state: "DRAFT", work_type_key: "technical.document" };
+    await expect(list()).resolves.toEqual({ items: [{ id: "revision" }] });
+    draft = { ...draft, work_type_key: "qa.validation", created_by: "human", intake_payload: { requestedClassificationKey: "" } };
+    await expect(list()).rejects.toThrow("QA_DRAFT_NOT_FOUND");
+    const revise = () => api.drafts.revise({ workspaceId: "w", projectId: "p", draftId: "d", request, body: {} });
+    await expect(revise()).rejects.toThrow("DRAFT_REVISION_REQUEST_INVALID");
+    draft = { ...draft, created_by: "other" };
+    await expect(revise()).rejects.toThrow("QA_DRAFT_NOT_FOUND");
+    draft = { ...draft, created_by: "human", intake_payload: { requestedClassificationKey: "RESTRICTED" } };
+    await expect(revise()).rejects.toThrow("QA_DRAFT_NOT_FOUND");
   });
 });

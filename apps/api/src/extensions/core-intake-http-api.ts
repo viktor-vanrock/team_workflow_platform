@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { NotFoundException } from "@nestjs/common";
 import type { DataSource } from "typeorm";
 
 import { assessQaIntakeCompleteness, qaAggregateSnapshotHash } from "@awp/competency-qa/node";
@@ -7,6 +8,7 @@ import {
   AgentRunAggregate,
   type AgentRunSubject,
   type AgentToolGrant,
+  defaultClassificationCatalog,
   type SkillDefinition,
 } from "@awp/platform-core";
 import {
@@ -63,9 +65,24 @@ export function createCoreIntakeHttpApis(
     projectId: string,
     permission = "work-item.read",
   ) => authorizeQaApi(source, request as QaSessionRequest, workspaceId, projectId, permission);
+  const requireVisibleDraft = async (workspaceId: string, projectId: string, draftId: string, authorization: QaApiAuthorization, allowUnclassified = false) => {
+    const rows = (await source.query(
+      "SELECT d.state,d.created_by,d.intake_payload,t.work_type_key FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3",
+      [workspaceId, projectId, draftId],
+    )) as { state: string; created_by: string; work_type_key: string; intake_payload: { requestedClassificationKey?: string } }[];
+    const draft = rows[0];
+    if (!draft || draft.state !== "DRAFT" || draft.work_type_key !== "qa.validation") return;
+    try {
+      const classification = draft.intake_payload?.requestedClassificationKey;
+      if (draft.created_by !== authorization.actor.principalId || (!classification && !allowUnclassified) || (classification && !defaultClassificationCatalog.permits(defaultClassificationCatalog.reference(authorization.classificationCeiling), defaultClassificationCatalog.reference(classification)))) throw new Error();
+    } catch {
+      throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    }
+  };
   const drafts: IntakeDraftRevisionApiPort = ((source: DataSource): IntakeDraftRevisionApiPort => ({
     list: async ({ workspaceId, projectId, draftId, request }) => {
-      await authorize(request, workspaceId, projectId);
+      const authorization = await authorize(request, workspaceId, projectId);
+      await requireVisibleDraft(workspaceId, projectId, draftId, authorization);
       return {
         items: (await source.query(
           'SELECT id,workspace_id AS "workspaceId",project_id AS "projectId",draft_id AS "draftId",revision,content,content_hash AS "contentHash",source_kind AS "sourceKind",created_by AS "createdBy",created_at AS "createdAt" FROM intake_draft_revisions WHERE workspace_id=$1 AND project_id=$2 AND draft_id=$3 ORDER BY revision',
@@ -80,6 +97,7 @@ export function createCoreIntakeHttpApis(
         projectId,
         "qa.request.input.revise",
       );
+      await requireVisibleDraft(workspaceId, projectId, draftId, authorization, true);
       const request = body as Readonly<{
         expectedRevision?: unknown;
         expectedContentHash?: unknown;
@@ -106,7 +124,8 @@ export function createCoreIntakeHttpApis(
       return result.draft;
     },
     validate: async ({ workspaceId, projectId, draftId, request: httpRequest, body }) => {
-      await authorize(httpRequest, workspaceId, projectId, "qa.request.input.revise");
+      const authorization = await authorize(httpRequest, workspaceId, projectId, "qa.request.input.revise");
+      await requireVisibleDraft(workspaceId, projectId, draftId, authorization);
       const exact = body as Readonly<{ revision?: unknown; contentHash?: unknown }>;
       const draft = await new QaIntakeDraftService(source).get({ workspaceId, projectId }, draftId);
       if (exact.revision !== draft.revision || exact.contentHash !== draft.contentHash)

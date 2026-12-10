@@ -766,7 +766,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             body: qaDraftBody,
           });
           expect(proxied.status).toBe(201);
-          expect(((await proxied.json()) as { draftId: string }).draftId).toBeTruthy();
+          const proxiedDraft = (await proxied.json()) as { draftId: string };
+          expect(proxiedDraft.draftId).toBeTruthy();
+          for (const path of ["qa/drafts", `qa/drafts/${proxiedDraft.draftId}`]) {
+            const result = await fetch(`http://127.0.0.1:${proxyPort}/qa-api${qaPath}/${path}`, { headers: { cookie } });
+            expect(result.status).toBe(200);
+          }
+          const deniedRoute = await fetch(`http://127.0.0.1:${proxyPort}/qa-api${qaPath}/qa/drafts/${proxiedDraft.draftId}/revisions`, { headers: { cookie } });
+          expect(deniedRoute.status).toBe(404);
           expect(proxied.headers.get("set-cookie")).toBeNull();
         } finally {
           await new Promise<void>((resolve) => {
@@ -823,6 +830,40 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(createdQaDraft.status).toBe(201);
         const createdQaDraftBody = (await createdQaDraft.json()) as { draftId: string };
         expect(createdQaDraftBody.draftId).toBeTruthy();
+        const foreignAuthor = randomUUID();
+        const foreignDraft = randomUUID();
+        await source.query("INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,$2,$3,'HUMAN','Other')", [foreignAuthor, idp.origin, `other-${foreignAuthor}`]);
+        await source.query("INSERT INTO intake_drafts(id,workspace_id,project_id,work_type_definition_id,created_by,state,intake_payload,intake_schema_ref,created_at) SELECT $1,workspace_id,project_id,work_type_definition_id,$2,'DRAFT',intake_payload,intake_schema_ref,clock_timestamp() FROM intake_drafts WHERE id=$3", [foreignDraft, foreignAuthor, createdQaDraftBody.draftId]);
+        const readDrafts = async () => await api(`${qaPath}/qa/drafts`, { headers: { cookie } });
+        const readDraft = async (draftId: string) => await api(`${qaPath}/qa/drafts/${draftId}`, { headers: { cookie } });
+        const draftList = await readDrafts();
+        expect(draftList.status).toBe(200);
+        expect(await draftList.json()).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ draftId: createdQaDraftBody.draftId, state: "DRAFT" })]) });
+        const listItems = (await (await readDrafts()).json()) as { items: { draftId: string }[] };
+        expect(listItems.items.some((item) => item.draftId === foreignDraft)).toBe(false);
+        const ownDraft = await readDraft(createdQaDraftBody.draftId);
+        expect(ownDraft.status).toBe(200);
+        expect(await ownDraft.json()).toMatchObject({ draftId: createdQaDraftBody.draftId, state: "DRAFT", content: JSON.parse(qaDraftBody) });
+        expect((await readDraft(foreignDraft)).status).toBe(404);
+        expect((await api(`${qaPath}/intake-drafts/${foreignDraft}/qa-status`, { headers: { cookie } })).status).toBe(404);
+        expect((await api(`${qaPath}/intake-drafts/${foreignDraft}/revisions`, { headers: { cookie } })).status).toBe(404);
+        await source.query("INSERT INTO platform_role_assignments(principal_id,role_key,source) VALUES($1,'access-administrator','LOCAL_BOOTSTRAP')", [human]);
+        expect((await readDraft(foreignDraft)).status).toBe(404);
+        const adminDrafts = (await (await readDrafts()).json()) as { items: { draftId: string }[] };
+        expect(adminDrafts.items.some((item) => item.draftId === foreignDraft)).toBe(false);
+        await source.query("DELETE FROM platform_role_assignments WHERE principal_id=$1 AND role_key='access-administrator'", [human]);
+        await source.query("UPDATE intake_drafts SET state='SUBMITTED' WHERE id=$1", [foreignDraft]);
+        const submittedStatus = await api(`${qaPath}/intake-drafts/${foreignDraft}/qa-status`, { headers: { cookie } });
+        expect(submittedStatus.status).toBe(200);
+        expect(await submittedStatus.json()).toMatchObject({ state: "SUBMITTED" });
+        const submittedRevisions = await api(`${qaPath}/intake-drafts/${foreignDraft}/revisions`, { headers: { cookie } });
+        expect(submittedRevisions.status).toBe(200);
+        expect(await submittedRevisions.json()).toEqual({ items: [] });
+        const restrictedDraft = randomUUID();
+        await source.query("INSERT INTO intake_drafts(id,workspace_id,project_id,work_type_definition_id,created_by,state,intake_payload,intake_schema_ref,created_at) SELECT $1,workspace_id,project_id,work_type_definition_id,created_by,'DRAFT',jsonb_set(intake_payload,'{requestedClassificationKey}','\"RESTRICTED\"'::jsonb),intake_schema_ref,clock_timestamp() FROM intake_drafts WHERE id=$2", [restrictedDraft, createdQaDraftBody.draftId]);
+        expect((await readDraft(restrictedDraft)).status).toBe(404);
+        const visible = (await (await readDrafts()).json()) as { items: { draftId: string }[] };
+        expect(visible.items.some((item) => item.draftId === restrictedDraft)).toBe(false);
         expect(
           (
             await api(`/api/v1/workspaces/${workspace}/projects/${deniedProject}/qa/intake`, {
@@ -899,6 +940,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED",
             draftId: createdQaDraftBody.draftId,
           });
+          const afterReload = (await (await readDrafts()).json()) as { items: { draftId: string }[] };
+          expect(afterReload.items.some((item) => item.draftId === createdQaDraftBody.draftId)).toBe(true);
         }
         expect(
           await source.query("SELECT state FROM intake_drafts WHERE id=$1", [
@@ -916,7 +959,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           cookie,
           origin,
           "x-csrf-token": session.csrfToken,
-          "idempotency-key": randomUUID(),
+          "idempotency-key": `qa-ui:${createdQaDraftBody.draftId}`,
         };
         const confirmation = await api(
           `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,

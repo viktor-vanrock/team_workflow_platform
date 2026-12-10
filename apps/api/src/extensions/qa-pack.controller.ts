@@ -78,6 +78,14 @@ interface ResponseLike {
   setHeader(name: string, value: string): void;
   status?(code: number): ResponseLike;
 }
+interface QaDraftRow {
+  id: string;
+  state: string;
+  row_version: number;
+  intake_payload: QaIntakePayload;
+  created_at: Date;
+  updated_at: Date | null;
+}
 export const QA_API_OPERATIONAL_BROKER_MAP = Symbol("QA_API_OPERATIONAL_BROKER_MAP");
 export const QA_API_OPERATIONAL_DELIVERY_MODE = Symbol("QA_API_OPERATIONAL_DELIVERY_MODE");
 export const QA_INTAKE_CLASSIFICATION_POLICY = Symbol("QA_INTAKE_CLASSIFICATION_POLICY");
@@ -687,13 +695,61 @@ export class QaPackController {
     @Param("projectId") projectId: string,
     @Param("draftId") draftId: string,
   ) {
-    await this.#scope(request, workspaceId, projectId, "work-item.read");
+    const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
     const rows = (await this.source.query(
-      "SELECT d.state,d.row_version,w.id AS work_item_id,c.id AS command_id,c.state AS command_state FROM intake_drafts d LEFT JOIN work_items w ON w.workspace_id=d.workspace_id AND w.project_id=d.project_id AND w.source_draft_id=d.id LEFT JOIN connector_commands c ON c.workspace_id=d.workspace_id AND c.project_id=d.project_id AND c.target->>'naturalKey'=$4 WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3",
+      "SELECT d.state,d.row_version,d.intake_payload,d.created_by,t.work_type_key,w.id AS work_item_id,c.id AS command_id,c.state AS command_state FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id LEFT JOIN work_items w ON w.workspace_id=d.workspace_id AND w.project_id=d.project_id AND w.source_draft_id=d.id LEFT JOIN connector_commands c ON c.workspace_id=d.workspace_id AND c.project_id=d.project_id AND c.target->>'naturalKey'=$4 WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3",
       [workspaceId, projectId, draftId, `qa-${draftId}`],
     )) as readonly Record<string, unknown>[];
     if (!rows[0]) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
-    return rows[0];
+    const { intake_payload: payload, created_by: author, work_type_key: workType, ...status } = rows[0];
+    if (status.state === "DRAFT" && workType === "qa.validation") {
+      try {
+        if (author !== access.principalId || !defaultClassificationCatalog.permits(defaultClassificationCatalog.reference(access.authorization.classificationCeiling), defaultClassificationCatalog.reference(json<QaIntakePayload>(payload).requestedClassificationKey))) throw new Error();
+      } catch {
+        throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+      }
+    }
+    return status;
+  }
+
+  async #ownDrafts(request: QaSessionRequest, workspaceId: string, projectId: string, draftId?: string) {
+    const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
+    const rows = (await this.source.query(
+      `SELECT d.id,d.state,d.row_version,d.intake_payload,d.created_at,d.updated_at
+       FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id
+       WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.created_by=$3 AND d.state='DRAFT'
+         AND t.work_type_key='qa.validation' AND ($4::uuid IS NULL OR d.id=$4::uuid)
+       ORDER BY d.created_at DESC,d.id`,
+      [workspaceId, projectId, access.principalId, draftId ?? null],
+    )) as QaDraftRow[];
+    const ceiling = defaultClassificationCatalog.reference(access.authorization.classificationCeiling);
+    return rows.filter((row) => {
+      try {
+        const payload = json<QaIntakePayload>(row.intake_payload);
+        return defaultClassificationCatalog.permits(
+          ceiling,
+          defaultClassificationCatalog.reference(payload.requestedClassificationKey),
+        );
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  @Get("qa/drafts")
+  async ownDrafts(@Req() request: QaSessionRequest, @Param("workspaceId") workspaceId: string, @Param("projectId") projectId: string, @Res({ passthrough: true }) response: ResponseLike) {
+    const drafts = await this.#ownDrafts(request, workspaceId, projectId);
+    response.setHeader("Cache-Control", "private, no-store");
+    return { items: drafts.map((draft) => ({ draftId: draft.id, state: draft.state, resourceVersion: draft.row_version, title: json<QaIntakePayload>(draft.intake_payload).title, createdAt: draft.created_at, updatedAt: draft.updated_at })) };
+  }
+
+  @Get("qa/drafts/:draftId")
+  async ownDraft(@Req() request: QaSessionRequest, @Param("workspaceId") workspaceId: string, @Param("projectId") projectId: string, @Param("draftId") draftId: string, @Res({ passthrough: true }) response: ResponseLike) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId)) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    const [draft] = await this.#ownDrafts(request, workspaceId, projectId, draftId);
+    if (!draft) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    response.setHeader("Cache-Control", "private, no-store");
+    return { draftId: draft.id, state: draft.state, resourceVersion: draft.row_version, content: json<QaIntakePayload>(draft.intake_payload) };
   }
 
   @Get("qa/backlog")
