@@ -161,6 +161,14 @@ export interface DeploymentPolicyValidationOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
+export function devConnectorCredentialOptions(
+  options: DeploymentPolicyValidationOptions = {},
+): boolean {
+  return (
+    options.env?.AWP_ENVIRONMENT === "NON_PROD" && options.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+  );
+}
+
 export function qaApiWithoutProvidersDev(options: DeploymentPolicyValidationOptions = {}): boolean {
   return (
     options.component === "api" &&

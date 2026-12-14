@@ -6,6 +6,7 @@ import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import {
   type DeploymentPolicyValidationOptions,
+  devConnectorCredentialOptions,
   qaApiWithoutProvidersDev,
 } from "../pilot/deployment-config.ts";
 import type { CorporateVaultConnectorConfiguration } from "./corporate-vault-connectors.ts";
@@ -182,6 +183,7 @@ export function parseCorporateVaultConfig(
               "path",
               "field",
               "secretVersion",
+              "sharedCredential",
               "maximumLeaseMs",
             ].includes(key),
         ) ||
@@ -202,7 +204,13 @@ export function parseCorporateVaultConfig(
         typeof mapping.mount !== "string" ||
         typeof mapping.path !== "string" ||
         typeof mapping.field !== "string" ||
-        typeof mapping.secretVersion !== "number" ||
+        (mapping.secretVersion === undefined
+          ? !devConnectorCredentialOptions(options)
+          : typeof mapping.secretVersion !== "number" ||
+            !Number.isSafeInteger(mapping.secretVersion) ||
+            mapping.secretVersion < 1) ||
+        (mapping.sharedCredential !== undefined &&
+          (mapping.sharedCredential !== true || !devConnectorCredentialOptions(options))) ||
         typeof mapping.maximumLeaseMs !== "number" ||
         typeof entry.approvedMappingHash !== "string" ||
         entry.approvedMappingHash !== pilotContentHash(mapping)

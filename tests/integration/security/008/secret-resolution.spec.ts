@@ -137,6 +137,51 @@ describe("008 scoped Vault KV v2 resolution", () => {
     await expect(resolve()).rejects.toThrow("SECRET_VERSION_UNAVAILABLE");
     expect(fixture.requests.every(({ path }) => path.endsWith("?version=3"))).toBe(true);
   });
+  it("resolves latest only for explicit dev and reports the actual version", async () => {
+    const { secretVersion: _version, ...latest } = mapping;
+    void _version;
+    const local = new VaultHttpClient({
+      baseUrl: fixture.origin,
+      namespace: "pilot/",
+      mode: "LOCAL_FIXTURE",
+      deadlineMs: 500,
+      maximumResponseBytes: 8192,
+      authorizeEndpoint: async () => true,
+      credentials: {
+        withToken: async (_use, _signal, consume) =>
+          consume("fixture-workload-credential", now + 5000),
+      },
+    });
+    const authorization = { authorize: async () => true, isCurrent: () => true };
+    for (const env of [
+      {},
+      { AWP_ENVIRONMENT: "NON_PROD" },
+      { AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ]) {
+      expect(
+        () => new VaultSecretResolver(local, use, [latest], authorization, () => now, { env }),
+      ).toThrow("SECRET_MAPPING_INVALID");
+    }
+    const dev = new VaultSecretResolver(local, use, [latest], authorization, () => now, {
+      env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    });
+    fixture.state.responseVersion = 4;
+    const lease = await dev.resolve(
+      latest.secretRef,
+      secretAllowedUseHash(latest),
+      new AbortController().signal,
+    );
+    expect(lease.metadata.secretVersion).toBe(4);
+    expect(lease.withMaterial(new Date(now), (bytes) => Buffer.from(bytes).toString())).toBe(
+      "fixture-secret-canary-008",
+    );
+    expect(fixture.requests.at(-1)?.path).toBe("/v1/secret/data/qa/read");
+    fixture.state.deleted = true;
+    await expect(
+      dev.resolve(latest.secretRef, secretAllowedUseHash(latest), new AbortController().signal),
+    ).rejects.toThrow("SECRET_VERSION_UNAVAILABLE");
+  });
   it("rejects unsafe network policy before credentials and never follows redirects", async () => {
     networkAllowed = false;
     await expect(resolve()).rejects.toThrow("VAULT_ENDPOINT_DENIED");

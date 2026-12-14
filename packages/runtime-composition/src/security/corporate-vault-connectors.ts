@@ -44,7 +44,11 @@ export function createCorporateVaultConnectorFactories(
   commands?: CorporateConnectorCommandAdmission,
   options: DeploymentPolicyValidationOptions = {},
 ) {
-  if (!source.isInitialized || network.policy.mode !== "CORPORATE" || (!input.connectors.length && !qaApiWithoutProvidersDev(options)))
+  if (
+    !source.isInitialized ||
+    network.policy.mode !== "CORPORATE" ||
+    (!input.connectors.length && !qaApiWithoutProvidersDev(options))
+  )
     throw new Error("CORPORATE_VAULT_CONFIGURATION_INVALID");
   input = freezePilotValue(structuredClone(input));
   const grants = input.connectors.map(({ grant }) => grant);
@@ -119,7 +123,7 @@ export function createCorporateVaultConnectorFactories(
         request.use.servicePrincipalId === mapping.use.servicePrincipalId &&
         request.use.purpose === mapping.use.purpose &&
         request.url ===
-          `${input.vault.vaultOrigin}/v1/${mapping.mount}/data/${mapping.path}?version=${mapping.secretVersion}` &&
+          `${input.vault.vaultOrigin}/v1/${mapping.mount}/data/${mapping.path}${mapping.secretVersion === undefined ? "" : `?version=${mapping.secretVersion}`}` &&
         (await secretAuthorization.authorize(mapping.use, mapping, signal))
       );
     },
@@ -135,12 +139,15 @@ export function createCorporateVaultConnectorFactories(
     secretAuthorization,
     bindings,
     workloadCredentials: credentials,
-    factories: new CorporateConnectorFactories({
-      network,
-      vault,
-      authority,
-      secretAuthorization,
-      bindings,
-    }, options),
+    factories: new CorporateConnectorFactories(
+      {
+        network,
+        vault,
+        authority,
+        secretAuthorization,
+        bindings,
+      },
+      options,
+    ),
   };
 }

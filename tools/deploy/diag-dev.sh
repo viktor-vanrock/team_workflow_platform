@@ -86,6 +86,43 @@ for pod in "$hermes_pod" "$qa_pod"; do
   fi
 done
 
+echo '=== QA API Vault ==='
+if [ -n "$qa_pod" ]; then
+  oc -n "$namespace" exec "$qa_pod" -- node -e '
+const fs = require("node:fs/promises");
+async function main() {
+  const jwt = (await fs.readFile("/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8")).trim();
+  const login = await fetch("https://vault.dev.sberdevices.ru/v1/auth/kubernetes/login", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ role: "d-rndml", jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("VAULT_LOGIN_HTTP", login.status);
+  if (!login.ok) { await login.body?.cancel(); return; }
+  const auth = await login.json();
+  const token = auth?.auth?.client_token;
+  if (typeof token !== "string" || !token) { console.log("VAULT_LOGIN_INVALID"); return; }
+  const response = await fetch("https://vault.dev.sberdevices.ru/v1/rndml/data/team-workflow-platform/workspace", {
+    headers: { "x-vault-token": token }, signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("VAULT_KV_HTTP", response.status);
+  if (!response.ok) { await response.body?.cancel(); return; }
+  const result = await response.json();
+  const fields = result?.data?.data;
+  const version = result?.data?.metadata?.version;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields) || !Number.isSafeInteger(version) || version < 1) {
+    console.log("VAULT_KV_INVALID"); return;
+  }
+  console.log("VAULT_KV_VERSION", version);
+  for (const field of Object.keys(fields).sort()) {
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(field)) console.log("VAULT_KV_FIELD", field);
+  }
+}
+main().catch(() => console.log("VAULT_DIAGNOSTIC_FAILED"));
+' 2>/dev/null || echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
+else
+  echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
+fi
+
 node_diagnostics='
 const dns = require("node:dns/promises");
 const fs = require("node:fs");

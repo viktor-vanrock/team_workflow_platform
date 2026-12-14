@@ -63,7 +63,13 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       ? readFileSync(process.env.AWP_CORPORATE_CA_PATH, "utf8")
       : undefined;
     const network = new PinnedNetworkTransport(policy, ca ? { tls: { ca } } : {});
-    const vaultConfig = loadCorporateVaultConfig(environment, approved.publications);
+    const policyValidation = { component: "worker" as const, env: process.env };
+    const vaultConfig = loadCorporateVaultConfig(
+      environment,
+      approved.publications,
+      process.env,
+      policyValidation,
+    );
     let liveGuard: PilotCommandEffectGuard | undefined;
     class DeferredGuard extends PilotCommandEffectGuard {
       constructor() {
@@ -90,6 +96,7 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       network,
       vaultConfig,
       commands,
+      policyValidation,
     );
     const composition = createCorporateStartupComposition({
       environment,
