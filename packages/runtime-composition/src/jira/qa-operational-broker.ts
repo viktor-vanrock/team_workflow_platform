@@ -76,6 +76,8 @@ interface QaJiraPinnedRequestCreateRuntime {
   readonly projectId: string;
   readonly issueTypeId: string;
   readonly markerFieldId: string;
+  readonly markerStrategy: "CUSTOM_FIELD" | "LABEL";
+  readonly markerProjectKey?: string;
   readonly authorityFieldIds: readonly string[];
   readonly projectDiscriminator: string;
   readonly fieldIds: Readonly<{
@@ -172,6 +174,11 @@ function pinnedRequestCreateRuntime(
     profile.effectMarkerFieldId,
     "JIRA_PINNED_EFFECT_MARKER_FIELD_REQUIRED",
   );
+  const markerStrategy = profile.effectMarkerStrategy ?? "CUSTOM_FIELD";
+  if (markerStrategy !== "CUSTOM_FIELD" && markerStrategy !== "LABEL")
+    throw new Error("JIRA_PINNED_EFFECT_MARKER_STRATEGY_INVALID");
+  if (markerStrategy === "LABEL" && markerFieldId !== "labels")
+    throw new Error("JIRA_PINNED_EFFECT_MARKER_FIELD_INVALID");
 
   return Object.freeze({
     endpoint,
@@ -184,6 +191,15 @@ function pinnedRequestCreateRuntime(
       "JIRA_PINNED_ISSUE_TYPE_REQUIRED",
     ),
     markerFieldId,
+    markerStrategy,
+    ...(profile.markerProjectKey === undefined
+      ? {}
+      : {
+          markerProjectKey: requiredString(
+            profile.markerProjectKey,
+            "JIRA_PINNED_MARKER_PROJECT_KEY_INVALID",
+          ),
+        }),
     authorityFieldIds: Object.freeze([...new Set([...outputFieldAllowlist, markerFieldId])]),
     projectDiscriminator: requiredString(
       mapping.projectDiscriminator,
@@ -265,11 +281,17 @@ class QaJiraPreCreateValidationPort implements RequestCreatePort {
     this.#registrations.set(marker, registration);
   }
 
-  async lookup(marker: string) {
-    return await this.delegate.lookup(marker);
+  async lookup(marker: string, sourceDraftId?: string) {
+    return await this.delegate.lookup(marker, sourceDraftId);
   }
 
-  async create(input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>) {
+  async create(
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
+  ) {
     const registration = this.#registrations.get(input.marker);
     if (!registration) throw new Error("JIRA_SOURCE_PRE_CREATE_PLAN_REQUIRED");
     await registration.validate?.();
@@ -295,6 +317,7 @@ function sourcePlanFingerprint(
 ): string {
   return JSON.stringify(
     Object.freeze({
+      sourceDraftId: input.sourceDraftId,
       sourceRefs: input.sourceRefs ?? Object.freeze([]),
       subEffects: plan.subEffects,
     }),
@@ -444,6 +467,7 @@ export function createQaJiraPinnedOperationalBrokerMap(
         );
         const outcome = await service.execute({
           effectMarker: context.effectIdempotencyKey,
+          ...(runtime.markerStrategy === "LABEL" ? { sourceDraftId: input.sourceDraftId } : {}),
           fields: mappedRequestFields(runtime, input),
           subEffects: sourcePlan.subEffects,
         });
@@ -455,9 +479,10 @@ export function createQaJiraPinnedOperationalBrokerMap(
         context: ConnectorRuntimeContext,
         target: OperationalWorkItemTarget,
         effectIdempotencyKey: string,
+        sourceDraftId?: string,
       ) => {
         assertOperationalTarget(target);
-        const lookup = await port.lookup(effectIdempotencyKey);
+        const lookup = await port.lookup(effectIdempotencyKey, sourceDraftId);
         if (lookup.state === "PROVEN_ABSENT") return undefined;
         if (lookup.state === "UNKNOWN") throw new Error("JIRA_REQUEST_EFFECT_VISIBILITY_UNKNOWN");
         if (lookup.state === "MULTIPLE") throw new Error("JIRA_REQUEST_EFFECT_MULTIPLE_MATCHES");
@@ -493,6 +518,10 @@ export function createQaJiraPinnedRequestCreatePort(
     projectId: runtime.projectId,
     issueTypeId: runtime.issueTypeId,
     markerFieldId: runtime.markerFieldId,
+    markerStrategy: runtime.markerStrategy,
+    ...(runtime.markerProjectKey === undefined
+      ? {}
+      : { markerProjectKey: runtime.markerProjectKey }),
     authorityFieldIds: runtime.authorityFieldIds,
     ...(sourceLink
       ? { issueLinkTypeId: sourceLink.typeId, issueLinkDirection: sourceLink.direction }

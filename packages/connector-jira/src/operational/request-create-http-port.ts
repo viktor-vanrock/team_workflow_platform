@@ -16,6 +16,8 @@ export interface JiraHttpRequestCreatePortOptions {
   readonly projectId: string;
   readonly issueTypeId: string;
   readonly markerFieldId: string;
+  readonly markerStrategy?: "CUSTOM_FIELD" | "LABEL";
+  readonly markerProjectKey?: string;
   readonly authorityFieldIds?: readonly string[];
   readonly issueLinkTypeId?: string;
   readonly issueLinkDirection?: "INWARD" | "OUTWARD";
@@ -61,6 +63,15 @@ function assertIdentifier(value: string, code: string): void {
 function assertMarker(value: string): void {
   if (!value || value.length > 255 || /\p{Cc}/u.test(value))
     throw new Error("JIRA_EFFECT_MARKER_INVALID");
+}
+
+function draftLabel(sourceDraftId: string | undefined): string {
+  if (
+    typeof sourceDraftId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(sourceDraftId)
+  )
+    throw new Error("JIRA_REQUEST_DRAFT_ID_INVALID");
+  return `awp-${sourceDraftId}`;
 }
 
 function escapeJqlLiteral(value: string): string {
@@ -178,6 +189,8 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   readonly #projectId: string;
   readonly #issueTypeId: string;
   readonly #markerFieldId: string;
+  readonly #markerStrategy: "CUSTOM_FIELD" | "LABEL";
+  readonly #markerProjectKey: string | undefined;
   readonly #authorityFieldIds: readonly string[] | undefined;
   readonly #issueLinkTypeId: string | undefined;
   readonly #issueLinkDirection: "INWARD" | "OUTWARD";
@@ -187,8 +200,20 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   constructor(options: JiraHttpRequestCreatePortOptions) {
     assertIdentifier(options.projectId, "JIRA_REQUEST_PROJECT_ID_INVALID");
     assertIdentifier(options.issueTypeId, "JIRA_REQUEST_ISSUE_TYPE_ID_INVALID");
-    if (!markerField.test(options.markerFieldId))
+    if (
+      options.markerStrategy !== undefined &&
+      options.markerStrategy !== "CUSTOM_FIELD" &&
+      options.markerStrategy !== "LABEL"
+    )
+      throw new Error("JIRA_EFFECT_MARKER_STRATEGY_INVALID");
+    if (options.markerStrategy !== "LABEL" && !markerField.test(options.markerFieldId))
       throw new Error("JIRA_EFFECT_MARKER_FIELD_INVALID");
+    if (options.markerStrategy === "LABEL" && options.markerFieldId !== "labels")
+      throw new Error("JIRA_EFFECT_MARKER_FIELD_INVALID");
+    if (options.markerProjectKey !== undefined) {
+      if (options.markerStrategy !== "LABEL") throw new Error("JIRA_MARKER_PROJECT_KEY_INVALID");
+      assertIdentifier(options.markerProjectKey, "JIRA_MARKER_PROJECT_KEY_INVALID");
+    }
     for (const fieldId of options.authorityFieldIds ?? [])
       assertIdentifier(fieldId, "JIRA_AUTHORITY_FIELD_ID_INVALID");
     if (options.issueLinkTypeId !== undefined)
@@ -209,6 +234,8 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
     this.#projectId = options.projectId;
     this.#issueTypeId = options.issueTypeId;
     this.#markerFieldId = options.markerFieldId;
+    this.#markerStrategy = options.markerStrategy ?? "CUSTOM_FIELD";
+    this.#markerProjectKey = options.markerProjectKey;
     this.#authorityFieldIds = options.authorityFieldIds
       ? Object.freeze([...options.authorityFieldIds])
       : undefined;
@@ -218,9 +245,14 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
     this.#maxSearchPages = maxSearchPages;
   }
 
-  async lookup(marker: string): Promise<JiraEffectLookup> {
+  async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
     assertMarker(marker);
-    const jql = `project = "${escapeJqlLiteral(this.#projectId)}" AND issuetype = "${escapeJqlLiteral(this.#issueTypeId)}" AND ${this.#markerFieldId} = "${escapeJqlLiteral(marker)}"`;
+    const searchMarker = this.#markerStrategy === "LABEL" ? draftLabel(sourceDraftId) : marker;
+    const issueTypeClause =
+      this.#markerStrategy === "LABEL"
+        ? ""
+        : ` AND issuetype = "${escapeJqlLiteral(this.#issueTypeId)}"`;
+    const jql = `project = "${escapeJqlLiteral(this.#markerProjectKey ?? this.#projectId)}"${issueTypeClause} AND ${this.#markerFieldId} = "${escapeJqlLiteral(searchMarker)}"`;
     const matches: string[] = [];
     let nextPageToken: string | undefined;
     let startAt = 0;
@@ -288,14 +320,34 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   }
 
   async create(
-    input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>,
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
   ): Promise<Readonly<{ externalEntityId: string }>> {
     assertMarker(input.marker);
+    const labels = input.fields.labels;
+    if (
+      this.#markerStrategy === "LABEL" &&
+      labels !== undefined &&
+      (!Array.isArray(labels) || labels.some((label: unknown) => typeof label !== "string"))
+    )
+      throw new Error("JIRA_REQUEST_LABELS_INVALID");
+    const markerValue =
+      this.#markerStrategy === "LABEL"
+        ? [
+            ...new Set([
+              ...((labels as string[] | undefined) ?? []),
+              draftLabel(input.sourceDraftId),
+            ]),
+          ]
+        : input.marker;
     const fields = Object.freeze({
       ...input.fields,
       project: Object.freeze({ id: this.#projectId }),
       issuetype: Object.freeze({ id: this.#issueTypeId }),
-      [this.#markerFieldId]: input.marker,
+      [this.#markerFieldId]: markerValue,
     });
     const response = await this.#client.request({
       method: "POST",

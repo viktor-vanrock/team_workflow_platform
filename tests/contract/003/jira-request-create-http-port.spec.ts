@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createJiraDialect,
   JiraHttpRequestCreatePort,
+  JiraRequestCreateService,
   JiraRestClient,
 } from "../../../packages/connector-jira/src/index.ts";
 
@@ -181,6 +182,95 @@ function client(
 }
 
 describe("JiraHttpRequestCreatePort", () => {
+  it("uses a draft label across effect and configuration changes and refuses ambiguous creation", async () => {
+    const requests: Array<{ jql?: string; fields?: Record<string, unknown> }> = [];
+    const issues: Array<{ id: string; labels: string[] }> = [];
+    const transport = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (init?.method === "POST") {
+        const { fields } = JSON.parse(String(init.body)) as { fields: Record<string, unknown> };
+        requests.push({ fields });
+        issues.push({ id: "10001", labels: fields.labels as string[] });
+        return Response.json({ id: "10001" });
+      }
+      if (url.pathname.endsWith("/issue/10001"))
+        return Response.json({
+          id: "10001",
+          key: "RNDB2C-1",
+          updated: "2026-08-31T12:00:00.000Z",
+          fields: {},
+        });
+      requests.push({ jql: url.searchParams.get("jql") ?? "" });
+      const label = /labels = "([^"]+)"/u.exec(url.searchParams.get("jql") ?? "")?.[1];
+      const matches = issues
+        .filter((issue) => label && issue.labels.includes(label))
+        .map(({ id }) => ({ id }));
+      return Response.json({ issues: matches, total: matches.length, startAt: 0 });
+    };
+    const port = new JiraHttpRequestCreatePort({
+      client: client(transport),
+      dialect: createJiraDialect("jira-dc-9-v2"),
+      projectId: "20803",
+      issueTypeId: "10000",
+      markerFieldId: "labels",
+      markerStrategy: "LABEL",
+      markerProjectKey: "RNDB2C",
+    });
+    const firstDraft = "11111111-1111-4111-8111-111111111111";
+    const secondDraft = "22222222-2222-4222-8222-222222222222";
+    const service = new JiraRequestCreateService(port);
+    expect(
+      await service.execute({
+        effectMarker: "effect-config-v1",
+        sourceDraftId: firstDraft,
+        fields: { labels: ["awp", "awp-project"] },
+        subEffects: [],
+      }),
+    ).toMatchObject({ status: "CONFIRMED", created: true });
+    const labels = requests[1]?.fields?.labels as string[];
+    expect(labels).toEqual(["awp", "awp-project", `awp-${firstDraft}`]);
+    expect(requests[1]?.fields?.project).toEqual({ id: "20803" });
+    expect(requests[0]?.jql).toBe(`project = "RNDB2C" AND labels = "${labels[2]}"`);
+    expect(
+      await service.execute({
+        effectMarker: "effect-config-v2",
+        sourceDraftId: firstDraft,
+        fields: {},
+        subEffects: [],
+      }),
+    ).toMatchObject({ status: "CONFIRMED", created: false, externalEntityId: "10001" });
+    expect(await port.lookup("effect-config-v2", secondDraft)).toEqual({ state: "PROVEN_ABSENT" });
+    await port.create({ fields: {}, marker: "effect-other", sourceDraftId: secondDraft });
+    expect(requests.at(-1)?.fields?.labels).toEqual([`awp-${secondDraft}`]);
+    issues.push({ id: "duplicate", labels: [`awp-${firstDraft}`] });
+    const posts = requests.filter((request) => request.fields).length;
+    expect(
+      await service.execute({
+        effectMarker: "effect-config-v3",
+        sourceDraftId: firstDraft,
+        fields: {},
+        subEffects: [],
+      }),
+    ).toEqual({ status: "AMBIGUOUS", reasonCode: "MARKER_MULTIPLE_MATCHES" });
+    expect(requests.filter((request) => request.fields)).toHaveLength(posts);
+    await expect(
+      port.create({
+        fields: { labels: "invalid" },
+        marker: "stable-effect",
+        sourceDraftId: firstDraft,
+      }),
+    ).rejects.toThrow("JIRA_REQUEST_LABELS_INVALID");
+    for (const sourceDraftId of [
+      undefined,
+      "bad id",
+      "x".repeat(300),
+      "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+    ])
+      await expect(port.lookup("effect", sourceDraftId)).rejects.toThrow(
+        "JIRA_REQUEST_DRAFT_ID_INVALID",
+      );
+  });
+
   it("uses pinned Cloud v3 paths for marker lookup, create, read-back and Mock Hub property sub-effects", async () => {
     const mock = new MockHubJiraTransport();
     const port = new JiraHttpRequestCreatePort({

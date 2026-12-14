@@ -31,6 +31,7 @@ export interface QaUs1OperationalBrokerOperation {
     context: ConnectorRuntimeContext,
     target: OperationalWorkItemTarget,
     effectIdempotencyKey: string,
+    sourceDraftId?: string,
   ) => Promise<OperationalRequestCreateResult | undefined>;
 }
 

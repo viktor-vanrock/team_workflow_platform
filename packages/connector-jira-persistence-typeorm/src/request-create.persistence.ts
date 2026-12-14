@@ -38,10 +38,10 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     private readonly claim: JiraEffectClaim,
   ) {}
 
-  async lookup(marker: string): Promise<JiraEffectLookup> {
+  async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
     this.#assertEffect(marker);
     const current = await this.effects.beginLookup(this.claim, new Date());
-    const observed = await this.delegate.lookup(marker);
+    const observed = await this.delegate.lookup(marker, sourceDraftId);
     // Pagination completeness is search visibility, not proof that an invoked
     // POST had no effect. An eventual index may still omit the created issue.
     const lookup: JiraEffectLookup =
@@ -52,7 +52,11 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
       this.claim,
       Object.freeze({
         ...lookupRecord(lookup),
-        queryHash: sha256({ effectId: this.claim.effectId, marker } as JsonValue),
+        queryHash: sha256({
+          effectId: this.claim.effectId,
+          marker,
+          ...(sourceDraftId === undefined ? {} : { sourceDraftId }),
+        } as JsonValue),
       }),
       new Date(),
     );
@@ -66,7 +70,11 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
   }
 
   async create(
-    input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>,
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
   ): Promise<Readonly<{ externalEntityId: string }>> {
     this.#assertEffect(input.marker);
     await this.effects.markInProgress(this.claim, new Date());
