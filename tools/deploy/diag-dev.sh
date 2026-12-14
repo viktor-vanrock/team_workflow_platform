@@ -88,21 +88,65 @@ done
 
 echo '=== QA API Vault ==='
 if [ -n "$qa_pod" ]; then
-  oc -n "$namespace" exec "$qa_pod" -- node -e '
+  vault_config=$(oc -n "$namespace" get pod "$qa_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent-init")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  if [ -z "$vault_config" ]; then
+    vault_config=$(oc -n "$namespace" get pod "$qa_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  fi
+  printf '%s' "$vault_config" | oc -n "$namespace" exec -i "$qa_pod" -- node -e '
 const fs = require("node:fs/promises");
 async function main() {
-  const jwt = (await fs.readFile("/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8")).trim();
-  const login = await fetch("https://vault.dev.sberdevices.ru/v1/auth/kubernetes/login", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ role: "d-rndml", jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
+  let encoded = "";
+  for await (const chunk of process.stdin) {
+    encoded += chunk;
+    if (encoded.length > 131072) throw new Error();
+  }
+  if (!encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) { console.log("VAULT_AGENT_CONFIG_UNAVAILABLE"); return; }
+  const config = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+  const method = config?.auto_auth?.method;
+  const type = method?.type;
+  const mount = method?.mount_path;
+  const role = method?.config?.role;
+  const tokenPath = method?.config?.token_path;
+  const address = config?.vault?.address;
+  const show = (name, value) => console.log(name, typeof value === "string" && /^[A-Za-z0-9._:/-]{1,512}$/.test(value) ? value : "UNAVAILABLE");
+  show("VAULT_AGENT_AUTH_TYPE", type);
+  show("VAULT_AGENT_MOUNT_PATH", mount);
+  show("VAULT_AGENT_ROLE", role);
+  show("VAULT_AGENT_TOKEN_PATH", tokenPath);
+  show("VAULT_AGENT_ADDRESS", address);
+  let origin;
+  try { origin = new URL(address); } catch { console.log("VAULT_AGENT_CONFIG_INVALID"); return; }
+  if (type !== "kubernetes" || typeof mount !== "string" || !/^auth\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(mount) ||
+      typeof role !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(role) ||
+      origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
+      (tokenPath !== undefined && tokenPath !== "" && (typeof tokenPath !== "string" || !/^\/var\/run\/secrets\/[A-Za-z0-9_./-]+$/.test(tokenPath) || tokenPath.split("/").includes("..")))) {
+    console.log("VAULT_AGENT_CONFIG_INVALID"); return;
+  }
+  const namespace = config?.vault?.namespace;
+  if (namespace !== undefined && (typeof namespace !== "string" || !/^[A-Za-z0-9_/-]{0,256}$/.test(namespace))) {
+    console.log("VAULT_AGENT_CONFIG_INVALID"); return;
+  }
+  const jwt = (await fs.readFile(tokenPath || "/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8")).trim();
+  const headers = { "content-type": "application/json", ...(namespace ? { "x-vault-namespace": namespace } : {}) };
+  const login = await fetch(`${origin.origin}/v1/${mount.replace(/\/$/, "")}/login`, {
+    method: "POST", headers,
+    body: JSON.stringify({ role, jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
   });
   console.log("VAULT_LOGIN_HTTP", login.status);
-  if (!login.ok) { await login.body?.cancel(); return; }
+  if (!login.ok) {
+    try {
+      const failure = await login.json();
+      if (Array.isArray(failure?.errors)) for (const error of failure.errors) {
+        if (typeof error === "string") console.log("VAULT_LOGIN_ERROR", error.replaceAll(jwt, "[REDACTED]").replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 1024));
+      }
+    } catch { console.log("VAULT_LOGIN_ERROR_UNAVAILABLE"); }
+    return;
+  }
   const auth = await login.json();
   const token = auth?.auth?.client_token;
   if (typeof token !== "string" || !token) { console.log("VAULT_LOGIN_INVALID"); return; }
-  const response = await fetch("https://vault.dev.sberdevices.ru/v1/rndml/data/team-workflow-platform/workspace", {
-    headers: { "x-vault-token": token }, signal: AbortSignal.timeout(8000), redirect: "error"
+  const response = await fetch(`${origin.origin}/v1/rndml/data/team-workflow-platform/workspace`, {
+    headers: { "x-vault-token": token, ...(namespace ? { "x-vault-namespace": namespace } : {}) }, signal: AbortSignal.timeout(8000), redirect: "error"
   });
   console.log("VAULT_KV_HTTP", response.status);
   if (!response.ok) { await response.body?.cancel(); return; }
