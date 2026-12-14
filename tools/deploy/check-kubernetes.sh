@@ -7,10 +7,60 @@ trap 'rm -rf "$check_dir"' EXIT
 mkdir "$check_dir/chart"
 cp "$chart/Chart.yaml" "$chart/values.yaml" "$check_dir/chart/"
 cp -R "$chart/templates" "$check_dir/chart/"
-for values in envs/hermes-advosd-dev.yaml envs/hermes-advosp-prod.yaml; do
-  helm lint "$check_dir/chart" -f "$values"
-  helm template hermes "$check_dir/chart" -f "$values" >/dev/null
-done
+helm lint "$check_dir/chart" -f envs/hermes-advosp-prod.yaml
+helm template hermes "$check_dir/chart" -f envs/hermes-advosp-prod.yaml >/dev/null
+cp tools/deploy/hermes-dev-config.tpl "$check_dir/chart/templates/hermes-dev-config.yaml"
+checksum=$(sh tools/deploy/hermes-config-checksum.sh envs/hermes-advosd-dev.yaml)
+helm lint "$check_dir/chart" -f envs/hermes-advosd-dev.yaml \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum"
+helm template hermes "$check_dir/chart" -f envs/hermes-advosd-dev.yaml \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum" > "$check_dir/hermes.yaml"
+awk -v checksum="$checksum" '
+  function reset() { deployment=0; in_template=0; in_metadata=0; in_annotations=0; found_checksum=0; found_vault=0; found_hermes_token=0; found_model_token=0; found_mount=0; found_configmap=0; found_readonly=0 }
+  function finish() { if (deployment && found_checksum && found_vault && found_hermes_token && found_model_token && found_mount && found_configmap && found_readonly) found=1 }
+  /^---[[:space:]]*$/ { finish(); reset(); next }
+  /^kind:[[:space:]]*Deployment[[:space:]]*$/ { deployment=1; next }
+  deployment {
+    line=$0; sub(/[^ ].*$/, "", line); indent=length(line)
+    if (in_template && indent <= template_indent && $0 !~ /^[[:space:]]*$/) { in_template=0; in_metadata=0; in_annotations=0 }
+    if (in_metadata && indent <= metadata_indent && $0 !~ /^[[:space:]]*$/) { in_metadata=0; in_annotations=0 }
+    if (in_annotations && indent <= annotations_indent && $0 !~ /^[[:space:]]*$/) in_annotations=0
+    if (!in_template && $0 ~ /^[[:space:]]+template:[[:space:]]*$/) { in_template=1; template_indent=indent; next }
+    if (in_template && !in_metadata && $0 ~ /^[[:space:]]+metadata:[[:space:]]*$/) { in_metadata=1; metadata_indent=indent; next }
+    if (in_metadata && !in_annotations && $0 ~ /^[[:space:]]+annotations:[[:space:]]*$/) { in_annotations=1; annotations_indent=indent; next }
+    if (in_annotations && index($0, "awp.sberdevices.ru/hermes-config-checksum:") && index($0, checksum)) found_checksum=1
+    if (in_annotations && index($0, "vault.hashicorp.com/agent-inject:") && index($0, "true")) found_vault=1
+    if (in_annotations && index($0, "vault.hashicorp.com/agent-inject-template-hermes_token:")) found_hermes_token=1
+    if (in_annotations && index($0, "vault.hashicorp.com/agent-inject-template-model_token:")) found_model_token=1
+    if (in_template && $0 ~ /mountPath: *["\047]?\/etc\/awp\/hermes/) found_mount=1
+    if (in_template && $0 ~ /name: *["\047]?hermes-dev-config/) found_configmap=1
+    if (in_template && $0 ~ /readOnly: *true/) found_readonly=1
+  }
+  END { finish(); if (!found) { print "Hermes Deployment is missing config mount, checksum, or Vault annotations" > "/dev/stderr"; exit 1 } }
+' "$check_dir/hermes.yaml"
+grep -E 'AWP_HERMES_CONFIG_PATH: *["\047]?/etc/awp/hermes/config.json' "$check_dir/hermes.yaml" >/dev/null
+if grep -E 'agent-inject-(secret|template)-config:' "$check_dir/hermes.yaml" >/dev/null; then
+  echo "Hermes still injects CONFIG from Vault" >&2
+  exit 1
+fi
+awk '
+  /^---[[:space:]]*$/ { configmap=0; named=0; reading=0; next }
+  /^kind:[[:space:]]*ConfigMap[[:space:]]*$/ { configmap=1; next }
+  configmap && /^  name: *["\047]?hermes-dev-config["\047]?[[:space:]]*$/ { named=1; next }
+  named && /^  config.json: \|-$/ { reading=1; next }
+  reading && /^    / { if (lines++) printf "\n"; printf "%s", substr($0, 5); next }
+  reading { reading=0 }
+  END { if (!lines) exit 1 }
+' "$check_dir/hermes.yaml" > "$check_dir/hermes-config.json"
+rendered_checksum=$(sha256sum "$check_dir/hermes-config.json" | cut -d ' ' -f 1)
+[ "$rendered_checksum" = "$checksum" ] || { echo "Hermes ConfigMap checksum mismatch" >&2; exit 1; }
+sed 's/"modelTimeoutMs": 20000/"modelTimeoutMs": 19999/' envs/hermes-advosd-dev.yaml > "$check_dir/hermes-changed.yaml"
+changed_checksum=$(sh tools/deploy/hermes-config-checksum.sh "$check_dir/hermes-changed.yaml")
+[ "$changed_checksum" != "$checksum" ] || { echo "Hermes CONFIG change did not change checksum" >&2; exit 1; }
+helm template hermes "$check_dir/chart" -f "$check_dir/hermes-changed.yaml" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$changed_checksum" > "$check_dir/hermes-changed-rendered.yaml"
+grep -F "$changed_checksum" "$check_dir/hermes-changed-rendered.yaml" >/dev/null
+rm "$check_dir/chart/templates/hermes-dev-config.yaml"
 cp infra/deploy/workspace-bootstrap.job.tpl "$check_dir/chart/templates/workspace-bootstrap.yaml"
 for values in envs/workspace-advosd-dev.yaml envs/workspace-advosp-prod.yaml; do
   helm lint "$check_dir/chart" -f "$values"

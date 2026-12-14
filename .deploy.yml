@@ -39,6 +39,10 @@ deploy_dev_hermes:
   variables:
     APP_NAME: hermes
     VALUES_PATH: envs/hermes-advosd-dev.yaml
+  before_script:
+    - !reference [.kube_deploy, before_script]
+    - cp tools/deploy/hermes-dev-config.tpl "$CHART_PATH/templates/hermes-dev-config.yaml"
+    - 'checksum="$(sh tools/deploy/hermes-config-checksum.sh "$VALUES_PATH")"; extra_args="--set-string podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=${checksum}"'
 
 deploy_dev_workspace:
   extends: .deploy_dev
