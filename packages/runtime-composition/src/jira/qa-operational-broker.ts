@@ -467,7 +467,7 @@ export function createQaJiraPinnedOperationalBrokerMap(
         );
         const outcome = await service.execute({
           effectMarker: context.effectIdempotencyKey,
-          ...(runtime.markerStrategy === "LABEL" ? { sourceDraftId: input.sourceDraftId } : {}),
+          sourceDraftId: input.sourceDraftId,
           fields: mappedRequestFields(runtime, input),
           subEffects: sourcePlan.subEffects,
         });

@@ -4,6 +4,7 @@ import { M3020JiraEffectReconciliation1700000003020 } from "./3020-jira-effect-r
 import { M3030JiraAuthoritativeReadOutboxLease1700000003030 } from "./3030-jira-authoritative-read-outbox-lease.ts";
 import { M3040JiraEffectLeaseOwner1700000003040 } from "./3040-jira-effect-lease-owner.ts";
 import { M3050JiraInvocationMarker1700000003050 } from "./3050-jira-invocation-marker.ts";
+import { M3060JiraDraftCreateFence1700000003060 } from "./3060-jira-draft-create-fence.ts";
 
 export const jiraMigrationRegistry = Object.freeze([
   {
@@ -32,11 +33,17 @@ export const jiraMigrationRegistry = Object.freeze([
     owner: "connector:jira" as const,
     migration: M3050JiraInvocationMarker1700000003050,
   },
+  {
+    order: 3060,
+    owner: "connector:jira" as const,
+    migration: M3060JiraDraftCreateFence1700000003060,
+  },
 ]);
 export const jiraMigrations = Object.freeze(
   jiraMigrationRegistry.map(({ migration }) => migration),
 );
 export { M3050JiraInvocationMarker1700000003050 };
+export { M3060JiraDraftCreateFence1700000003060 };
 export {
   M3000JiraDiscoveryProfiles1700000003000,
   M3010JiraWebhookRate1700000003010,

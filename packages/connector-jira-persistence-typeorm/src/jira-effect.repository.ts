@@ -178,6 +178,86 @@ function assertImmutableIdentity(record: JiraEffectRecord, input: JiraEffectIden
 export class JiraEffectRepository {
   constructor(private readonly source: DataSource) {}
 
+  async draftCreateStarted(draftId: string): Promise<boolean> {
+    const rows = (await this.source.query(
+      `SELECT 1 FROM jira_draft_create_fences WHERE draft_id=$1::uuid
+       UNION ALL
+       SELECT 1 FROM jira_effect_reconciliations e
+       JOIN connector_commands c ON c.id=e.command_id
+       WHERE c.operation='request.create'
+         AND c.payload #>> '{metadata,source,intakeDraftId}'=$1::text
+         AND e.invocation_started_at IS NOT NULL
+       LIMIT 1`,
+      [draftId],
+    )) as readonly Row[];
+    return rows.length > 0;
+  }
+
+  async draftCreateUnresolvedForAnotherEffect(draftId: string, effectId: string): Promise<boolean> {
+    const rows = (await this.source.query(
+      `SELECT 1 FROM jira_draft_create_fences f
+       LEFT JOIN jira_effect_reconciliations e ON e.effect_id=f.owner_effect_id
+       WHERE f.draft_id=$1::uuid AND f.owner_effect_id<>$2
+         AND COALESCE(e.state,'')<>'CONFIRMED'
+       UNION ALL
+       SELECT 1 FROM jira_effect_reconciliations e
+       JOIN connector_commands c ON c.id=e.command_id
+       WHERE c.operation='request.create'
+         AND c.payload #>> '{metadata,source,intakeDraftId}'=$1::text
+         AND e.invocation_started_at IS NOT NULL
+         AND e.effect_id<>$2 AND e.state<>'CONFIRMED'
+       UNION ALL
+       SELECT 1 FROM jira_effect_reconciliations e
+       JOIN connector_commands c ON c.id=e.command_id
+       WHERE c.operation='request.create'
+         AND c.payload #>> '{metadata,source,intakeDraftId}'=$1::text
+         AND e.invocation_started_at IS NOT NULL
+       HAVING count(*)>1
+       LIMIT 1`,
+      [draftId, effectId],
+    )) as readonly Row[];
+    return rows.length > 0;
+  }
+
+  async markDraftCreateInProgress(
+    claim: JiraEffectClaim,
+    draftId: string,
+    now: Date,
+  ): Promise<boolean> {
+    assertClaimInput(claim, now);
+    return await this.source.transaction(async (manager) => {
+      const reserved = mutationRows(
+        await manager.query(
+          `INSERT INTO jira_draft_create_fences(draft_id,owner_effect_id,created_at)
+           SELECT $1::uuid,$2,$3
+           WHERE NOT EXISTS (
+             SELECT 1 FROM jira_effect_reconciliations e
+             JOIN connector_commands c ON c.id=e.command_id
+             WHERE c.operation='request.create'
+               AND c.payload #>> '{metadata,source,intakeDraftId}'=$1::text
+               AND e.invocation_started_at IS NOT NULL
+           )
+           ON CONFLICT(draft_id) DO NOTHING RETURNING draft_id`,
+          [draftId, claim.effectId, now],
+        ),
+      );
+      if (!reserved.length) return false;
+      const marked = mutationRows(
+        await manager.query(
+          `UPDATE jira_effect_reconciliations
+             SET state='EFFECT_IN_PROGRESS',invocation_started_at=$2,updated_at=$2
+           WHERE effect_id=$1 AND state='LOOKUP_REQUIRED'
+             AND invocation_started_at IS NULL AND external_entity_id IS NULL
+             AND lease_owner=$3 AND lease_token=$4::bigint AND lease_until>$2
+           RETURNING id`,
+          [claim.effectId, now, claim.owner, claim.token],
+        ),
+      );
+      if (!marked.length) throw new Error("JIRA_EFFECT_FENCE_REJECTED");
+      return true;
+    });
+  }
+
   async ensure(input: JiraEffectIdentity): Promise<JiraEffectRecord> {
     await this.source.query(
       `INSERT INTO jira_effect_reconciliations(

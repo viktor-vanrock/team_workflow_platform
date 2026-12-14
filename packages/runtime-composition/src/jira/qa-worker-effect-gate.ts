@@ -128,6 +128,14 @@ export async function revalidateQaJiraRequestCreateEffect(
     throw new Error("JIRA_REQUEST_CREATE_COMMAND_INVALID");
   if (!command.target || typeof command.target !== "object" || Array.isArray(command.target))
     throw new Error("JIRA_REQUEST_CREATE_TARGET_INVALID");
+  if (
+    !command.source.intakeDraftId ||
+    !command.payload ||
+    typeof command.payload !== "object" ||
+    Array.isArray(command.payload) ||
+    (command.payload as Row).sourceDraftId !== command.source.intakeDraftId
+  )
+    throw new Error("JIRA_REQUEST_CREATE_DRAFT_IDENTITY_MISMATCH");
   const target = command.target as Row;
   const targetWorkspaceId = String(target.workspaceId ?? "");
   const targetProjectId = String(target.projectId ?? "");

@@ -98,7 +98,7 @@ function command(): ConnectorCommand {
       naturalKey: "draft-1",
     },
     targetHash: digest("target"),
-    payload: { summary: "Request" },
+    payload: { summary: "Request", sourceDraftId: "draft-1" },
     payloadHash: digest("payload"),
     expectedExternalState: { mode: "MUST_NOT_EXIST" },
     bindingRef: ref("binding", 2),
@@ -213,6 +213,16 @@ function source(
 }
 
 describe("qa-jira request-create effect-time gate", () => {
+  it("rejects a payload draft different from the command source before dispatch", async () => {
+    await expect(
+      revalidateQaJiraRequestCreateEffect(
+        source(),
+        { ...command(), payload: { sourceDraftId: "another-draft" } },
+        resolved(),
+        at,
+      ),
+    ).rejects.toThrow("JIRA_REQUEST_CREATE_DRAFT_IDENTITY_MISMATCH");
+  });
   it("re-authorizes the human and exact persisted ordered pin set", async () => {
     const decision = await revalidateQaJiraRequestCreateEffect(source(), command(), resolved(), at);
     expect(decision.authorizationBasis).toEqual({

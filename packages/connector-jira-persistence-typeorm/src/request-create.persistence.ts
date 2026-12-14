@@ -44,8 +44,20 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     const observed = await this.delegate.lookup(marker, sourceDraftId);
     // Pagination completeness is search visibility, not proof that an invoked
     // POST had no effect. An eventual index may still omit the created issue.
+    const draftCreateStarted =
+      sourceDraftId !== undefined && observed.state === "PROVEN_ABSENT"
+        ? await this.effects.draftCreateStarted(sourceDraftId)
+        : false;
+    const otherCreateUnresolved =
+      sourceDraftId !== undefined && observed.state === "FOUND"
+        ? await this.effects.draftCreateUnresolvedForAnotherEffect(
+            sourceDraftId,
+            this.claim.effectId,
+          )
+        : false;
     const lookup: JiraEffectLookup =
-      current.invocationStartedAt && observed.state === "PROVEN_ABSENT"
+      ((current.invocationStartedAt || draftCreateStarted) && observed.state === "PROVEN_ABSENT") ||
+      otherCreateUnresolved
         ? Object.freeze({ state: "UNKNOWN" })
         : observed;
     await this.effects.recordLookup(
@@ -77,7 +89,13 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     }>,
   ): Promise<Readonly<{ externalEntityId: string }>> {
     this.#assertEffect(input.marker);
-    await this.effects.markInProgress(this.claim, new Date());
+    if (input.sourceDraftId === undefined) {
+      await this.effects.markInProgress(this.claim, new Date());
+    } else if (
+      !(await this.effects.markDraftCreateInProgress(this.claim, input.sourceDraftId, new Date()))
+    ) {
+      throw new Error("JIRA_DRAFT_CREATE_AMBIGUOUS");
+    }
     const created = await this.delegate.create(input);
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
     return created;
