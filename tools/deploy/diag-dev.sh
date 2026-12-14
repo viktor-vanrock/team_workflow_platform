@@ -1,0 +1,140 @@
+#!/bin/sh
+set -u
+
+namespace=d-rndml-infra
+hosts=${DIAG_HOSTS:-llm-router-dev.apps.advosd.sberdevices.ru}
+
+mask_sensitive_lines() {
+  awk '
+    {
+      if (tolower($0) ~ /bearer|token|password|postgres(ql)?:\/\/|cookie|authorization|header|database_url|session_keys|secret|api[_-]?key|private[_-]?key/ || $0 ~ /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/) {
+        print "[REDACTED sensitive line]"
+      } else {
+        print
+      }
+    }
+  '
+}
+
+safe_logs() {
+  mask_sensitive_lines | awk '
+    {
+      if ($0 == "[REDACTED sensitive line]") {
+        print
+      } else if (match($0, /"reasonCode"[[:space:]]*:[[:space:]]*"[A-Z0-9_]+"/)) {
+        print substr($0, RSTART, RLENGTH)
+      } else if (match($0, /"status"[[:space:]]*:[[:space:]]*"(STARTED|UP|READY|FAILED)"/)) {
+        print substr($0, RSTART, RLENGTH)
+      } else {
+        hidden++
+      }
+    }
+    END { if (hidden) printf "[filtered %d other log lines]\n", hidden }
+  '
+}
+
+echo '=== Pods ==='
+oc -n "$namespace" get pods -o wide || true
+echo '=== Recent events (without message text) ==='
+oc -n "$namespace" get events --sort-by=.lastTimestamp -o 'custom-columns=LAST:.lastTimestamp,TYPE:.type,REASON:.reason,OBJECT:.involvedObject.name' | tail -n 100 || true
+
+pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/(workspace|qa-api|hermes|worker)-' | sed 's|^pod/||' || true)
+hermes_pod=
+workspace_pod=
+qa_pod=
+for pod in $pods; do
+  phase=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.status.phase}' 2>/dev/null || true)
+  if [ "$phase" = Running ]; then
+    case "$pod" in
+      hermes-*) [ -n "$hermes_pod" ] || hermes_pod=$pod ;;
+      workspace-*) [ -n "$workspace_pod" ] || workspace_pod=$pod ;;
+      qa-api-*) [ -n "$qa_pod" ] || qa_pod=$pod ;;
+    esac
+  fi
+  echo "=== $pod: $phase ==="
+  if [ "$phase" != Running ]; then
+    echo '--- describe (safe fields only) ---'
+    oc -n "$namespace" describe pod "$pod" 2>&1 | awk '/^(Name|Namespace|Status|Reason|Start Time|Controlled By):/ { print } /^  (Type|Reason|Message):/ && $0 !~ /Message:/ { print }' || true
+  fi
+  containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  for container in $containers; do
+    echo "--- $pod / $container: current ---"
+    oc -n "$namespace" logs "$pod" -c "$container" --tail=200 2>&1 | safe_logs || true
+    echo "--- $pod / $container: previous ---"
+    oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 2>&1 | safe_logs || true
+  done
+  echo "--- $pod: last 50 matching current log lines ---"
+  oc -n "$namespace" logs "$pod" --all-containers=true --tail=200 --timestamps=true 2>&1 \
+    | mask_sensitive_lines \
+    | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus' \
+    | tail -n 50 || true
+done
+
+echo '=== Exec permissions ==='
+if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
+  echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
+  exit 0
+fi
+
+for pod in "$hermes_pod" "$qa_pod"; do
+  [ -n "$pod" ] || continue
+  echo "=== $pod: /vault/secrets filenames ==="
+  if names=$(oc -n "$namespace" exec "$pod" -- ls -1 /vault/secrets 2>/dev/null); then
+    printf '%s\n' "$names" | awk '/^[a-zA-Z0-9._-]+$/ { print }' || true
+  else
+    echo 'Список файлов недоступен (exec или каталог).'
+  fi
+done
+
+node_diagnostics='
+const dns = require("node:dns/promises");
+const fs = require("node:fs");
+const hosts = (process.argv[1] || "").split(",");
+async function main() {
+  for (const raw of hosts) {
+    const host = raw.trim();
+    if (!/^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(host)) {
+      console.log("INVALID_HOST"); continue;
+    }
+    try {
+      const addresses = await dns.lookup(host, { all: true });
+      console.log("DNS", host, addresses.map(item => item.address).join(","));
+    } catch (error) { console.log("DNS", host, /^[A-Z0-9_]+$/.test(error.code || "") ? error.code : "ERROR"); }
+    try {
+      const response = await fetch(`https://${host}/`, { signal: AbortSignal.timeout(8000), redirect: "manual" });
+      console.log("FETCH", host, response.status);
+      await response.body?.cancel();
+    } catch (error) {
+      const code = error.cause?.code || error.code;
+      console.log("FETCH", host, typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "ERROR");
+    }
+  }
+  if (process.argv[2] === "config") {
+    const path = ["/etc/awp/hermes/config.json", "/vault/secrets/config"].find(item => fs.existsSync(item));
+    if (!path) { console.log("CONFIG_UNAVAILABLE"); return; }
+    try {
+      const config = JSON.parse(fs.readFileSync(path, "utf8"));
+      const mode = ["deterministic", "openai-compatible"].includes(config.mode) ? config.mode : "UNKNOWN";
+      const ref = config.network?.ref;
+      const safeRef = ref?.id === "hermes-model-network" && Number.isSafeInteger(ref.version)
+        && /^sha256:[a-f0-9]{64}$/.test(ref.contentHash || "")
+        ? { id: ref.id, version: ref.version, contentHash: ref.contentHash } : null;
+      const endpoint = config.endpoint === "https://llm-router-dev.apps.advosd.sberdevices.ru/v1/chat/completions" ? config.endpoint : undefined;
+      const model = config.model === "ihub/deepseek-v4.1-flash" ? config.model : undefined;
+      console.log("CONFIG_SOURCE", path === "/etc/awp/hermes/config.json" ? "CONFIGMAP_PATH" : "VAULT_PATH");
+      console.log("CONFIG_SAFE_PREVIEW", JSON.stringify({ mode, endpoint, model, network: { ref: safeRef } }).slice(0, 300));
+    } catch { console.log("CONFIG_INVALID_OR_UNREADABLE"); }
+  }
+}
+main().catch(() => console.log("DIAGNOSTIC_ERROR"));
+'
+
+echo '=== DNS and HTTPS ==='
+if [ -n "$hermes_pod" ] && oc -n "$namespace" exec "$hermes_pod" -- node -e "$node_diagnostics" "$hosts" config 2>/dev/null; then
+  :
+elif [ -n "$workspace_pod" ]; then
+  echo 'Hermes exec недоступен; пробуем workspace (CONFIG Hermes недоступен).'
+  oc -n "$namespace" exec "$workspace_pod" -- node -e "$node_diagnostics" "$hosts" 2>/dev/null || echo 'Exec workspace недоступен или Node.js не запустился.'
+else
+  echo 'Exec Hermes недоступен; pod workspace не найден.'
+fi
