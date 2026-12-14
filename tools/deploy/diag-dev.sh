@@ -116,6 +116,36 @@ async function main() {
   for (const field of Object.keys(fields).sort()) {
     if (/^[A-Za-z0-9_-]{1,128}$/.test(field)) console.log("VAULT_KV_FIELD", field);
   }
+  const jiraToken = fields.JIRA_TOKEN;
+  if (typeof jiraToken !== "string" || !jiraToken || /[\r\n]/.test(jiraToken)) {
+    console.log("JIRA_TOKEN_UNAVAILABLE"); return;
+  }
+  const permissions = ["BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS"];
+  const jiraHeaders = { authorization: `Bearer ${jiraToken}` };
+  const myself = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
+    headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("JIRA_MYSELF_HTTP", myself.status);
+  if (myself.status === 401) console.log("JIRA_MYSELF_UNAUTHORIZED_401");
+  if (myself.ok) {
+    const user = await myself.json();
+    if (typeof user?.name === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(user.name) &&
+        !user.name.includes(jiraToken) && !user.name.includes(token)) console.log("JIRA_MYSELF_NAME", user.name);
+    else console.log("JIRA_MYSELF_NAME_UNAVAILABLE");
+  } else await myself.body?.cancel();
+  const query = new URLSearchParams({ projectKey: "RNDB2C", permissions: permissions.join(",") });
+  const access = await fetch(`https://tasks.sberdevices.ru/rest/api/2/mypermissions?${query}`, {
+    headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("JIRA_PERMISSIONS_HTTP", access.status);
+  if (access.status === 401) console.log("JIRA_PERMISSIONS_UNAUTHORIZED_401");
+  if (access.ok) {
+    const data = await access.json();
+    for (const permission of permissions) {
+      const allowed = data?.permissions?.[permission]?.havePermission;
+      console.log("JIRA_PERMISSION", permission, typeof allowed === "boolean" ? String(allowed) : "UNKNOWN");
+    }
+  } else await access.body?.cancel();
 }
 main().catch(() => console.log("VAULT_DIAGNOSTIC_FAILED"));
 ' 2>/dev/null || echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
