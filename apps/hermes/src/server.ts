@@ -65,17 +65,29 @@ export function createHermesServer(config: HermesServiceConfig) {
           return send(response, 400, { code: "HERMES_CONTENT_TYPE_INVALID" });
         if (Number(request.headers["content-length"] ?? 0) > hermesBodyLimit)
           return send(response, 413, { code: "HERMES_BODY_TOO_LARGE" });
-        if (request.url === "/v1/project-context")
-          return send(
-            response,
-            200,
-            await runHermesContext(
-              parseHermesContextRequest(await body(request)),
-              config.jsonModel,
-            ),
+        const diagnostics = request.headers["x-awp-hermes-diagnostics"] === "1";
+        if (request.url === "/v1/project-context") {
+          const result = await runHermesContext(
+            parseHermesContextRequest(await body(request)),
+            config.jsonModel,
+            config.modelTimeoutMs,
           );
+          if (diagnostics) return send(response, 200, result);
+          const legacy = { ...result };
+          delete legacy.reasonCode;
+          delete legacy.httpStatus;
+          return send(response, 200, legacy);
+        }
         const input = parseHermesRequest(await body(request));
-        return send(response, 200, await runProjectModel(input, config.model));
+        const result = await runProjectModel(input, config.model, config.modelTimeoutMs);
+        if (diagnostics) return send(response, 200, result);
+        const legacy = { ...result };
+        delete legacy.reasonCode;
+        delete legacy.httpStatus;
+        return send(response, 200, {
+          ...legacy,
+          ...(result.reasonCode ? { reasonCode: "MODEL_UNAVAILABLE" } : {}),
+        });
       })().catch((error: unknown) => {
         if (!response.destroyed && !response.headersSent)
           send(
@@ -86,6 +98,6 @@ export function createHermesServer(config: HermesServiceConfig) {
       });
     },
   );
-  server.setTimeout(5000, (socket) => socket.destroy());
+  server.setTimeout(25000, (socket) => socket.destroy());
   return server;
 }

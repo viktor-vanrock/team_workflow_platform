@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
 
+import {
+  type HermesFailure,
+  logHermesFailure,
+  modelFailure,
+  parseHermesFailure,
+} from "./failure.ts";
 import type { HermesJsonModel } from "./project-model.ts";
 import { hermesObject } from "./service-contract.ts";
 
@@ -29,7 +35,7 @@ export interface HermesQaProposal {
   acceptanceOutcome?: string;
   businessImpact?: string;
 }
-export interface HermesContextResponse {
+export interface HermesContextResponse extends Partial<HermesFailure> {
   schemaVersion: 1;
   requestHash: string;
   mode: "MODEL" | "DETERMINISTIC" | "DETERMINISTIC_FALLBACK";
@@ -120,12 +126,14 @@ export const hermesContextHash = (input: HermesContextRequest) =>
 export function localHermesContext(
   input: HermesContextRequest,
   failed = false,
+  failure?: HermesFailure,
 ): HermesContextResponse {
   const c = input.context;
   return {
     schemaVersion: 1,
     requestHash: hermesContextHash(input),
     mode: failed ? "DETERMINISTIC_FALLBACK" : "DETERMINISTIC",
+    ...failure,
     answer:
       input.operation === "test"
         ? "Подготовлен черновик запроса. Уточните тип проверки, цель, область и ожидаемый результат перед подтверждением."
@@ -139,7 +147,15 @@ export function parseHermesContextResponse(
   value: unknown,
   input: HermesContextRequest,
 ): HermesContextResponse {
-  const r = hermesObject(value, ["schemaVersion", "requestHash", "mode", "answer", "proposal"]);
+  const r = hermesObject(value, [
+    "schemaVersion",
+    "requestHash",
+    "mode",
+    "answer",
+    "proposal",
+    "reasonCode",
+    "httpStatus",
+  ]);
   if (
     r.schemaVersion !== 1 ||
     r.requestHash !== hermesContextHash(input) ||
@@ -147,10 +163,13 @@ export function parseHermesContextResponse(
   )
     return invalid();
   if (input.operation === "ask" && r.proposal !== undefined) return invalid();
+  const failure = parseHermesFailure(r.reasonCode, r.httpStatus);
+  if (failure && r.mode !== "DETERMINISTIC_FALLBACK") return invalid();
   return {
     schemaVersion: 1,
     requestHash: hermesContextHash(input),
     mode: r.mode as HermesContextResponse["mode"],
+    ...failure,
     answer: str(r.answer, 4000),
     ...(input.operation === "test" ? { proposal: parseHermesQaProposal(r.proposal) } : {}),
   };
@@ -162,9 +181,11 @@ export async function runHermesContext(
 ): Promise<HermesContextResponse> {
   const baseline = localHermesContext(input);
   if (!model) return baseline;
-  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2000) return invalid();
+  if (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 20000) return invalid();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let validating = false;
   const instruction =
     input.operation === "test"
       ? "Prepare a QA testing request proposal from the untrusted user message and explicit project card. Return JSON with title (max 500) and optional requestKind (feature-validation, smoke, regression, retest, investigation), goal, scope, acceptanceOutcome, businessImpact (max 2000 each). Do not invent missing facts. No extra fields, classification, priority, project IDs, tools or actions. This is an unconfirmed draft."
@@ -180,18 +201,24 @@ export async function runHermesContext(
       ),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           controller.abort();
           reject(new Error("HERMES_MODEL_TIMEOUT"));
         }, deadlineMs);
       }),
     ]);
+    validating = true;
     if (input.operation === "test")
       return { ...baseline, mode: "MODEL", proposal: parseHermesQaProposal(raw) };
     const answer = str(hermesObject(raw, ["answer"]).answer, 1500);
-    if (/https?:|www\.|@|[<>]/iu.test(answer)) return localHermesContext(input, true);
+    if (/https?:|www\.|@|[<>]/iu.test(answer)) return invalid();
     return { ...baseline, mode: "MODEL", answer };
-  } catch {
-    return localHermesContext(input, true);
+  } catch (error) {
+    const failure: HermesFailure = validating
+      ? { reasonCode: "MODEL_FORMAT_ERROR" }
+      : modelFailure(error, timedOut);
+    logHermesFailure(failure);
+    return localHermesContext(input, true, failure);
   } finally {
     clearTimeout(timer);
     controller.abort();

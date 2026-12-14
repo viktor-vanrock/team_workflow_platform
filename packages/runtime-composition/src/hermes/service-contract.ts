@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ProjectDialogueDraft } from "@awp/competency-ui-sdk";
 
+import { type HermesFailure, parseHermesFailure } from "./failure.ts";
 import { advanceProjectDialogue } from "./project-dialogue.ts";
 
 export const HERMES_PROJECT_DIALOGUE = "HERMES_PROJECT_DIALOGUE";
@@ -21,8 +22,7 @@ export type HermesProposal = ReturnType<typeof advanceProjectDialogue> & {
   schemaVersion: 1;
   requestHash: string;
   mode: "DETERMINISTIC" | "MODEL" | "DETERMINISTIC_FALLBACK";
-  reasonCode?: "MODEL_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
-};
+} & Partial<HermesFailure>;
 export interface HermesDialoguePort {
   advance(input: HermesRequest): Promise<HermesProposal>;
   ready(): Promise<boolean>;
@@ -126,6 +126,7 @@ export function parseHermesProposal(value: unknown, input: HermesRequest): Herme
     "reply",
     "mode",
     "reasonCode",
+    "httpStatus",
   ]);
   const draft = parseHermesDraft(result.draft),
     rendered = describeHermesDraft(draft);
@@ -134,18 +135,16 @@ export function parseHermesProposal(value: unknown, input: HermesRequest): Herme
     result.requestHash !== hermesRequestHash(input) ||
     result.state !== rendered.state ||
     result.reply !== rendered.reply ||
-    !["DETERMINISTIC", "MODEL", "DETERMINISTIC_FALLBACK"].includes(String(result.mode)) ||
-    (result.reasonCode !== undefined &&
-      !["MODEL_UNAVAILABLE", "SERVICE_UNAVAILABLE"].includes(String(result.reasonCode)))
+    !["DETERMINISTIC", "MODEL", "DETERMINISTIC_FALLBACK"].includes(String(result.mode))
   )
     return invalid();
+  const failure = parseHermesFailure(result.reasonCode, result.httpStatus);
+  if (failure && result.mode !== "DETERMINISTIC_FALLBACK") return invalid();
   return {
     ...rendered,
     schemaVersion: 1,
     requestHash: hermesRequestHash(input),
     mode: result.mode as HermesProposal["mode"],
-    ...(result.reasonCode
-      ? { reasonCode: result.reasonCode as NonNullable<HermesProposal["reasonCode"]> }
-      : {}),
+    ...failure,
   };
 }

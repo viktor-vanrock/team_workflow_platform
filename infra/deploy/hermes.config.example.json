@@ -4,6 +4,8 @@
   "model": "REPLACE_WITH_APPROVED_MODEL",
   "tokenFile": "/run/hermes/model-token",
   "caFile": "/run/hermes/model-ca.pem",
+  "modelTimeoutMs": 20000,
+  "retryWithoutOptionalFieldsOn400": false,
   "network": {
     "ref": {
       "id": "hermes-model-network",
@@ -11,8 +13,8 @@
       "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "mode": "CORPORATE",
-    "validUntil": "2026-12-01T00:00:00.000Z",
-    "deadlineMs": 2000,
+    "validUntil": "2027-09-25T00:00:00.000Z",
+    "deadlineMs": 18000,
     "maximumRequestBytes": 16384,
     "maximumResponseBytes": 32768,
     "endpoints": [

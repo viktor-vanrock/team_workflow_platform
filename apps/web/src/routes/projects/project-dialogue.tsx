@@ -34,6 +34,7 @@ export function ProjectDialogueRoute(props: {
 }) {
   const [dialogue, setDialogue] = useState<ProjectDialogueView>();
   const [message, setMessage] = useState("");
+  const [waitingForHermes, setWaitingForHermes] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const transport = useRef(props);
@@ -111,6 +112,7 @@ export function ProjectDialogueRoute(props: {
   async function send(confirm = false) {
     if (!dialogue || busy || (!confirm && !message.trim())) return;
     setBusy(true);
+    if (!confirm) setWaitingForHermes(true);
     setError("");
     const body = {
       expectedVersion: dialogue.version,
@@ -132,6 +134,7 @@ export function ProjectDialogueRoute(props: {
     } catch (error) {
       setError((error as Error).message);
     } finally {
+      if (!confirm) setWaitingForHermes(false);
       setBusy(false);
     }
   }
@@ -181,6 +184,9 @@ export function ProjectDialogueRoute(props: {
               }}
             >
               <Stack spacing={2}>
+                {waitingForHermes && (
+                  <Typography role="status">Hermes обрабатывает запрос</Typography>
+                )}
                 <TextField
                   label="Сообщение Hermes"
                   multiline

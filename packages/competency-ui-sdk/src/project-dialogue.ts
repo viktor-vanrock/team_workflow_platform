@@ -13,4 +13,16 @@ export interface ProjectDialogueView {
   readonly draft: ProjectDialogueDraft;
   readonly messages: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
   readonly projectId?: string;
+  readonly hermes?: {
+    readonly mode: "DETERMINISTIC" | "MODEL" | "DETERMINISTIC_FALLBACK";
+    readonly reasonCode?:
+      | "MODEL_UNAVAILABLE"
+      | "MODEL_TIMEOUT"
+      | "MODEL_HTTP_ERROR"
+      | "MODEL_FORMAT_ERROR"
+      | "MODEL_NETWORK_ERROR"
+      | "MODEL_POLICY_DENIED"
+      | "SERVICE_UNAVAILABLE";
+    readonly httpStatus?: number;
+  };
 }

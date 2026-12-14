@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { runProjectModel } from "../../../packages/runtime-composition/src/hermes/project-model.ts";
 import { parseHermesRequest } from "../../../packages/runtime-composition/src/hermes/service-contract.ts";
@@ -43,6 +43,7 @@ describe("Hermes model boundary", () => {
     );
   });
   it("bounds a provider ignoring abort and never exposes its failure", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     let signal: AbortSignal | undefined;
     const result = await runProjectModel(
       input(),
@@ -55,7 +56,7 @@ describe("Hermes model boundary", () => {
     expect(signal?.aborted).toBe(true);
     expect(result).toMatchObject({
       mode: "DETERMINISTIC_FALLBACK",
-      reasonCode: "MODEL_UNAVAILABLE",
+      reasonCode: "MODEL_TIMEOUT",
     });
     expect(
       JSON.stringify(
@@ -64,5 +65,26 @@ describe("Hermes model boundary", () => {
         }),
       ),
     ).not.toContain("SECRET");
+    expect(log.mock.calls).toEqual([
+      [JSON.stringify({ reasonCode: "MODEL_TIMEOUT" })],
+      [JSON.stringify({ reasonCode: "MODEL_NETWORK_ERROR" })],
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("SECRET");
+    log.mockRestore();
+  });
+  it("preserves the legacy two-second default deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const result = runProjectModel(input(), async () => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(1999);
+      const pending = vi.fn();
+      void result.then(pending);
+      await Promise.resolve();
+      expect(pending).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await result).mode).toBe("DETERMINISTIC_FALLBACK");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

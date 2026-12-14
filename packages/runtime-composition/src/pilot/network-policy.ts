@@ -33,7 +33,13 @@ export interface NetworkTransportOptions {
   readonly tls?: Pick<ConnectionOptions, "ca" | "cert" | "key" | "passphrase">;
 }
 type Endpoint = OutboundNetworkPolicy["endpoints"][number];
-const failure = () => new Error("NETWORK_REQUEST_DENIED");
+export class NetworkRequestError extends Error {
+  constructor(readonly category: "POLICY" | "NETWORK" | "TIMEOUT" | "FORMAT") {
+    super("NETWORK_REQUEST_DENIED");
+  }
+}
+const failure = (category: NetworkRequestError["category"] = "POLICY") =>
+  new NetworkRequestError(category);
 const hostname = (url: URL) => url.hostname.replace(/^\[|\]$/gu, "");
 const family = (address: string) => (isIP(address) === 4 ? "ipv4" : "ipv6");
 const matches = (list: BlockList, address: string) =>
@@ -76,13 +82,13 @@ const protectedAddresses = ranges([
 const loopback = ranges(["127.0.0.0/8", "::1/128"]);
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) throw failure();
+  if (signal.aborted) throw failure("TIMEOUT");
   let interrupt!: () => void;
   try {
     return await Promise.race([
       work,
       new Promise<never>((_resolve, reject) => {
-        interrupt = () => reject(failure());
+        interrupt = () => reject(failure("TIMEOUT"));
         signal.addEventListener("abort", interrupt, { once: true });
       }),
     ]);
@@ -210,8 +216,8 @@ export class PinnedNetworkTransport {
           )(host, signal),
           signal,
         );
+    if (signal.aborted) throw failure("TIMEOUT");
     if (
-      signal.aborted ||
       this.#expiresAt <= Date.now() ||
       !answers.length ||
       answers.length > 64 ||
@@ -309,12 +315,12 @@ export class PinnedNetworkTransport {
             const parts: Buffer[] = [];
             let size = 0;
             let rejected = false;
-            const deny = () => {
+            const deny = (category: NetworkRequestError["category"] = "NETWORK") => {
               rejected = true;
               parts.forEach((part) => {
                 part.fill(0);
               });
-              reject(failure());
+              reject(failure(category));
             };
             const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
               {
@@ -348,7 +354,7 @@ export class PinnedNetworkTransport {
                     response.headers["content-encoding"] !== "identity") ||
                   Number(response.headers["content-length"] ?? 0) > this.policy.maximumResponseBytes
                 ) {
-                  deny();
+                  deny(status >= 300 && status < 400 ? "POLICY" : "FORMAT");
                   response.destroy();
                   request.destroy(failure());
                   return;
@@ -357,17 +363,17 @@ export class PinnedNetworkTransport {
                   size += part.length;
                   if (rejected || size > this.policy.maximumResponseBytes) {
                     part.fill(0);
-                    deny();
+                    deny("FORMAT");
                     response.destroy();
                     request.destroy(failure());
                   } else parts.push(part);
                 });
-                response.once("error", deny);
-                response.once("aborted", deny);
+                response.once("error", () => deny());
+                response.once("aborted", () => deny());
                 response.once("end", () => {
                   try {
-                    if (rejected || signal.aborted || this.#expiresAt <= Date.now())
-                      throw failure();
+                    if (signal.aborted) throw failure("TIMEOUT");
+                    if (rejected || this.#expiresAt <= Date.now()) throw failure();
                     const responseHeaders = new Headers();
                     for (const [name, value] of Object.entries(response.headers)) {
                       if (Array.isArray(value))
@@ -387,8 +393,8 @@ export class PinnedNetworkTransport {
                     } finally {
                       bytes.fill(0);
                     }
-                  } catch {
-                    reject(failure());
+                  } catch (error) {
+                    reject(error instanceof NetworkRequestError ? error : failure("FORMAT"));
                   } finally {
                     parts.forEach((part) => {
                       part.fill(0);
@@ -397,7 +403,7 @@ export class PinnedNetworkTransport {
                 });
               },
             );
-            request.once("error", deny);
+            request.once("error", () => deny(signal.aborted ? "TIMEOUT" : "NETWORK"));
             request.end(body);
           }),
           signal,
@@ -405,8 +411,8 @@ export class PinnedNetworkTransport {
       } finally {
         body?.fill(0);
       }
-    } catch {
-      throw failure();
+    } catch (error) {
+      throw error instanceof NetworkRequestError ? error : failure("NETWORK");
     }
   };
 }

@@ -39,6 +39,7 @@ export interface HermesServiceConfig {
   mode: "deterministic" | "openai-compatible";
   model?: ProjectModel;
   jsonModel?: HermesJsonModel;
+  modelTimeoutMs?: number;
   ready: () => boolean;
 }
 export function loadHermesServiceConfig(env = process.env): HermesServiceConfig {
@@ -50,7 +51,16 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
       env.AWP_HERMES_CONFIG_PATH
         ? JSON.parse(readFileSync(env.AWP_HERMES_CONFIG_PATH, "utf8"))
         : { mode: "deterministic" },
-      ["mode", "endpoint", "model", "tokenFile", "caFile", "network"],
+      [
+        "mode",
+        "endpoint",
+        "model",
+        "tokenFile",
+        "caFile",
+        "network",
+        "modelTimeoutMs",
+        "retryWithoutOptionalFieldsOn400",
+      ],
     );
     if (config.mode === "deterministic") {
       if (Object.keys(config).length !== 1) throw new Error();
@@ -63,6 +73,16 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
       !/^[a-zA-Z0-9._:/-]{1,160}$/u.test(config.model) ||
       /REPLACE|CHANGE|EXAMPLE/iu.test(config.model) ||
       typeof config.tokenFile !== "string"
+    )
+      throw new Error();
+    const modelTimeoutMs = config.modelTimeoutMs === undefined ? 2000 : config.modelTimeoutMs;
+    if (
+      typeof modelTimeoutMs !== "number" ||
+      !Number.isInteger(modelTimeoutMs) ||
+      modelTimeoutMs < 1 ||
+      modelTimeoutMs > 20000 ||
+      (config.retryWithoutOptionalFieldsOn400 !== undefined &&
+        typeof config.retryWithoutOptionalFieldsOn400 !== "boolean")
     )
       throw new Error();
     const endpoint = new URL(config.endpoint);
@@ -78,7 +98,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
     if (
       !network ||
       network.mode !== "CORPORATE" ||
-      network.deadlineMs > 2000 ||
+      network.deadlineMs > 18000 ||
       network.maximumRequestBytes > 16_384 ||
       network.maximumResponseBytes > 32_768 ||
       network.endpoints.length !== 1
@@ -103,6 +123,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
       model: config.model,
       token: readHermesSecret(config.tokenFile),
       network,
+      retryWithoutOptionalFieldsOn400: config.retryWithoutOptionalFieldsOn400 === true,
       ...(ca ? { ca } : {}),
     };
     const model = createChatCompletionsModel(options),
@@ -113,6 +134,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
       mode: "openai-compatible",
       model,
       jsonModel,
+      modelTimeoutMs,
       ready: () => Date.now() < Date.parse(network.validUntil),
     };
   } catch {
