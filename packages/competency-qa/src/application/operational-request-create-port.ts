@@ -11,6 +11,7 @@ export interface QaOperationalRequestCreateTarget {
 }
 
 export interface QaOperationalRequestCreateInput {
+  readonly schemaVersion?: 2;
   readonly sourceDraftId: string;
   readonly workTypeKey: "qa.validation";
   readonly workTypeVersion: "1.0.0";

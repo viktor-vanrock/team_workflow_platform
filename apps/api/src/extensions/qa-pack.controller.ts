@@ -28,6 +28,7 @@ import {
   listConfirmedQaBacklog,
   onQaRequestConfirmed,
   type QaConfirmedDraft,
+  qaCreateInputFromDraft,
   type QaIntakePayload,
   type QaOperationalRequestCreateResult,
   QaProjectPolicyRepository,
@@ -66,6 +67,7 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "./qa-api-authorization.ts";
+import { qaCreateReplayPayload } from "./qa-create-replay.ts";
 import { QA_INTAKE_CONFIGURATION, type QaIntakeConfiguration } from "./qa-intake-configuration.ts";
 
 interface ScopeContext {
@@ -272,6 +274,17 @@ export class QaPackController {
     if (sourceCommand && unitOfWork instanceof CorporateAdmissionUnitOfWork)
       await unitOfWork.assertReplay(sourceCommand);
     if (this.deliveryMode === "DURABLE_WORKER" && sourceCommand?.status === "CONFIRMED") {
+      const currentPayload = json<QaIntakePayload>(row.intake_payload);
+      const currentInput = qaCreateInputFromDraft({
+        id: draftId,
+        payload: currentPayload,
+        authoritativeClassificationKey: currentPayload.requestedClassificationKey,
+      });
+      if (
+        digest(sourceCommand.payload) !==
+        digest(qaCreateReplayPayload(sourceCommand.payload, currentInput))
+      )
+        throw new ConflictException("QA_DRAFT_CREATE_IDENTITY_CONFLICT");
       const materialized = (await this.source.query(
         "SELECT id FROM work_items WHERE workspace_id=$1 AND project_id=$2 AND source_draft_id=$3 ORDER BY id",
         [workspaceId, projectId, draftId],
@@ -396,7 +409,7 @@ export class QaPackController {
                 await unitOfWork.assertReplay(existing);
               if (
                 digest(existing.target) !== digest(intent.target) ||
-                digest(existing.payload) !== digest(intent.payload) ||
+                digest(existing.payload) !== digest(qaCreateReplayPayload(existing.payload, intent.payload)) ||
                 digest(existing.bindingRef) !== digest(intent.bindingRef) ||
                 digest(existing.profileRef) !== digest(intent.profileRef) ||
                 existing.source.intakeDraftId !== draftId ||
@@ -477,7 +490,7 @@ export class QaPackController {
           if (!found[0]) throw new Error("QA_COMMAND_INSERT_LOST");
           if (
             digest(found[0].target) !== digest(intent.target) ||
-            digest(found[0].payload) !== digest(intent.payload)
+            digest(found[0].payload) !== digest(qaCreateReplayPayload(found[0].payload, intent.payload))
           )
             throw new ConflictException("IDEMPOTENCY_KEY_CONFLICT");
           commandId = String(found[0].id);
@@ -544,7 +557,12 @@ export class QaPackController {
     }
     if (!receipt && !configuration.inlineService)
       throw new Error("QA_INLINE_SERVICE_NOT_CONFIGURED");
-    if (!receipt)
+    if (!receipt) {
+      const commands = (await this.source.query(
+        "SELECT payload FROM connector_commands WHERE id=$1",
+        [commandId],
+      )) as readonly Readonly<{ payload: unknown }>[];
+      if (!commands[0]) throw new Error("QA_COMMAND_NOT_FOUND");
       receipt = await this.operationalBroker[qaUs1OperationalRoute].invoke(
         {
           scope: { kind: "PROJECT", workspaceId, projectId },
@@ -557,8 +575,9 @@ export class QaPackController {
           signal: new AbortController().signal,
         },
         candidate.commandIntent.target,
-        candidate.commandIntent.payload,
+        qaCreateReplayPayload(commands[0].payload, candidate.commandIntent.payload),
       );
+    }
     const workItemId = deterministicUuid(`${commandId}:work-item`);
     const delta = await this.source.transaction(async (manager) => {
       await manager.query("SELECT pg_advisory_xact_lock(hashtext($1))", [

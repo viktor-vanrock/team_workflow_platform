@@ -50,6 +50,7 @@ export interface OperationalWorkItemTarget {
 }
 
 export interface OperationalRequestCreateInput {
+  readonly schemaVersion?: 2;
   readonly sourceDraftId: string;
   readonly workTypeKey: "qa.validation";
   readonly workTypeVersion: "1.0.0";
@@ -331,6 +332,7 @@ export function assertOperationalTarget(target: OperationalWorkItemTarget): void
 
 export function assertSparseRequestCreate(input: OperationalRequestCreateInput): void {
   if (
+    (input.schemaVersion !== undefined && input.schemaVersion !== 2) ||
     input.sourceDraftId.length === 0 ||
     input.summary.trim().length === 0 ||
     input.dataClassificationKey.length === 0 ||

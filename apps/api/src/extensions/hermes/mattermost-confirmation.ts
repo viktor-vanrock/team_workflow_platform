@@ -14,6 +14,7 @@ import { CommandGateway, type CommandIntent, type WorkspaceContext } from "@awp/
 import { TypeOrmUnitOfWork } from "@awp/platform-persistence-typeorm";
 
 import { digest, object, reject, uuid } from "../onboarding/durable-http.ts";
+import { qaCreateReplayPayload } from "../qa-create-replay.ts";
 import type { QaIntakeConfiguration } from "../qa-intake-configuration.ts";
 import type { HermesMattermostBinding } from "./mattermost-config.ts";
 import { readMattermostProjectContext } from "./project-context-reader.ts";
@@ -252,7 +253,7 @@ export async function confirmMattermostRequest(
           );
           if (existing) {
             if (
-              digest(existing.payload) !== digest(intent.payload) ||
+              digest(existing.payload) !== digest(qaCreateReplayPayload(existing.payload, intent.payload)) ||
               digest(existing.target) !== digest(intent.target) ||
               digest(existing.bindingRef) !== digest(intent.bindingRef) ||
               digest(existing.profileRef) !== digest(intent.profileRef)

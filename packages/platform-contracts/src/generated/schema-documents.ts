@@ -8204,7 +8204,7 @@ export const schemaDocuments = [
     "contributionOrder": 200,
     "sourcePath": "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-create.v1.schema.json",
     "id": "urn:awp:schemas:operational-work-item:request-create:v1",
-    "digest": "sha256:39b2ad100affd526647f81ebfd8ba5dee53d9725ba43b1dbd4ce117e9be290de",
+    "digest": "sha256:dd44646a3688debbf255cd948c29b1bf7ff34f6ecf0dc7db0c1bb01de1681afd",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:operational-work-item:request-create:v1",
@@ -8221,6 +8221,9 @@ export const schemaDocuments = [
         "dataClassificationKey"
       ],
       "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
         "sourceDraftId": {
           "type": "string",
           "format": "uuid"

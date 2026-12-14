@@ -153,6 +153,30 @@ describe("qa-local US1 public controller", () => {
     expect(new Set(confirmations.map(({ workItemId }) => workItemId))).toHaveProperty("size", 1);
     expect(confirmations.filter(({ replayed }) => !replayed)).toHaveLength(1);
 
+    const repeat = () => controller.confirmDraft(
+      request,
+      localSeedIds.workspaceFunctional,
+      localSeedIds.alpha,
+      draft.draftId,
+      "qa-api-concurrent-1",
+      response,
+    );
+    await expect(repeat()).resolves.toMatchObject({ replayed: true });
+    await source!.query(
+      "UPDATE connector_commands SET payload = payload - 'schemaVersion' WHERE id = $1",
+      [confirmations[0]!.commandId],
+    );
+    await expect(repeat()).resolves.toMatchObject({ replayed: true });
+    await source!.query(
+      "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb($2::text)) WHERE id = $1",
+      [draft.draftId, "Changed title"],
+    );
+    await expect(repeat()).rejects.toThrow("IDEMPOTENCY_KEY_CONFLICT");
+    await source!.query(
+      "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb($2::text)) WHERE id = $1",
+      [draft.draftId, payload.title],
+    );
+
     const counts = (await source!.query(`
       SELECT
         (SELECT count(*)::int FROM connector_commands WHERE capability_key='operational-work-item') AS commands,

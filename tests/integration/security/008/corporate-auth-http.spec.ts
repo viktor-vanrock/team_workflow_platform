@@ -971,6 +971,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(confirmation.status).toBe(202);
         const command = (await confirmation.json()) as { commandId: string; state: string };
         expect(command.state).toBe("QUEUED");
+        expect(await source.query(
+          "SELECT payload #>> '{value,schemaVersion}' AS version FROM connector_commands WHERE id=$1",
+          [command.commandId],
+        )).toEqual([{ version: "2" }]);
         const replay = await api(
           `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
           {
@@ -980,6 +984,33 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         );
         expect(replay.status).toBe(202);
         expect(await replay.json()).toMatchObject({ commandId: command.commandId, replayed: true });
+        await source.query(
+          "UPDATE connector_commands SET payload = jsonb_set(payload, '{value}', (payload->'value') - 'schemaVersion') WHERE id=$1",
+          [command.commandId],
+        );
+        const legacyReplay = await api(
+          `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
+          { method: "POST", headers: confirmationHeaders },
+        );
+        expect(legacyReplay.status).toBe(202);
+        expect(await legacyReplay.json()).toMatchObject({ commandId: command.commandId, replayed: true });
+        await source.query(
+          "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb('Changed title'::text)) WHERE id=$1",
+          [createdQaDraftBody.draftId],
+        );
+        const changedReplay = await api(
+          `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
+          { method: "POST", headers: confirmationHeaders },
+        );
+        expect(changedReplay.status).toBe(409);
+        await source.query(
+          "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb('Corporate QA draft'::text)) WHERE id=$1",
+          [createdQaDraftBody.draftId],
+        );
+        await source.query(
+          "UPDATE connector_commands SET payload = jsonb_set(payload, '{value,schemaVersion}', '2'::jsonb) WHERE id=$1",
+          [command.commandId],
+        );
         const queued = (await source.query(
           "SELECT state,count(*)::int AS count FROM connector_commands WHERE workspace_id=$1 AND project_id=$2 AND id=$3 GROUP BY state",
           [workspace, project, command.commandId],

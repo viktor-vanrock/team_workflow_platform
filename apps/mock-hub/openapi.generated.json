@@ -8626,6 +8626,9 @@
           "dataClassificationKey"
         ],
         "properties": {
+          "schemaVersion": {
+            "const": 2
+          },
           "sourceDraftId": {
             "type": "string",
             "format": "uuid"
@@ -57895,7 +57898,7 @@
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/operational-result.v1.schema.json": "sha256:90658aeabfa5bacc1b309dad04c86badb07d14e884f53b30d6e9e50d6450612d",
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/operational-scope.v1.schema.json": "sha256:f0a941234ed62dc7fc3846111af7aba902581c68e0c3100f8112bb92aedbfdc5",
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/operational-target.v1.schema.json": "sha256:d389d0e3c3cfa2a4a1a686ea5b28f69b6fd02d9ea1d9e9a6e259995623857836",
-    "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-create.v1.schema.json": "sha256:84b539df812c300d458bfdadbaaf9a041e4f242804ab9c53039c8b62e6467137",
+    "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-create.v1.schema.json": "sha256:8336be8acc5de7da562aa62b489f8a39c9592e8970c1a3e5f873aef672f8fa64",
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-transition.v1.schema.json": "sha256:5700fe90df5f96c72e0b7ff4f04bf6f4c58da894981a8f41982e7215d96f070f",
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/qa/completion-candidate.v1.schema.json": "sha256:cab049c35b262c375397e2345957efbc042f85e7937aa439d446a78dbccfe38a",
     "specs/002-qa-manual-walking-skeleton/contracts/schemas/qa/defect-draft-proposal.v1.schema.json": "sha256:ada9a7e93d4c797f73a088f0275ea5022fce8fc73f8607ee24775ddb0bf6dc9d",

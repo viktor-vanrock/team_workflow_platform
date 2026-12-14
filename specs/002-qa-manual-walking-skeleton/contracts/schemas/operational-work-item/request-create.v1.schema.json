@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": ["sourceDraftId", "workTypeKey", "workTypeVersion", "requestKind", "summary", "requestedNormalizedStatus", "dataClassificationKey"],
   "properties": {
+    "schemaVersion": { "const": 2 },
     "sourceDraftId": { "type": "string", "format": "uuid" },
     "workTypeKey": { "const": "qa.validation" },
     "workTypeVersion": { "const": "1.0.0" },
