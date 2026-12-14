@@ -94,13 +94,50 @@ export function createCorporateProbeObserver(
       const project = obj(profile.project);
       if (typeof project.id !== "string" || !/^[A-Za-z0-9._-]{1,128}$/u.test(project.id))
         throw new Error("CORPORATE_PROBE_CONFIGURATION_INVALID");
+      const labelMarker = profile.effectMarkerStrategy === "LABEL";
+      if (
+        labelMarker &&
+        (profile.effectMarkerFieldId !== "labels" ||
+          typeof profile.markerProjectKey !== "string" ||
+          !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(profile.markerProjectKey))
+      )
+        throw new Error("CORPORATE_PROBE_CONFIGURATION_INVALID");
       const result = await input.factories.jira(grant.binding.ref.id).request({
         method: "GET",
-        path: `/rest/api/3/project/${encodeURIComponent(project.id)}`,
+        path: labelMarker
+          ? `/rest/api/2/project/${encodeURIComponent(profile.markerProjectKey as string)}`
+          : `/rest/api/3/project/${encodeURIComponent(project.id)}`,
         signal,
       });
-      if (String(obj(await result.json()).id) !== project.id)
+      const observedProject = obj(await result.json());
+      if (
+        String(observedProject.id) !== project.id ||
+        (labelMarker && observedProject.key !== profile.markerProjectKey)
+      )
         throw new Error("CORPORATE_PROBE_PROJECT_MISMATCH");
+      if (labelMarker) {
+        const requiredPermissions: Readonly<Record<string, readonly string[]>> = {
+          "request.create": ["BROWSE_PROJECTS", "CREATE_ISSUES"],
+          "request.transition": ["BROWSE_PROJECTS", "TRANSITION_ISSUES"],
+          "defect.create": ["BROWSE_PROJECTS", "CREATE_ISSUES", "ADD_COMMENTS"],
+        };
+        const required = requiredPermissions[target.operation];
+        if (!required)
+          return { status: "DEGRADED", safeIssueCodes: ["PROVIDER_CAPABILITY_UNSUPPORTED"] };
+        const query = new URLSearchParams({
+          projectKey: profile.markerProjectKey as string,
+          permissions: required.join(","),
+        });
+        const permissionResponse = await input.factories.jira(grant.binding.ref.id).request({
+          method: "GET",
+          path: `/rest/api/2/mypermissions?${query}`,
+          signal,
+        });
+        const permissions = obj(obj(await permissionResponse.json()).permissions);
+        if (required.some((permission) => obj(permissions[permission]).havePermission !== true))
+          return { status: "UNAVAILABLE", safeIssueCodes: ["PROVIDER_PERMISSION_DENIED"] };
+        return { status: "AVAILABLE", safeIssueCodes: [] };
+      }
     } else if (grant.binding.provider === "MATTERMOST") {
       const bot = obj(profile.bot);
       const result = obj(

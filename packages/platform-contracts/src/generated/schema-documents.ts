@@ -24711,7 +24711,7 @@ export const schemaDocuments = [
     "contributionOrder": 300,
     "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json",
     "id": "urn:awp:schemas:jira:qa-request-profile:v1",
-    "digest": "sha256:24daaef37b9998a3f83cb1dee6bedb12a7ef550889ac7e52d11bd4a4ec0398ae",
+    "digest": "sha256:4abb428d4c38b387d7f9337e0c5da70681fb7bf972c80c966214bb80b96229c4",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:jira:qa-request-profile:v1",
@@ -24767,7 +24767,24 @@ export const schemaDocuments = [
           "$ref": "#/$defs/CustomField"
         },
         "effectMarkerFieldId": {
-          "$ref": "#/$defs/CustomField"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "effectMarkerStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "markerProjectKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
         },
         "createJqlScope": {
           "$ref": "#/$defs/FixedJql"
@@ -25005,6 +25022,43 @@ export const schemaDocuments = [
           ]
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "markerProjectKey"
+            ],
+            "properties": {
+              "effectMarkerFieldId": {
+                "const": "labels"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "effectMarkerFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              }
+            },
+            "not": {
+              "required": [
+                "markerProjectKey"
+              ]
+            }
+          }
+        }
+      ],
       "$defs": {
         "Digest": {
           "type": "string",

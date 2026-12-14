@@ -187,6 +187,8 @@ describe("JiraHttpRequestCreatePort", () => {
     const issues: Array<{ id: string; labels: string[] }> = [];
     const transport = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input));
+      if (url.pathname === "/rest/api/2/project/RNDB2C")
+        return Response.json({ id: "20803", key: "RNDB2C" });
       if (init?.method === "POST") {
         const { fields } = JSON.parse(String(init.body)) as { fields: Record<string, unknown> };
         requests.push({ fields });
@@ -269,6 +271,30 @@ describe("JiraHttpRequestCreatePort", () => {
       await expect(port.lookup("effect", sourceDraftId)).rejects.toThrow(
         "JIRA_REQUEST_DRAFT_ID_INVALID",
       );
+  });
+
+  it("rejects a mismatched marker project before searching or creating", async () => {
+    const calls: string[] = [];
+    const port = new JiraHttpRequestCreatePort({
+      client: client(async (input) => {
+        calls.push(new URL(String(input)).pathname);
+        return Response.json({ id: "999", key: "RNDB2C" });
+      }),
+      dialect: createJiraDialect("jira-dc-9-v2"),
+      projectId: "20803",
+      issueTypeId: "10000",
+      markerFieldId: "labels",
+      markerStrategy: "LABEL",
+      markerProjectKey: "RNDB2C",
+    });
+    const sourceDraftId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await expect(port.lookup("effect", sourceDraftId)).rejects.toThrow(
+      "JIRA_MARKER_PROJECT_MISMATCH",
+    );
+    await expect(port.create({ marker: "effect", sourceDraftId, fields: {} })).rejects.toThrow(
+      "JIRA_MARKER_PROJECT_MISMATCH",
+    );
+    expect(calls).toEqual(["/rest/api/2/project/RNDB2C", "/rest/api/2/project/RNDB2C"]);
   });
 
   it("uses pinned Cloud v3 paths for marker lookup, create, read-back and Mock Hub property sub-effects", async () => {

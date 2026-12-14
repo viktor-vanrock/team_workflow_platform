@@ -68,7 +68,7 @@ function resolvedPins(
     issueType: { id: "888", name: "QA Request" },
     projectDiscriminatorFieldId: "customfield_23001",
     effectMarkerFieldId: change.labelMarker ? "labels" : "customfield_23002",
-    ...(change.labelMarker ? { effectMarkerStrategy: "LABEL" } : {}),
+    ...(change.labelMarker ? { effectMarkerStrategy: "LABEL", markerProjectKey: "QA" } : {}),
     ...(change.legacyWithoutSourcePolicy
       ? {}
       : {
@@ -193,6 +193,7 @@ describe("qa-jira worker pinned operational broker", () => {
     let creates = 0;
     const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.pathname === "/rest/api/2/project/QA") return Response.json({ id: "777", key: "QA" });
       if (url.pathname.endsWith("/search/jql")) {
         const label = /labels = "([^"]+)"/u.exec(url.searchParams.get("jql") ?? "")?.[1];
         const issues = label && labels.includes(label) ? [{ id: "90001" }] : [];

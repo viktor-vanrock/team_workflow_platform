@@ -210,6 +210,8 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
       throw new Error("JIRA_EFFECT_MARKER_FIELD_INVALID");
     if (options.markerStrategy === "LABEL" && options.markerFieldId !== "labels")
       throw new Error("JIRA_EFFECT_MARKER_FIELD_INVALID");
+    if (options.markerStrategy === "LABEL" && !options.markerProjectKey)
+      throw new Error("JIRA_MARKER_PROJECT_KEY_REQUIRED");
     if (options.markerProjectKey !== undefined) {
       if (options.markerStrategy !== "LABEL") throw new Error("JIRA_MARKER_PROJECT_KEY_INVALID");
       assertIdentifier(options.markerProjectKey, "JIRA_MARKER_PROJECT_KEY_INVALID");
@@ -248,6 +250,7 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
     assertMarker(marker);
     const searchMarker = this.#markerStrategy === "LABEL" ? draftLabel(sourceDraftId) : marker;
+    if (this.#markerStrategy === "LABEL") await this.verifyMarkerProject();
     const issueTypeClause =
       this.#markerStrategy === "LABEL"
         ? ""
@@ -343,6 +346,7 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
             ]),
           ]
         : input.marker;
+    if (this.#markerStrategy === "LABEL") await this.verifyMarkerProject();
     const fields = Object.freeze({
       ...input.fields,
       project: Object.freeze({ id: this.#projectId }),
@@ -359,6 +363,17 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
     return Object.freeze({
       externalEntityId: requiredString(result.id, "JIRA_REQUEST_CREATE_ID_INVALID"),
     });
+  }
+
+  async verifyMarkerProject(): Promise<void> {
+    if (!this.#markerProjectKey) throw new Error("JIRA_MARKER_PROJECT_KEY_REQUIRED");
+    const response = await this.#client.request({
+      method: "GET",
+      path: `/rest/api/2/project/${encodeURIComponent(this.#markerProjectKey)}`,
+    });
+    const project = await responseJson(response, "JIRA_MARKER_PROJECT_RESPONSE_INVALID");
+    if (project.id !== this.#projectId || project.key !== this.#markerProjectKey)
+      throw new Error("JIRA_MARKER_PROJECT_MISMATCH");
   }
 
   async observe(externalEntityId: string): Promise<RequestCreateObservation> {

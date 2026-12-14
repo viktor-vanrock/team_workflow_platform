@@ -12,7 +12,9 @@
     "project": { "$ref": "#/$defs/IdName" },
     "issueType": { "$ref": "#/$defs/IdName" },
     "projectDiscriminatorFieldId": { "$ref": "#/$defs/CustomField" },
-    "effectMarkerFieldId": { "$ref": "#/$defs/CustomField" },
+    "effectMarkerFieldId": { "anyOf": [{ "$ref": "#/$defs/CustomField" }, { "const": "labels" }] },
+    "effectMarkerStrategy": { "enum": ["CUSTOM_FIELD", "LABEL"] },
+    "markerProjectKey": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
     "createJqlScope": { "$ref": "#/$defs/FixedJql" },
     "importJqlScope": { "$ref": "#/$defs/FixedJql" },
     "mappingRef": { "$ref": "#/$defs/ContentRef" },
@@ -43,6 +45,13 @@
       ]
     }
   },
+  "allOf": [
+    {
+      "if": { "required": ["effectMarkerStrategy"], "properties": { "effectMarkerStrategy": { "const": "LABEL" } } },
+      "then": { "required": ["markerProjectKey"], "properties": { "effectMarkerFieldId": { "const": "labels" } } },
+      "else": { "properties": { "effectMarkerFieldId": { "type": "string", "pattern": "^customfield_[0-9]+$" } }, "not": { "required": ["markerProjectKey"] } }
+    }
+  ],
   "$defs": {
     "Digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
     "ContentRef": { "type": "object", "additionalProperties": false, "required": ["id", "version", "contentHash"], "properties": { "id": { "type": "string", "minLength": 1 }, "version": { "type": "integer", "minimum": 1 }, "contentHash": { "$ref": "#/$defs/Digest" } } },

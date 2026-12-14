@@ -24857,7 +24857,24 @@
             "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v1/$defs/CustomField"
           },
           "effectMarkerFieldId": {
-            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v1/$defs/CustomField"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v1/$defs/CustomField"
+              },
+              {
+                "const": "labels"
+              }
+            ]
+          },
+          "effectMarkerStrategy": {
+            "enum": [
+              "CUSTOM_FIELD",
+              "LABEL"
+            ]
+          },
+          "markerProjectKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
           },
           "createJqlScope": {
             "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v1/$defs/FixedJql"
@@ -25095,6 +25112,43 @@
             ]
           }
         },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "effectMarkerStrategy"
+              ],
+              "properties": {
+                "effectMarkerStrategy": {
+                  "const": "LABEL"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "markerProjectKey"
+              ],
+              "properties": {
+                "effectMarkerFieldId": {
+                  "const": "labels"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "effectMarkerFieldId": {
+                  "type": "string",
+                  "pattern": "^customfield_[0-9]+$"
+                }
+              },
+              "not": {
+                "required": [
+                  "markerProjectKey"
+                ]
+              }
+            }
+          }
+        ],
         "$defs": {
           "Digest": {
             "type": "string",
@@ -38256,6 +38310,24 @@
             }
           }
         ]
+      },
+      "awp_schemas_qa_automation_parameters_build_ref_v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "urn:awp:schemas:qa:automation-parameters:build-ref:v1",
+        "title": "Corporate GitLab automation parameters: build reference v1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "BUILD_REF"
+        ],
+        "properties": {
+          "BUILD_REF": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f;&|`$<>]*[^\\s\\u0000-\\u001f\\u007f-\\u009f;&|`$<>][^\\u0000-\\u001f\\u007f-\\u009f;&|`$<>]*$"
+          }
+        }
       },
       "awp_schemas_005_automation_quarantine_revision_v1": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -57868,7 +57940,7 @@
     "specs/003-jira-operational-authority/contracts/schemas/jira/mapping.v1.schema.json": "sha256:1dce69c2b0822527f4e3eba2afcbe8c3362698acdd97403e5113606482c4dbfa",
     "specs/003-jira-operational-authority/contracts/schemas/jira/normalized-webhook-event.v1.schema.json": "sha256:25f445869021bf04f421010345e4f265242db33aff54d653eab2f4c1e8f68259",
     "specs/003-jira-operational-authority/contracts/schemas/jira/pilot-metadata-package.v1.schema.json": "sha256:4c52f20398aee2ca94a0409a4124e28b22a72e2b19ed9b097cacf252dc288404",
-    "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json": "sha256:34597ad81f74e7f53901c93c3945859c3d8736b470b40a545412e0602723364c",
+    "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json": "sha256:f3b5465cd4fb67c41841cfe46e3c76c4cb19651f4adaa22caa42c9d9b6cd24d3",
     "specs/003-jira-operational-authority/contracts/schemas/jira/secret-lease.v1.schema.json": "sha256:f44be7e4187db92f4395b8d170723f39832a48eed5b136e887a9a1a658cc349e",
     "specs/003-jira-operational-authority/contracts/schemas/jira/source-context-profile.v1.schema.json": "sha256:1276a07d1028e36328e43a911d3b76d8eea574b237b69ffb2f1ce41fea5c689f",
     "specs/003-jira-operational-authority/contracts/schemas/operational-authority/conflict.v1.schema.json": "sha256:5e09c0fa35334d5f9ca2137f86f2dac28117d6f1652e92647972a2f266ae0e58",
@@ -57930,6 +58002,7 @@
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-attempt-status-revision.v1.schema.json": "sha256:a0cce997d7f51bbd46c9b510a789c0468d035159444ebaaff1f03d8016e30be9",
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-attempt.v1.schema.json": "sha256:43377a0f71103b0a5b3eca655cefe616f75742738217cc58aac37f86158e60c4",
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-availability.v1.schema.json": "sha256:51d4e1a62533f28c5fdd120b76125f152aabcdb654e2bef2369fdadf8beeee14",
+    "specs/005-gitlab-automated-validation/contracts/schemas/automation-parameters-build-ref.v1.schema.json": "sha256:8adee63bef8a98819b59383218bde5a304d7f33d8a79bdc34d9783bd839c1c2a",
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-quarantine-revision.v1.schema.json": "sha256:ddbd5181963e9033a10e7c0ff0fcbb2dcdc89090bab5576e9c13b68198b7718b",
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-quarantine.v1.schema.json": "sha256:b302e3daca3fd91c3705058b5141fadc635ca1fc601fffbdd3294402bb0fb0ce",
     "specs/005-gitlab-automated-validation/contracts/schemas/automation-retry-decision.v1.schema.json": "sha256:9ecb55727a3f2c30e6e138dc3680d382c070d15e45f3be2ffc142554f8f57828",
