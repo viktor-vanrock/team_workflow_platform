@@ -94,7 +94,14 @@ if [ -n "$qa_pod" ]; then
   fi
   printf '%s' "$vault_config" | oc -n "$namespace" exec -i "$qa_pod" -- node -e '
 const fs = require("node:fs/promises");
+const dns = require("node:dns/promises");
 async function main() {
+  for (const host of ["tasks.sberdevices.ru", "git.sberdevices.ru", "mm.sberdevices.ru"]) {
+    try {
+      const addresses = await dns.lookup(host, { all: true });
+      console.log("QA_API_DNS", host, addresses.map(item => item.address).join(","));
+    } catch { console.log("QA_API_DNS_UNAVAILABLE", host); }
+  }
   let encoded = "";
   for await (const chunk of process.stdin) {
     encoded += chunk;
@@ -160,29 +167,56 @@ async function main() {
   for (const field of Object.keys(fields).sort()) {
     if (/^[A-Za-z0-9_-]{1,128}$/.test(field)) console.log("VAULT_KV_FIELD", field);
   }
+  async function checkJira() {
   const jiraToken = fields.JIRA_TOKEN;
-  if (typeof jiraToken !== "string" || !jiraToken || /[\r\n]/.test(jiraToken)) {
+  if (typeof jiraToken !== "string" || !jiraToken) {
     console.log("JIRA_TOKEN_UNAVAILABLE"); return;
   }
+  console.log("JIRA_TOKEN_LENGTH", jiraToken.length);
+  console.log("JIRA_TOKEN_HAS_COLON", jiraToken.includes(":"));
+  console.log("JIRA_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(jiraToken));
   const permissions = ["BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS"];
   const jiraHeaders = { authorization: `Bearer ${jiraToken}` };
-  const myself = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
-    headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
-  });
-  console.log("JIRA_MYSELF_HTTP", myself.status);
-  if (myself.status === 401) console.log("JIRA_MYSELF_UNAUTHORIZED_401");
-  if (myself.ok) {
-    const user = await myself.json();
-    if (typeof user?.name === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(user.name) &&
-        !user.name.includes(jiraToken) && !user.name.includes(token)) console.log("JIRA_MYSELF_NAME", user.name);
-    else console.log("JIRA_MYSELF_NAME_UNAVAILABLE");
-  } else await myself.body?.cancel();
+  const showAuthHeaders = (response, label) => {
+    if (response.status !== 401) return;
+    for (const name of ["X-Seraph-LoginReason", "X-AUSERNAME"]) {
+      const value = response.headers.get(name);
+      console.log(label, name, typeof value === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(value) &&
+        !value.includes(jiraToken) && !value.includes(token) && !value.includes(jwt) ? value : "UNAVAILABLE");
+    }
+  };
+  if (!/[\r\n]/.test(jiraToken)) {
+    const myself = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
+      headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("JIRA_MYSELF_HTTP", myself.status);
+    if (myself.status === 401) console.log("JIRA_MYSELF_UNAUTHORIZED_401");
+    showAuthHeaders(myself, "JIRA_MYSELF_HEADER");
+    if (myself.ok) {
+      const user = await myself.json();
+      if (typeof user?.name === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(user.name) &&
+          !user.name.includes(jiraToken) && !user.name.includes(token)) console.log("JIRA_MYSELF_NAME", user.name);
+      else console.log("JIRA_MYSELF_NAME_UNAVAILABLE");
+    } else await myself.body?.cancel();
+  } else console.log("JIRA_BEARER_INVALID_HEADER");
+  if (jiraToken.includes(":")) {
+    try {
+      const basic = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
+        headers: { authorization: `Basic ${Buffer.from(jiraToken, "utf8").toString("base64")}` },
+        signal: AbortSignal.timeout(8000), redirect: "error"
+      });
+      console.log("JIRA_BASIC_HTTP", basic.status);
+      await basic.body?.cancel();
+    } catch { console.log("JIRA_BASIC_UNAVAILABLE"); }
+  }
+  if (/[\r\n]/.test(jiraToken)) return;
   const query = new URLSearchParams({ projectKey: "RNDB2C", permissions: permissions.join(",") });
   const access = await fetch(`https://tasks.sberdevices.ru/rest/api/2/mypermissions?${query}`, {
     headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
   });
   console.log("JIRA_PERMISSIONS_HTTP", access.status);
   if (access.status === 401) console.log("JIRA_PERMISSIONS_UNAUTHORIZED_401");
+  showAuthHeaders(access, "JIRA_PERMISSIONS_HEADER");
   if (access.ok) {
     const data = await access.json();
     for (const permission of permissions) {
@@ -190,6 +224,84 @@ async function main() {
       console.log("JIRA_PERMISSION", permission, typeof allowed === "boolean" ? String(allowed) : "UNKNOWN");
     }
   } else await access.body?.cancel();
+  }
+  try { await checkJira(); } catch { console.log("JIRA_DIAGNOSTIC_UNAVAILABLE"); }
+  async function checkMattermost() {
+  const mattermostToken = fields.MATTERMOST_BOT_TOKEN;
+  if (typeof mattermostToken !== "string" || !mattermostToken) {
+    console.log("MATTERMOST_BOT_TOKEN_UNAVAILABLE"); return;
+  }
+  console.log("MATTERMOST_BOT_TOKEN_LENGTH", mattermostToken.length);
+  console.log("MATTERMOST_BOT_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(mattermostToken));
+  if (/[\r\n]/.test(mattermostToken)) { console.log("MATTERMOST_BEARER_INVALID_HEADER"); return; }
+  const mattermostHeaders = { authorization: `Bearer ${mattermostToken}` };
+  try {
+    const userResponse = await fetch("https://mm.sberdevices.ru/api/v4/users/me", {
+      headers: mattermostHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("MATTERMOST_ME_HTTP", userResponse.status);
+    if (userResponse.status === 200) {
+      const user = await userResponse.json();
+      const username = user?.username;
+      const jiraToken = fields.JIRA_TOKEN;
+      console.log("MATTERMOST_USERNAME", typeof username === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(username) &&
+        !username.includes(mattermostToken) && !username.includes(token) && !username.includes(jwt) &&
+        !(typeof jiraToken === "string" && jiraToken && username.includes(jiraToken)) ? username : "UNAVAILABLE");
+      console.log("MATTERMOST_IS_BOT", typeof user?.is_bot === "boolean" ? String(user.is_bot) : "UNAVAILABLE");
+    } else await userResponse.body?.cancel();
+  } catch { console.log("MATTERMOST_ME_UNAVAILABLE"); }
+  try {
+    const membership = await fetch("https://mm.sberdevices.ru/api/v4/channels/knqa7tsun7fht8stxzh6zifa9o/members/me", {
+      headers: mattermostHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("MATTERMOST_MEMBERSHIP_HTTP", membership.status);
+    await membership.body?.cancel();
+  } catch { console.log("MATTERMOST_MEMBERSHIP_UNAVAILABLE"); }
+  }
+  await checkMattermost();
+  const gitlabToken = fields.GITLAB_TOKEN;
+  if (typeof gitlabToken !== "string" || !gitlabToken) {
+    console.log("GITLAB_TOKEN_UNAVAILABLE"); return;
+  }
+  console.log("GITLAB_TOKEN_LENGTH", gitlabToken.length);
+  console.log("GITLAB_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(gitlabToken));
+  if (/[\r\n]/.test(gitlabToken)) { console.log("GITLAB_TOKEN_INVALID_HEADER"); return; }
+  const gitlabHeaders = { "PRIVATE-TOKEN": gitlabToken };
+  const secrets = [gitlabToken, token, jwt, fields.JIRA_TOKEN, fields.MATTERMOST_BOT_TOKEN].filter(value => typeof value === "string" && value);
+  const safe = (value, pattern) => typeof value === "string" && pattern.test(value) &&
+    secrets.every(secret => !value.includes(secret)) ? value : "UNAVAILABLE";
+  async function gitlabGet(label, path, consume) {
+    try {
+      const response = await fetch(`https://git.sberdevices.ru${path}`, {
+        headers: gitlabHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+      });
+      console.log(`GITLAB_${label}_HTTP`, response.status);
+      if (response.ok) consume(await response.json());
+      else await response.body?.cancel();
+    } catch { console.log(`GITLAB_${label}_UNAVAILABLE`); }
+  }
+  await gitlabGet("VERSION", "/api/v4/version", data => {
+    console.log("GITLAB_VERSION", safe(data?.version, /^[A-Za-z0-9._+-]{1,128}$/));
+  });
+  await gitlabGet("USER", "/api/v4/user", data => {
+    console.log("GITLAB_USERNAME", safe(data?.username, /^[A-Za-z0-9._-]{1,128}$/));
+    console.log("GITLAB_USER_BOT", typeof data?.bot === "boolean" ? String(data.bot) : "UNAVAILABLE");
+  });
+  await gitlabGet("TOKEN_SELF", "/api/v4/personal_access_tokens/self", data => {
+    const scopes = Array.isArray(data?.scopes) && data.scopes.length <= 100 ?
+      data.scopes.map(scope => safe(scope, /^[A-Za-z0-9_:-]{1,128}$/)).join(",") : "UNAVAILABLE";
+    console.log("GITLAB_TOKEN_SCOPES", scopes);
+    console.log("GITLAB_TOKEN_ACTIVE", typeof data?.active === "boolean" ? String(data.active) : "UNAVAILABLE");
+    console.log("GITLAB_TOKEN_EXPIRES_AT", data?.expires_at === null ? "null" : safe(data?.expires_at, /^\d{4}-\d{2}-\d{2}$/));
+  });
+  await gitlabGet("PROJECTS", "/api/v4/projects?membership=true&simple=true&per_page=100", data => {
+    if (!Array.isArray(data)) { console.log("GITLAB_PROJECTS_INVALID"); return; }
+    console.log("GITLAB_PROJECTS_COUNT", data.length);
+    for (const project of data) {
+      const id = Number.isSafeInteger(project?.id) && project.id > 0 ? String(project.id) : "UNAVAILABLE";
+      console.log("GITLAB_PROJECT", id, safe(project?.path_with_namespace, /^[A-Za-z0-9._/-]{1,512}$/));
+    }
+  });
 }
 main().catch(() => console.log("VAULT_DIAGNOSTIC_FAILED"));
 ' 2>/dev/null || echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
