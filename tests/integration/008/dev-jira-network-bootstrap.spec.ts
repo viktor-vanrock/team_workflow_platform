@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
   devJiraPublicationReady,
@@ -142,6 +143,38 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           }
           expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
           expect(await snapshot()).toEqual(publicationAudits);
+          await expect(
+            publishDevJiraProjectBinding(
+              fixture.source,
+              { ...env, AWP_ENVIRONMENT: "PROD" },
+              published,
+            ),
+          ).rejects.toThrow("DEV_JIRA_BINDING_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraProjectBinding(
+              fixture.source,
+              { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+              published,
+            ),
+          ).rejects.toThrow("DEV_JIRA_BINDING_ENVIRONMENT_DENIED");
+          const binding = await publishDevJiraProjectBinding(fixture.source, env, published);
+          expect(binding.document.projects[0]).toMatchObject({
+            projectId,
+            integrationBindingRef: binding.integrationBindingRef,
+            profileRef: published.profile,
+            connectionRef: published.connection,
+          });
+          expect(await publishDevJiraProjectBinding(fixture.source, env, published)).toEqual(
+            binding,
+          );
+          const bindingAudits = await fixture.source.query(
+            "SELECT actor, action FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-binding.bootstrap','jira-runtime-binding.bootstrap')",
+            [workspaceId],
+          );
+          expect(bindingAudits).toHaveLength(2);
+          expect(
+            bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),
+          ).toBe(true);
           await fixture.source.query(
             "UPDATE connection_headers SET key='conflicting-demo-connection' WHERE id=$1",
             [published.connection.id],
