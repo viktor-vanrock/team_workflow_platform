@@ -103,9 +103,25 @@ const issuer = "https://sso.sberdevices.ru/realms/sberdevices";
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "dev DB-backed Jira worker journey",
   () => {
-    it.each(POSTGRES_TEST_IMAGES)(
-      "validates, confirms idempotently and exposes the Jira link on %s",
-      async (image) => {
+    it.each(
+      POSTGRES_TEST_IMAGES.flatMap((image) => [
+        {
+          image,
+          lostResponse: false,
+          scenario: "validates, confirms idempotently and exposes the Jira link",
+        },
+        {
+          image,
+          lostResponse: true,
+          scenario: "quarantines a lost Jira response without another POST",
+        },
+      ]),
+    )(
+      "$scenario on $image",
+      async ({ image, lostResponse }) => {
+        const log = lostResponse
+          ? vi.spyOn(console, "error").mockImplementation(() => {})
+          : undefined;
         const fixture = await startBindingHttpFixture(image);
         let qa: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         let worker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
@@ -381,6 +397,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             },
             { timeout: 30_000, interval: 500 },
           );
+          if (lostResponse) await jira.setScenario("TIMEOUT_AFTER_EFFECT");
           const confirm = () =>
             controller.confirmDraft(
               requester,
@@ -393,6 +410,47 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const first = await confirm();
           const replay = await confirm();
           expect(replay.commandId).toBe(first.commandId);
+          if (lostResponse) {
+            let effectId = "";
+            await vi.waitFor(
+              async () => {
+                const effects = (await source.query(
+                  `SELECT e.id,e.state FROM jira_effect_reconciliations e
+                   JOIN connector_commands c ON c.id=e.command_id
+                   WHERE c.workspace_id=$1 AND c.project_id=$2
+                     AND c.payload #>> '{metadata,source,intakeDraftId}'=$3`,
+                  [workspaceId, projectId, draft.draftId],
+                )) as { id: string; state: string }[];
+                expect(effects).toHaveLength(1);
+                expect(effects[0]!.state).toBe("AMBIGUOUS");
+                effectId = effects[0]!.id;
+                expect(await jira!.createCalls()).toBe(1);
+              },
+              { timeout: 30_000, interval: 500 },
+            );
+            const expectedLine = `code=JIRA_EFFECT_AMBIGUOUS draftId=${draft.draftId} effectId=${effectId} state=AMBIGUOUS`;
+            await vi.waitFor(
+              () => {
+                const lines = log!.mock.calls.filter(
+                  ([message]) =>
+                    typeof message === "string" && message.includes("code=JIRA_EFFECT_AMBIGUOUS"),
+                );
+                // A transition and a later polling pass each produce one safe line.
+                expect(lines.length).toBeGreaterThanOrEqual(2);
+                for (const line of lines) expect(line).toEqual([expectedLine]);
+              },
+              { timeout: 15_000, interval: 250 },
+            );
+            expect(await jira.createCalls()).toBe(1);
+            const issues = await jira.source.query(
+              "SELECT fields FROM jira_mock_issues ORDER BY id",
+            );
+            expect(issues).toHaveLength(1);
+            expect((issues[0].fields as { labels: string[] }).labels).toContain(
+              `awp-${draft.draftId}`,
+            );
+            return;
+          }
           await vi.waitFor(
             async () => {
               const status = await controller.status(
@@ -422,6 +480,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(fields.description).not.toContain("localhost");
         } finally {
           await worker?.close();
+          log?.mockRestore();
           await qa?.close();
           await jira?.close();
           await new Promise<void>((resolve) => {
