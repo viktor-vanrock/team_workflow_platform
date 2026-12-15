@@ -301,6 +301,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
         );
         vi.spyOn(materializer, "resolveAndPinQaJiraCommand").mockResolvedValue({
           connectionRef: ref,
+          profileRef: ref,
         } as never);
         vi.spyOn(effectGate, "revalidateQaJiraRequestCreateEffect").mockResolvedValue({
           evaluatedAt: new Date(),

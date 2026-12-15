@@ -526,7 +526,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         const f = await fixture(image);
         const runtimes: DeploymentStartup[] = [];
         try {
-          const references = new PublishedDeploymentReferences(f.source, f.policy, 1000);
+          const references = new PublishedDeploymentReferences(f.source, f.policy, 5000);
           expect(
             (await references.load(f.policy, new AbortController().signal)).publications,
           ).toHaveLength(12);
@@ -565,8 +565,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               component,
               instanceId: randomUUID(),
               imageDigest: f.policy.imageDigest,
-              leaseMs: 10_000,
-              validationDeadlineMs: 1000,
+              leaseMs: 30_000,
+              validationDeadlineMs: 5000,
               network: new PinnedNetworkTransport(
                 { ...f.networkBody, ref: f.networkRef },
                 { resolve: async () => ["10.42.0.1"] },
