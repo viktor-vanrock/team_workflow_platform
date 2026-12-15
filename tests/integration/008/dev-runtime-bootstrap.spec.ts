@@ -251,6 +251,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expectDatabaseClosed();
           writeFileSync(path, JSON.stringify(workspace));
           vi.stubEnv("AWP_IDENTITY_AUDIENCE", workspace.tokens.audience);
+          await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          expectDatabaseClosed();
           const bindingId = randomUUID();
           await fixture.source.query("INSERT INTO project_integration_binding_headers(id,workspace_id,project_id,key,current_published_version) VALUES($1,$2,$3,'test-binding',1)", [bindingId, workspaceId, projectId]);
           await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_QA_DEV_BINDING_UNSUPPORTED");
