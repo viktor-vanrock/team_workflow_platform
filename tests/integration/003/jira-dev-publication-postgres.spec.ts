@@ -78,6 +78,12 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
           idempotencyStrategies: ["RECONCILIATION"],
           confirmationModes: ["READ_BACK"],
         },
+        {
+          key: "request.read",
+          effect: "READ",
+          idempotencyStrategies: ["RECONCILIATION"],
+          confirmationModes: ["READ_BACK"],
+        },
       ],
     });
     registry.registerImplementation({
@@ -87,6 +93,11 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
       operations: [
         {
           key: "request.create",
+          idempotencyStrategies: ["RECONCILIATION"],
+          confirmationModes: ["READ_BACK"],
+        },
+        {
+          key: "request.read",
           idempotencyStrategies: ["RECONCILIATION"],
           confirmationModes: ["READ_BACK"],
         },
@@ -115,7 +126,11 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
       1,
       checked.revision.resourceVersion,
     );
-    const schema = (id: string) => ({ id, version: 1, digest: designContractRegistry.digest(id) });
+    const schema = (id: string) => ({
+      id,
+      version: id.endsWith(":v2") ? 2 : 1,
+      digest: designContractRegistry.digest(id),
+    });
     const hash = `sha256:${"a".repeat(64)}` as const;
     const ref = { id: "demo", version: 1, contentHash: hash };
     const result = await publishQaJiraDevMappingAndProfile({
@@ -156,6 +171,12 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
                 idempotencyStrategy: "RECONCILIATION",
                 confirmationMode: "READ_BACK",
               },
+              {
+                operation: "request.read",
+                effect: "READ",
+                idempotencyStrategy: "RECONCILIATION",
+                confirmationMode: "READ_BACK",
+              },
             ],
             environmentScopes: ["NON_PROD"],
             allowedDataClassifications: ["INTERNAL"],
@@ -170,7 +191,7 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
           },
         ],
         profileConfiguration: {
-          schemaRef: schema("urn:awp:schemas:jira:qa-request-profile:v1"),
+          schemaRef: schema("urn:awp:schemas:jira:qa-request-profile:v2"),
           value: {
             schemaVersion: 1,
             logicalRole: "QA_REQUEST_AUTHORITY",
@@ -220,6 +241,16 @@ describe("dev Jira mapping/profile lifecycle on PostgreSQL", () => {
     });
     expect(result.mapping.state).toBe("PUBLISHED");
     expect(result.profile.state).toBe("PUBLISHED");
+    expect(result.profile.version).toBe(1);
+    expect(
+      result.profile.capabilityConfigurations[0]!.operations.map(
+        (operation) => operation.operation,
+      ),
+    ).toEqual(["request.create", "request.read"]);
+    expect(result.profile.profileConfiguration?.schemaRef).toMatchObject({
+      id: "urn:awp:schemas:jira:qa-request-profile:v2",
+      version: 2,
+    });
     expect(result.profile.mappingRef).toMatchObject({
       id: result.mapping.id,
       version: 1,
