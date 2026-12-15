@@ -54,6 +54,19 @@ import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publ
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:dns/promises")>();
+  return {
+    ...original,
+    lookup: async (hostname: string, options: { all: true; verbatim: true }) =>
+      hostname === "tasks.sberdevices.ru"
+        ? [{ address: "10.135.255.197", family: 4 }]
+        : hostname === "vault.dev.sberdevices.ru"
+          ? [{ address: "172.18.0.143", family: 4 }]
+          : await original.lookup(hostname, options),
+  };
+});
+
 const pin = (id: string, document: unknown): ExactRevisionRef => ({
   id,
   version: 1,
