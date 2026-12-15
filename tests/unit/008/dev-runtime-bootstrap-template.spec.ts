@@ -19,12 +19,20 @@ describe("dev runtime bootstrap template", () => {
     expect(endpoint.origin).toBe("https://tasks.sberdevices.ru");
     expect(endpoint.addressRanges).toEqual(["10.135.255.197/32"]);
     expect(endpoint.routes).toEqual([
+      { path: "/", match: "EXACT", methods: ["GET"], queryKeys: [] },
       { path: "/rest/api/2/project/RNDB2C", match: "EXACT", methods: ["GET"], queryKeys: [] },
       { path: "/rest/api/2/mypermissions", match: "EXACT", methods: ["GET"], queryKeys: ["projectKey", "permissions"] },
       { path: "/rest/api/2/search", match: "EXACT", methods: ["GET"], queryKeys: ["jql", "fields", "maxResults", "startAt"] },
       { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
       { path: "/rest/api/2/issue/", match: "PREFIX", methods: ["GET"], queryKeys: ["fields", "expand"] },
     ]);
+  });
+  it("authorizes only the exact Jira root startup route in addition to the probe routes", async () => {
+    const endpoint = devBootstrapJiraEndpoint();
+    const network = new PinnedNetworkTransport({ ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] }, { resolve: async () => ["10.135.255.197"] });
+    expect(await network.authorizeEndpoint(endpoint.origin, "GET")).toBe(true);
+    expect(await network.authorizeEndpoint(endpoint.origin, "POST")).toBe(false);
+    expect(await network.authorizeEndpoint(`${endpoint.origin}/other`, "GET")).toBe(false);
   });
   it("requires explicitly configured and valid Vault CIDRs", () => {
     expect(() => readDevBootstrapVaultCidrs({})).toThrow(

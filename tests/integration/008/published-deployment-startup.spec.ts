@@ -228,7 +228,7 @@ async function fixture(
         endpoints.push(
           {
             purpose: "jira",
-            url: "https://tasks.sberdevices.ru/rest/api/2/project/RNDB2C",
+            url: "https://tasks.sberdevices.ru",
             allowedOrigin: "https://tasks.sberdevices.ru",
           },
           {

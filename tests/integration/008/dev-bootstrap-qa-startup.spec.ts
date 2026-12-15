@@ -138,6 +138,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         const published = await publishDevJiraConfiguration(fixture.source, bootstrapEnv);
         const jira = await publishDevJiraProjectBinding(fixture.source, bootstrapEnv, published);
         const deployment = await publishGeneratedDevRuntime(fixture.source, bootstrapEnv, jira);
+        expect(deployment.endpoints.find((endpoint) => endpoint.purpose === "jira")).toMatchObject({
+          url: "https://tasks.sberdevices.ru",
+          allowedOrigin: "https://tasks.sberdevices.ru",
+        });
         const lines = log.mock.calls.map(([value]) => String(value));
         const output = (name: string) => {
           const prefix = `${name}=`;

@@ -3,6 +3,7 @@ export function devBootstrapJiraEndpoint() {
     origin: "https://tasks.sberdevices.ru",
     addressRanges: ["10.135.255.197/32"],
     routes: [
+      { path: "/", match: "EXACT" as const, methods: ["GET"], queryKeys: [] },
       {
         path: "/rest/api/2/project/RNDB2C",
         match: "EXACT" as const,
