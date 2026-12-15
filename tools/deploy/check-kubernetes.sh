@@ -124,3 +124,12 @@ if grep -F 'runtime_image_digest' "$check_dir/worker.yaml" >/dev/null; then
   echo "worker still reads the image digest from Vault" >&2
   exit 1
 fi
+
+# The worker consumes the qa-api publication and must not render a publication hook or Vault config.
+if grep -E 'agent-inject-(secret|template)-(deployment_config|runtime_bootstrap|corporate_vault_config|workspace_config|identity_issuer|identity_audience)|AWP_DEPLOYMENT_CONFIG|RUNTIME_BOOTSTRAP_CONFIG|CORPORATE_VAULT_CONFIG|name: .*runtime-bootstrap' "$check_dir/worker.yaml" >/dev/null; then
+  echo "worker still renders a bootstrap hook or Vault-backed configuration" >&2
+  exit 1
+fi
+grep -E 'AWP_ENVIRONMENT: *["\047]?NON_PROD' "$check_dir/worker.yaml" >/dev/null
+grep -E 'AWP_SUPERADMIN_ENVIRONMENT: *["\047]?dev' "$check_dir/worker.yaml" >/dev/null
+grep -E 'AWP_DEV_WORKER_CONFIG_SOURCE: *["\047]?DB' "$check_dir/worker.yaml" >/dev/null
