@@ -30,6 +30,7 @@ import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mt
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
+import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
@@ -410,6 +411,11 @@ export async function publishDevRuntimeBundle(
           ],
         );
       }
+    }
+    if (generated && policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira") {
+      await publishDevPilotCohort(source, manager, {
+        workspaceId: policy.workspaceId, projectId: policy.projectIds[0]!, actorId, env,
+      });
     }
     if (generated && !agentPrincipalId)
       throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
