@@ -119,5 +119,10 @@ describe("Jira LABEL read-back against PostgreSQL", () => {
     fields.reporter.name = "tuz_rndml_awp";
     fields.labels.pop();
     await expect(read()).rejects.toThrow("CORPORATE_JIRA_CREATE_SCOPE_MISMATCH");
+    fields.labels = [`awp-${draft.id}`];
+    await expect(read()).rejects.toThrow("CORPORATE_JIRA_CREATE_SCOPE_MISMATCH");
+    fields.labels = [`awp-p-${projectId}`, `awp-${draft.id}`];
+    fields.project.id = "20804";
+    await expect(read()).rejects.toThrow("CORPORATE_JIRA_CREATE_SCOPE_MISMATCH");
   }, 30_000);
 });

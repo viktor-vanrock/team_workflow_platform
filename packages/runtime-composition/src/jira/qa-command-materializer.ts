@@ -86,6 +86,32 @@ export interface QaJiraResolvedPinEntry {
   readonly connectionContent: Readonly<Record<string, unknown>>;
 }
 
+export function assertDemoJiraSourceConnection(
+  entries: readonly QaJiraResolvedPinEntry[],
+  environment: Readonly<{ AWP_ENVIRONMENT?: string; AWP_SUPERADMIN_ENVIRONMENT?: string }>,
+): void {
+  const primaryProfileEnvelope = entries[0]?.profileContent.profileConfiguration;
+  const primaryProfile =
+    primaryProfileEnvelope &&
+    typeof primaryProfileEnvelope === "object" &&
+    !Array.isArray(primaryProfileEnvelope)
+      ? (primaryProfileEnvelope as Record<string, unknown>).value
+      : entries[0]?.profileContent;
+  if (
+    environment.AWP_ENVIRONMENT === "NON_PROD" &&
+    environment.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+    primaryProfile &&
+    typeof primaryProfile === "object" &&
+    !Array.isArray(primaryProfile) &&
+    (primaryProfile as Record<string, unknown>).projectDiscriminatorStrategy === "LABEL" &&
+    (!entries[0] ||
+      !entries[1] ||
+      entries[0].pin.connectionRef.id !== entries[1].pin.connectionRef.id ||
+      entries[0].pin.connectionRef.version !== entries[1].pin.connectionRef.version)
+  )
+    throw new Error("JIRA_DEMO_SOURCE_SAME_CONNECTION_REQUIRED");
+}
+
 export interface QaJiraRequestCreateCommandIdentity {
   readonly operationalIdentity: OperationalCreateIdentity;
   readonly commandId: string;
@@ -358,6 +384,7 @@ async function loadQaJiraRequestCreateConfiguration(
       }),
     );
   }
+  assertDemoJiraSourceConnection(entries, process.env);
   const pinSet = ConfigurationPinSet.create(entries.map(({ pin }) => pin));
   const primaryEntry = entries[0]!;
   return Object.freeze({

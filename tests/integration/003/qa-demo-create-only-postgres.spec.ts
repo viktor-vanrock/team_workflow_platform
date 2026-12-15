@@ -55,6 +55,9 @@ describe("dev create-only workspace bootstrap on PostgreSQL", () => {
         (item: { logicalRole: string }) => item.logicalRole === "QA_REQUEST_AUTHORITY",
       )?.operations,
     ).toEqual(["request.create"]);
+    expect(
+      after.required_capabilities.some((item) => item.logicalRole === "DEFECT_DESTINATION"),
+    ).toBe(false);
     await activateQaDemoCreateOnly(source, workspaceId, env);
     const [replayed] = await source.query(
       "SELECT active_definition_id,row_version FROM workspace_work_types WHERE workspace_id=$1 AND work_type_key='qa.validation'",

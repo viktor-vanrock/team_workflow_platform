@@ -22,11 +22,13 @@ const demoBody = Object.freeze({
   id: body.id,
   version: 3,
   requirements: Object.freeze(
-    body.requirements.map((requirement) =>
-      requirement.requirementKey === "jira-qa-request-authority"
-        ? Object.freeze({ ...requirement, operations: Object.freeze(["request.create"]) })
-        : requirement,
-    ),
+    body.requirements
+      .filter((requirement) => requirement.logicalRole !== "DEFECT_DESTINATION")
+      .map((requirement) =>
+        requirement.requirementKey === "jira-qa-request-authority"
+          ? Object.freeze({ ...requirement, operations: Object.freeze(["request.create"]) })
+          : requirement,
+      ),
   ),
 });
 export const qaValidationCapabilityRequirementSetV3 = Object.freeze({

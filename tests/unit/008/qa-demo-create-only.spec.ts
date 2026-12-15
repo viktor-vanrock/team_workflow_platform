@@ -5,12 +5,14 @@ import {
   demoCreateOnlyActive,
 } from "../../../apps/api/src/extensions/onboarding/demo-create-only.ts";
 import {
+  qaValidationCapabilityRequirementSetV2,
   qaValidationCapabilityRequirementSetV3,
   resolveQaCapabilityRequirementSet,
 } from "../../../packages/competency-qa/src/capability-requirements-v2.ts";
 import { qaValidationWorkTypeDefinitionV15 } from "../../../packages/competency-qa/src/manifest-v1.5.ts";
 import { qaValidationWorkTypeDefinitionV16 } from "../../../packages/competency-qa/src/manifest-v1.6.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
+import { assertDemoJiraSourceConnection } from "../../../packages/runtime-composition/src/jira/qa-command-materializer.ts";
 import { assertJiraDemoTransitionConfigured } from "../../../packages/runtime-composition/src/pilot/completion-runtime.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -38,6 +40,60 @@ describe("dev create-only QA", () => {
         ?.operations;
     expect(operations(qaValidationWorkTypeDefinitionV15)).toContain("request.transition");
     expect(operations(qaValidationWorkTypeDefinitionV16)).toEqual(["request.create"]);
+    expect(
+      qaValidationWorkTypeDefinitionV15.capabilityRequirements.some(
+        (item) => item.logicalRole === "DEFECT_DESTINATION",
+      ),
+    ).toBe(true);
+    expect(
+      qaValidationWorkTypeDefinitionV16.capabilityRequirements.some(
+        (item) => item.logicalRole === "DEFECT_DESTINATION",
+      ),
+    ).toBe(false);
+    expect(
+      qaValidationCapabilityRequirementSetV2.requirements.some(
+        (item) => item.logicalRole === "DEFECT_DESTINATION",
+      ),
+    ).toBe(true);
+    expect(
+      qaValidationCapabilityRequirementSetV3.requirements.map((item) => item.logicalRole),
+    ).not.toContain("DEFECT_DESTINATION");
+    expect(
+      qaValidationCapabilityRequirementSetV3.requirements.some(
+        (item) => item.logicalRole === "SOURCE_CONTEXT" && item.connectorType === "JIRA",
+      ),
+    ).toBe(true);
+  });
+  it("enforces the same pinned Jira connection only for a dev LABEL profile", () => {
+    const entry = (id: string, version: number, strategy = "LABEL") => ({
+      pin: { connectionRef: { id, version } },
+      profileContent: {
+        profileConfiguration: { value: { projectDiscriminatorStrategy: strategy } },
+      },
+    });
+    const flags = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    expect(() =>
+      assertDemoJiraSourceConnection([entry("jira", 1), entry("jira", 1)] as never, flags),
+    ).not.toThrow();
+    for (const mismatch of [entry("other", 1), entry("jira", 2)])
+      expect(() =>
+        assertDemoJiraSourceConnection([entry("jira", 1), mismatch] as never, flags),
+      ).toThrow("JIRA_DEMO_SOURCE_SAME_CONNECTION_REQUIRED");
+    for (const missing of [
+      {},
+      { AWP_ENVIRONMENT: "NON_PROD" },
+      { AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ])
+      expect(() =>
+        assertDemoJiraSourceConnection([entry("jira", 1), entry("other", 1)] as never, missing),
+      ).not.toThrow();
+    expect(() =>
+      assertDemoJiraSourceConnection(
+        [entry("jira", 1, "CUSTOM_FIELD"), entry("other", 1)] as never,
+        flags,
+      ),
+    ).not.toThrow();
   });
   it("does not register or select demo data without both flags", async () => {
     const transaction = vi.fn();
@@ -52,11 +108,21 @@ describe("dev create-only QA", () => {
       ).rejects.toThrow("QA_DEMO_CREATE_ONLY_ENVIRONMENT_REQUIRED");
     }
     expect(transaction).not.toHaveBeenCalled();
-    vi.stubEnv("AWP_ENVIRONMENT", "PROD");
-    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
-    expect(
-      resolveQaCapabilityRequirementSet(qaValidationCapabilityRequirementSetV3.ref),
-    ).toBeUndefined();
+    for (const env of [
+      { AWP_ENVIRONMENT: "", AWP_SUPERADMIN_ENVIRONMENT: "" },
+      { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "" },
+      { AWP_ENVIRONMENT: "", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ]) {
+      vi.stubEnv("AWP_ENVIRONMENT", env.AWP_ENVIRONMENT);
+      vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", env.AWP_SUPERADMIN_ENVIRONMENT);
+      expect(
+        resolveQaCapabilityRequirementSet(qaValidationCapabilityRequirementSetV3.ref),
+      ).toBeUndefined();
+      expect(resolveQaCapabilityRequirementSet(qaValidationCapabilityRequirementSetV2.ref)).toBe(
+        qaValidationCapabilityRequirementSetV2,
+      );
+    }
     dev();
     expect(resolveQaCapabilityRequirementSet(qaValidationCapabilityRequirementSetV3.ref)).toBe(
       qaValidationCapabilityRequirementSetV3,
@@ -78,6 +144,12 @@ describe("dev create-only QA", () => {
     await expect(
       assertDemoBindingStrategy({ query } as never, "workspace", binding),
     ).rejects.toThrow("QA_DEMO_CUSTOM_FIELD_BINDING_FORBIDDEN");
+    await expect(
+      assertDemoBindingStrategy({ query } as never, "workspace", binding),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: "QA_DEMO_CUSTOM_FIELD_BINDING_FORBIDDEN" },
+    });
     query.mockImplementation(async (sql: string) =>
       sql.includes("workspace_work_types")
         ? [{ definition_version: "1.6.0" }]

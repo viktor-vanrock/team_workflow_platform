@@ -6,12 +6,14 @@ export const qaValidationWorkTypeDefinitionV16 = Object.freeze({
   ...qaValidationWorkTypeDefinitionV15,
   definitionVersion: "1.6.0",
   capabilityRequirements: Object.freeze(
-    qaValidationWorkTypeDefinitionV15.capabilityRequirements.map((requirement) =>
-      requirement.logicalRole === "QA_REQUEST_AUTHORITY" &&
-      requirement.capabilityKey === "operational-work-item"
-        ? Object.freeze({ ...requirement, operations: Object.freeze(["request.create"]) })
-        : requirement,
-    ),
+    qaValidationWorkTypeDefinitionV15.capabilityRequirements
+      .filter((requirement) => requirement.logicalRole !== "DEFECT_DESTINATION")
+      .map((requirement) =>
+        requirement.logicalRole === "QA_REQUEST_AUTHORITY" &&
+        requirement.capabilityKey === "operational-work-item"
+          ? Object.freeze({ ...requirement, operations: Object.freeze(["request.create"]) })
+          : requirement,
+      ),
   ),
 } as const satisfies WorkTypeDefinition);
 

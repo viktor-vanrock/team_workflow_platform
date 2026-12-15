@@ -90,7 +90,9 @@ export async function publishQaJiraDevMappingAndProfile(
     mapping.resourceVersion,
   );
   if (mappingValidation.report.status !== "VALID")
-    throw new Error("JIRA_DEV_MAPPING_VALIDATION_FAILED");
+    throw new Error(
+      `JIRA_DEV_MAPPING_VALIDATION_FAILED:${mappingValidation.report.issues.map((issue) => issue.code).join(",")}`,
+    );
   const publishedMapping = await input.mappingLifecycle.publishMapping(
     input.context,
     mapping.id,
@@ -135,7 +137,9 @@ export async function publishQaJiraDevMappingAndProfile(
     profile.resourceVersion,
   );
   if (profileValidation.report.status !== "VALID")
-    throw new Error("JIRA_DEV_PROFILE_VALIDATION_FAILED");
+    throw new Error(
+      `JIRA_DEV_PROFILE_VALIDATION_FAILED:${profileValidation.report.issues.map((issue) => issue.code).join(",")}`,
+    );
   const publishedProfile = await input.profileLifecycle.publishProfile(
     input.context,
     profile.id,

@@ -459,8 +459,10 @@ export class DurableProjectOperationsApplication {
         return reject("RESUME_PROBE_INVALID");
       return r.semantic_body;
     });
-    const manualRoles = ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT", "DEFECT_DESTINATION"];
     const demo = await demoCreateOnlyActive(manager, current.workspaceId);
+    const manualRoles = demo
+      ? ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT"]
+      : ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT", "DEFECT_DESTINATION"];
     if (demo) await assertDemoBindingStrategy(manager, current.workspaceId, binding.content);
     const requirements = [
       {
@@ -468,7 +470,7 @@ export class DurableProjectOperationsApplication {
         operations: demo ? ["request.create"] : ["request.create", "request.transition"],
       },
       { role: "SOURCE_CONTEXT", operations: ["request.read"] },
-      { role: "DEFECT_DESTINATION", operations: ["defect.create"] },
+      ...(!demo ? [{ role: "DEFECT_DESTINATION", operations: ["defect.create"] }] : []),
     ];
     const entries = binding.content.entries as {
       logicalRole: string;

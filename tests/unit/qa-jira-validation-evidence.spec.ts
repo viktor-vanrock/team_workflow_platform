@@ -1,5 +1,5 @@
 import type { DataSource } from "typeorm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectorCommand } from "../../packages/platform-core/src/index.ts";
 import {
@@ -27,7 +27,92 @@ const environment: RuntimeEnvironment = Object.freeze({
   externalNetworkMode: "deny",
 } as const);
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe("qa-jira exact-chain validation evidence", () => {
+  it("pins both roles from the same Jira binding for a dev LABEL profile and rejects a stale hash", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const digest = `sha256:${"a".repeat(64)}`;
+    const entries = [
+      {
+        logicalRole: "QA_REQUEST_AUTHORITY",
+        profileRef: { id: "primary", version: 1, contentHash: digest },
+      },
+      {
+        logicalRole: "SOURCE_CONTEXT",
+        profileRef: { id: "source", version: 1, contentHash: digest },
+      },
+    ];
+    const manager = {
+      query: vi.fn(async (sql: string, parameters: readonly unknown[]) => {
+        if (sql.includes("FROM integration_validation_reports"))
+          return [{ outcome: "VALID", content_hash: digest }];
+        if (sql.includes("FROM project_integration_binding_revisions"))
+          return [{ content: { entries }, content_hash: digest }];
+        if (sql.includes("FROM connector_profile_revisions"))
+          return [
+            {
+              content: {
+                connectorKey: "jira.operational-authority",
+                mappingRef: {
+                  id: `mapping-${String(parameters[1])}`,
+                  version: 1,
+                  contentHash: digest,
+                },
+                connectionRef: { id: "connection", version: 1, contentHash: digest },
+                ...(parameters[1] === "primary"
+                  ? { profileConfiguration: { value: { projectDiscriminatorStrategy: "LABEL" } } }
+                  : {}),
+              },
+              content_hash: digest,
+            },
+          ];
+        if (sql.includes("FROM connector_mapping_revisions"))
+          return [
+            { content: { connectorKey: "jira.operational-authority" }, content_hash: digest },
+          ];
+        if (sql.includes("FROM connection_revisions"))
+          return [
+            {
+              content: {
+                connectorKey: "jira.operational-authority",
+                endpoint: "http://localhost:4010/jira/",
+                adapterFamily: "jira-dc-10-v2",
+                adapterContractVersion: "1.0.0",
+                projectId: "20803",
+              },
+              content_hash: digest,
+            },
+          ];
+        throw new Error(`UNEXPECTED_SQL:${sql}`);
+      }),
+    };
+    const source = {
+      transaction: vi.fn(
+        async (_isolation: string, work: (value: typeof manager) => Promise<unknown>) =>
+          await work(manager),
+      ),
+    } as unknown as DataSource;
+    const input = {
+      workspaceId,
+      projectId,
+      bindingRef,
+      profileRef: { id: "primary", version: 1 },
+      environment,
+    };
+    const resolved = await resolveQaJiraRequestCreateConfiguration(source, input);
+    expect(
+      resolved.entries.map(({ pin }) => [pin.logicalRole, pin.connectionRef, pin.profileRef.id]),
+    ).toEqual([
+      ["QA_REQUEST_AUTHORITY", { id: "connection", version: 1 }, "primary"],
+      ["SOURCE_CONTEXT", { id: "connection", version: 1 }, "source"],
+    ]);
+    entries[1]!.profileRef.contentHash = `sha256:${"b".repeat(64)}`;
+    await expect(resolveQaJiraRequestCreateConfiguration(source, input)).rejects.toThrow(
+      "JIRA_PROFILE_REF_CONTENT_HASH_MISMATCH",
+    );
+  });
   it("reads schema-bound Jira mapping fields and preserves local top-level mappings", () => {
     const local = { authorityScopeKey: "qa.alpha", projectDiscriminator: "ALPHA" };
     const published = {

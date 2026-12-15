@@ -407,11 +407,11 @@ export class DurableValidationHttpApplication {
           );
           let probeRequestRef: ExactRevisionRef | undefined;
           if (report.status === "VALID" && probeKeys.length) {
-            let requirementSet: ReturnType<typeof resolveQaCapabilityRequirementSet> =
-              (await demoCreateOnlyActive(manager, request.workspaceId))
-                ? qaValidationCapabilityRequirementSetV3
-                : qaValidationCapabilityRequirementSetV1;
-            if (current.qaProjectContextRef) {
+            const demo = await demoCreateOnlyActive(manager, request.workspaceId);
+            let requirementSet: ReturnType<typeof resolveQaCapabilityRequirementSet> = demo
+              ? qaValidationCapabilityRequirementSetV3
+              : qaValidationCapabilityRequirementSetV1;
+            if (current.qaProjectContextRef && !demo) {
               const context = await contextFact(manager, current);
               const contexts = (await manager.query(
                 "SELECT policy_refs FROM qa_project_context_revisions_v2 WHERE workspace_id=$1 AND project_id=$2 AND context_id=$3 AND version=$4 AND content_hash=$5 AND state='PUBLISHED'",

@@ -1,4 +1,9 @@
+import { ConflictException } from "@nestjs/common";
 import type { EntityManager } from "typeorm";
+
+const bindingConflict = (code: string): never => {
+  throw new ConflictException({ status: "CONFLICT", code, message: code });
+};
 
 export async function demoCreateOnlyActive(
   manager: EntityManager,
@@ -24,7 +29,7 @@ export async function assertDemoBindingStrategy(
 ): Promise<void> {
   if (!(await demoCreateOnlyActive(manager, workspaceId))) return;
   const entries = content.entries;
-  if (!Array.isArray(entries)) throw new Error("QA_DEMO_LABEL_BINDING_REQUIRED");
+  if (!Array.isArray(entries)) return bindingConflict("QA_DEMO_LABEL_BINDING_REQUIRED");
   const candidates = (entries as unknown[])
     .filter(
       (entry): entry is Record<string, unknown> =>
@@ -35,7 +40,7 @@ export async function assertDemoBindingStrategy(
         entry.logicalRole === "QA_REQUEST_AUTHORITY" &&
         entry.capabilityKey === "operational-work-item",
     );
-  if (candidates.length !== 1) throw new Error("QA_DEMO_LABEL_BINDING_REQUIRED");
+  if (candidates.length !== 1) return bindingConflict("QA_DEMO_LABEL_BINDING_REQUIRED");
   const ref = candidates[0]!.profileRef as { id?: string; version?: number } | undefined;
   const [row] = (await manager.query(
     "SELECT content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2 AND version=$3 AND status='PUBLISHED'",
@@ -45,5 +50,5 @@ export async function assertDemoBindingStrategy(
     { value?: Record<string, unknown> } | undefined;
   const profile = envelope?.value ?? row?.content;
   if (profile?.projectDiscriminatorStrategy !== "LABEL")
-    throw new Error("QA_DEMO_CUSTOM_FIELD_BINDING_FORBIDDEN");
+    return bindingConflict("QA_DEMO_CUSTOM_FIELD_BINDING_FORBIDDEN");
 }
