@@ -10,10 +10,7 @@ import {
   generateDevBootstrapPolicies,
 } from "./dev-bootstrap-policies.mts";
 
-export async function publishDevJiraNetworkPolicy(
-  source: ReturnType<typeof createWorkspaceInstallationDataSource>,
-  env: NodeJS.ProcessEnv,
-) {
+export function generateDevJiraNetworkPolicy(env: NodeJS.ProcessEnv) {
   const policies = generateDevBootstrapPolicies(env);
   const base = policies.find((policy) => policy.kind === "NETWORK_POLICY");
   if (!base || !Array.isArray(base.document.endpoints))
@@ -26,6 +23,14 @@ export async function publishDevJiraNetworkPolicy(
     endpoints: [...base.document.endpoints, devBootstrapJiraEndpoint(), vault],
   };
   const ref = { id: "qa-jira-network", version: 1, contentHash: pilotContentHash(document) as `sha256:${string}` };
+  return { kind: "NETWORK_POLICY" as const, ref, document, validUntil: base.validUntil };
+}
+
+export async function publishDevJiraNetworkPolicy(
+  source: ReturnType<typeof createWorkspaceInstallationDataSource>,
+  env: NodeJS.ProcessEnv,
+) {
+  const { document, ref, validUntil } = generateDevJiraNetworkPolicy(env);
   return await source.transaction("SERIALIZABLE", async (manager) => {
     await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       "dev-runtime-bootstrap-service-identity",
@@ -83,7 +88,7 @@ export async function publishDevJiraNetworkPolicy(
       );
       if (
         current.publishedBy !== actorId ||
-        current.validUntil !== base.validUntil ||
+        current.validUntil !== validUntil ||
         current.projectIds.length !== 1 ||
         current.projectIds[0] !== devBootstrapProjectId ||
         pilotContentHash(current.document) !== ref.contentHash
@@ -102,7 +107,7 @@ export async function publishDevJiraNetworkPolicy(
         document,
         publishedBy: actorId,
         publishedAt: new Date().toISOString(),
-        validUntil: base.validUntil,
+        validUntil,
         correlationId: randomUUID(),
       },
       0,
