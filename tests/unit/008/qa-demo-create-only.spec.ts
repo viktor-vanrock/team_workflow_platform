@@ -4,7 +4,10 @@ import {
   assertDemoBindingStrategy,
   demoCreateOnlyActive,
 } from "../../../apps/api/src/extensions/onboarding/demo-create-only.ts";
-import { isCurrentPublishedDemoBinding } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
+import {
+  isCurrentPublishedDemoBinding,
+  preservesDemoPilotOnboarding,
+} from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import {
   qaValidationCapabilityRequirementSetV2,
   qaValidationCapabilityRequirementSetV3,
@@ -37,6 +40,13 @@ describe("dev create-only QA", () => {
     expect(isCurrentPublishedDemoBinding("PUBLISHED", 2, 2, false)).toBe(false);
     expect(isCurrentPublishedDemoBinding("PUBLISHED", 1, 2, true)).toBe(false);
     expect(isCurrentPublishedDemoBinding("RETIRED", 2, 2, true)).toBe(false);
+  });
+  it("preserves active onboarding only for successful current demo revalidation", () => {
+    expect(preservesDemoPilotOnboarding(true, "VALID", "PILOT_ACTIVE", "ACTIVE")).toBe(true);
+    expect(preservesDemoPilotOnboarding(false, "VALID", "PILOT_ACTIVE", "ACTIVE")).toBe(false);
+    expect(preservesDemoPilotOnboarding(true, "INVALID", "PILOT_ACTIVE", "ACTIVE")).toBe(false);
+    expect(preservesDemoPilotOnboarding(true, "VALID", "SHADOW", "ACTIVE")).toBe(false);
+    expect(preservesDemoPilotOnboarding(true, "VALID", "PILOT_ACTIVE", "SUSPENDED")).toBe(false);
   });
   it("keeps the old definition unchanged and enables only create in the new one", () => {
     const operations = (

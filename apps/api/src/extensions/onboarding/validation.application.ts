@@ -65,6 +65,19 @@ export function isCurrentPublishedDemoBinding(
 ): boolean {
   return status === "PUBLISHED" && currentVersion === targetVersion && demoActive;
 }
+export function preservesDemoPilotOnboarding(
+  publishedDemo: boolean,
+  outcome: string,
+  stage: string,
+  operationalState: string,
+): boolean {
+  return (
+    publishedDemo &&
+    outcome === "VALID" &&
+    stage === "PILOT_ACTIVE" &&
+    operationalState === "ACTIVE"
+  );
+}
 type Document = Record<string, unknown>;
 const document = (v: unknown): Document => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -518,12 +531,14 @@ export class DurableValidationHttpApplication {
               ],
             );
           }
-          const onboardingVersion = await this.advance(
-            manager,
-            current,
-            authority,
-            "BINDING_VALIDATED",
-          );
+          const onboardingVersion = preservesDemoPilotOnboarding(
+            publishedDemo,
+            report.status,
+            current.stage,
+            current.operationalState,
+          )
+            ? current.version
+            : await this.advance(manager, current, authority, "BINDING_VALIDATED");
           await auditAndEvent(
             manager,
             request,
@@ -538,7 +553,8 @@ export class DurableValidationHttpApplication {
             validationReportRef,
             ...(probeRequestRef ? { probeRequestRef } : {}),
             outcome: report.status,
-            bindingState: report.status === "VALID" && !publishedDemo ? "VALIDATED" : binding.status,
+            bindingState:
+              report.status === "VALID" && !publishedDemo ? "VALIDATED" : binding.status,
             resourceVersion: expectedVersion + 1,
             onboardingVersion,
             safeIssueCodes: issues.map((i) => i.code),

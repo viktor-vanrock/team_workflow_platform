@@ -18,6 +18,18 @@ describe("dev Jira probe pending", () => {
     source.query.mockResolvedValue([{ "?column?": 1 }]);
     await expect(assertDevJiraEvidenceExists(source as never, scope, dev)).resolves.toBeUndefined();
   });
+  it("requires available, unexpired evidence for the latest validation report", async () => {
+    const source = { query: vi.fn().mockResolvedValue([]) };
+    await expect(assertDevJiraEvidenceExists(source as never, scope, dev)).rejects.toMatchObject({
+      response: { code: "QA_JIRA_VALIDATION_EVIDENCE_PENDING" },
+    });
+    const sql = source.query.mock.calls[0]![0] as string;
+    expect(sql).toContain("ORDER BY created_at DESC,id DESC LIMIT 1");
+    expect(sql).toContain("validation_report_ref->>'id'=report.id::text");
+    expect(sql).toContain("binding_ref->>'contentHash'=report.content_hash");
+    expect(sql).toContain("probe.status='AVAILABLE'");
+    expect(sql).toContain("probe.valid_until>clock_timestamp()");
+  });
   it("does not add queries outside the two flags or fixed project", async () => {
     const source = { query: vi.fn() };
     for (const env of [{}, { AWP_ENVIRONMENT: "NON_PROD" }, { AWP_SUPERADMIN_ENVIRONMENT: "dev" }])

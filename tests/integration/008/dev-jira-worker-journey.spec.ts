@@ -16,6 +16,7 @@ import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { PublishedPilotFence } from "../../../packages/runtime-composition/src/pilot/published-fence.ts";
 import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/local-seed.ts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
@@ -345,6 +346,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             authorize: (permission: string) => authorize(admin, permission),
             session: async () => ({ principalId: admin, binding: "demo-test-session" }),
           };
+          const fences = new PublishedPilotFence(source, workspaceId, [projectId]);
+          const fenceBeforeValidation = await fences.current({ workspaceId, projectId });
+          expect(fenceBeforeValidation).toBeDefined();
+          const [onboardingBefore] = await source.query(
+            "SELECT current_version,current_stage FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
+            [workspaceId, projectId],
+          );
           const validation = await new DurableValidationHttpApplication(source).validate(
             request,
             binding.integrationBindingRef.id,
@@ -357,6 +365,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             1,
           );
           expect(validation.outcome).toBe("VALID");
+          const [onboardingAfter] = await source.query(
+            "SELECT current_version,current_stage FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
+            [workspaceId, projectId],
+          );
+          expect(onboardingAfter).toEqual(onboardingBefore);
+          expect(await fences.current({ workspaceId, projectId })).toEqual(fenceBeforeValidation);
           await vi.waitFor(
             async () => {
               const rows = await source.query(
