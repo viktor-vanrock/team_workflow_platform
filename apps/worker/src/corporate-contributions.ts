@@ -36,6 +36,7 @@ import {
   createRequestedCapabilityProbeWorker,
   createTypeOrmGitLabAutomationResultSyncConsumer,
   createWorkerRetryAdmission,
+  devJiraOnlyWorker,
   type Feature005AutomationEventPublisher,
   feature005AutomationEventTypes,
   pilotNonLocalWorkerKeys,
@@ -43,6 +44,25 @@ import {
 } from "@awp/runtime-composition";
 
 import type { NamedWorkerLoopContribution } from "./app.module.ts";
+
+/** Report only immutable identifiers from quarantined demo effects, never provider data. */
+export async function reportDevAmbiguousJiraEffects(
+  source: DataSource,
+  scope: Readonly<{ workspaceId: string; projectId: string }>,
+): Promise<void> {
+  const rows = (await source.query(
+    `SELECT e.id AS effect_id, c.payload #>> '{metadata,source,intakeDraftId}' AS draft_id
+       FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id
+      WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.operation='request.create'
+        AND e.state='AMBIGUOUS' ORDER BY e.id`,
+    [scope.workspaceId, scope.projectId],
+  )) as { effect_id: string; draft_id: string }[];
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+  for (const row of rows) {
+    if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
+    console.error(`code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`);
+  }
+}
 
 /** Every external authority is supplied explicitly; local adapters cannot be selected here. */
 export interface CorporateWorkerPorts {
@@ -101,6 +121,37 @@ export function createCorporateWorkerContributions(
     ...input,
     createObservation: createCorporateJiraCreateObservationAuthority(input),
   });
+  if (devJiraOnlyWorker({ component: "worker", env: process.env })) {
+    const probes = createRequestedCapabilityProbeWorker(input.source, {
+      authorize: createCorporateProbeAuthorization({
+        environment: input.environment,
+        grants: input.grants,
+        authority: input.connectorAuthority,
+      }),
+      observe: createCorporateProbeObserver(input),
+      deadlineMs: 5_000,
+      validForMs: 120_000,
+      deploymentScope: deployment,
+    });
+    return Object.freeze([
+      closeWorkerLoopContribution("qa-jira", {
+        ...jira,
+        commands: {
+          run: async () => {
+            try {
+              return await jira.commands.run();
+            } finally {
+              await reportDevAmbiguousJiraEffects(input.source, {
+                workspaceId: deployment.workspaceId,
+                projectId: deployment.projectIds[0]!,
+              });
+            }
+          },
+        },
+      }),
+      closeDispatcherOnlyWorkerContribution("project-onboarding-probes", probes),
+    ]);
+  }
   const jiraRead = createCorporateJiraAuthoritativeReadWorker({
     ...input,
     handler: createCorporateJiraAuthoritativeReadHandler(input),

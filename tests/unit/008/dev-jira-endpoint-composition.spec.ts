@@ -4,6 +4,26 @@ import { createPilotNonLocalComposition } from "../../../packages/runtime-compos
 
 describe("non-local connector endpoint agreement", () => {
   it.each([
+    { provider: "jira", endpoint: "https://other.example" },
+    { provider: "gitlab", endpoint: "https://jira.example" },
+  ])("rejects a foreign dev worker binding: $provider $endpoint", ({ provider, endpoint }) => {
+    const network = {};
+    const deployment = {
+      workspaceId: "workspace", projectIds: ["project"],
+      compositionKey: "qa-jira-gitlab-mattermost-test",
+      connectorBindings: [{ provider: "jira" }],
+      endpoints: [{ purpose: "jira", url: "https://jira.example" }],
+    };
+    const environment = { profile: "non-local", environmentScope: "NON_PROD", externalNetworkMode: "allowlisted", composition: deployment.compositionKey, deployment };
+    const options = {
+      component: "worker",
+      startup: { network, policyValidation: { env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" } } },
+      connectorFactories: { network, bindings: [{ binding: { workspaceId: "workspace", projectId: "project", mode: "CORPORATE", provider: provider.toUpperCase(), endpoint } }] },
+    };
+    expect(() => createPilotNonLocalComposition(environment as never, { isInitialized: true } as never, options as never)).toThrow("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
+  });
+
+  it.each([
     {
       name: "dev",
       env: {

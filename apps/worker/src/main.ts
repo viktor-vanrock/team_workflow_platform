@@ -14,6 +14,7 @@ import {
   type CorporateConnectorFactories,
   createPilotDevelopmentComposition,
   createPilotNonLocalComposition,
+  devJiraOnlyWorker,
   type DeploymentStartup,
   loadEnvironment,
   type PilotNonLocalCompositionOptions,
@@ -41,6 +42,8 @@ export async function bootstrapWorker(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalWorkerEntrypoint,
 ): Promise<Awaited<ReturnType<typeof NestFactory.create>>> {
+  if (nonLocal?.environment && !devJiraOnlyWorker({ component: "worker", env: process.env }))
+    throw new Error("CORPORATE_WORKER_DEV_ENVIRONMENT_DENIED");
   const environment = nonLocal?.environment ?? loadEnvironment();
   const composition = selectRuntimeComposition(process.env, environment);
   if ((environment.profile === "non-local") !== Boolean(nonLocal))

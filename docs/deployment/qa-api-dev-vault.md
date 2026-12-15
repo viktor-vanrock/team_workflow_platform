@@ -52,8 +52,11 @@
    `source=DB digest=... deploymentId=... version=...` в логе qa-api.
 
 Порядок CI: `build_workspace` → `deploy_dev_hermes` → `deploy_dev_workspace` →
-`deploy_dev_qa_api`. Worker не переведён на этот механизм и по-прежнему требует
-`RUNTIME_BOOTSTRAP_CONFIG`.
+`deploy_dev_qa_api` → `deploy_dev_worker`. Worker читает deployment и опубликованные
+ревизии из БД по тому же digest; если они ещё не опубликованы или binding неверен,
+запуск завершается ошибкой. Из Vault передаётся `DATABASE_URL`; конфигурации
+`AWP_DEPLOYMENT_CONFIG`, `RUNTIME_BOOTSTRAP_CONFIG` и `CORPORATE_VAULT_CONFIG`
+оттуда не читаются. Jira credential resolver использует только `JIRA_TOKEN`.
 
 Workspace нужно деплоить раньше qa-api: его bootstrap hook применяет миграции.
 В production перед включением нового пути создания Jira-задач остановите все

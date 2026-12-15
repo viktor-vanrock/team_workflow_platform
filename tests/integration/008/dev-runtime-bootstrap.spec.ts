@@ -10,6 +10,7 @@ import * as corporateMain from "../../../apps/api/src/corporate-main.ts";
 import { loadCorporateAgentConfig } from "../../../apps/api/src/extensions/corporate-agent-config.ts";
 import { parseCorporateQaHostConfig } from "../../../apps/api/src/extensions/corporate-qa-config.ts";
 import * as apiMain from "../../../apps/api/src/main.ts";
+import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
 import {
   defaultClassificationCatalog,
   DenyByDefaultAuthorizationPolicy,
@@ -23,6 +24,7 @@ import {
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { loadDevQaDeployment } from "../../../packages/runtime-composition/src/pilot/dev-qa-database.ts";
+import { VaultSecretResolver } from "../../../packages/runtime-composition/src/security/vault-secret-resolver.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
@@ -396,6 +398,27 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             fixture.postgres.url,
           );
           if (credentials === "absent") {
+            vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+            vi.stubEnv("AWP_IDENTITY_ISSUER", undefined);
+            vi.stubEnv("AWP_IDENTITY_AUDIENCE", undefined);
+            vi.stubEnv("AWP_DEPLOYMENT_CONFIG", undefined);
+            vi.stubEnv("WORKER_HEALTH_PORT", "0");
+            const resolveSecret = vi.spyOn(VaultSecretResolver.prototype, "resolve");
+            const worker = await startCorporateWorkerHost();
+            try {
+              expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
+              expect(log).toHaveBeenCalledWith(
+                `source=DB digest=${digest} deploymentId=${deployment.deploymentId}`,
+              );
+              expect(resolveSecret.mock.calls.every(([ref]) =>
+                ref === "secretref://dev/jira" || ref === "secretref://dev/jira-write",
+              )).toBe(true);
+            } finally {
+              await worker.close();
+              resolveSecret.mockRestore();
+              vi.stubEnv("AWP_IDENTITY_ISSUER", workspace.tokens.issuer);
+              vi.stubEnv("AWP_IDENTITY_AUDIENCE", workspace.tokens.audience);
+            }
             await app.close();
             app = undefined;
             await fixture.source.query(
