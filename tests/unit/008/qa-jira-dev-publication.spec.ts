@@ -13,7 +13,7 @@ describe("dev Jira publication", () => {
       capabilityConfigurations: [
         {
           capabilityKey: "operational-work-item",
-          operations: [{ operation: "request.create" }, { operation: "request.transition" }],
+          operations: [{ operation: "request.create" }, { operation: "request.read" }, { operation: "request.transition" }],
         },
       ],
       profileConfiguration: { schemaRef: {}, value: {} },
@@ -68,7 +68,7 @@ describe("dev Jira publication", () => {
         capabilityConfigurations: [
           {
             capabilityKey: "operational-work-item",
-            operations: [{ operation: "request.create" }, { operation: "request.transition" }],
+            operations: [{ operation: "request.create" }, { operation: "request.read" }, { operation: "request.transition" }],
           },
         ],
         profileConfiguration: { schemaRef: {}, value: {} },
@@ -88,9 +88,9 @@ describe("dev Jira publication", () => {
     expect(profileLifecycle.createProfile.mock.calls[0]![1]).toMatchObject({
       mappingRef: { id: "mapping", version: 1, contentHash: mapping.contentHash },
       profileConfiguration: {
-        value: { project: { id: "20803" }, operations: ["request.create"], transitionMappings: [] },
+        value: { project: { id: "20803" }, operations: ["request.create", "request.read"], transitionMappings: [] },
       },
-      capabilityConfigurations: [{ operations: [{ operation: "request.create" }] }],
+      capabilityConfigurations: [{ operations: [{ operation: "request.create" }, { operation: "request.read" }] }],
     });
     expect(mappingLifecycle.publishMapping).toHaveBeenCalledBefore(profileLifecycle.createProfile);
   });

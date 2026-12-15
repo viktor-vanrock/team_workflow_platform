@@ -88,7 +88,7 @@ export function buildQaJiraDevProfile(
         ? {
             ...capability,
             operations: capability.operations.filter(
-              (operation) => operation.operation === "request.create",
+              (operation) => ["request.create", "request.read"].includes(operation.operation),
             ),
           }
         : capability,
@@ -101,7 +101,7 @@ export function buildQaJiraDevProfile(
         adapterFamily: "jira-dc-10-v2",
         mappingRef,
         statusMappings: qaJiraDevStatusMappings,
-        operations: ["request.create"],
+        operations: ["request.create", "request.read"],
         transitionMappings: [],
       } as unknown as JsonValue,
     },

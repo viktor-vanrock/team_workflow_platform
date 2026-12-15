@@ -16,7 +16,7 @@ export const devJiraConfigurationIds = Object.freeze({
 });
 
 const connectorRef = { key: "jira.operational-authority", version: "1.0.0" };
-const schema = (id: string) => ({ id, version: 1, digest: designContractRegistry.digest(id) });
+const schema = (id: string) => ({ id, version: id.endsWith(":v2") ? 2 : 1, digest: designContractRegistry.digest(id) });
 const secretRef = "secretref://dev/jira";
 
 export function devJiraConnection(): ConnectionContent {
@@ -107,6 +107,12 @@ export function devJiraProfile(refs: DevJiraProfileReferences): ProfileContent {
               idempotencyStrategy: "RECONCILIATION",
               confirmationMode: "READ_BACK",
             },
+            {
+              operation: "request.read",
+              effect: "READ",
+              idempotencyStrategy: "RECONCILIATION",
+              confirmationMode: "READ_BACK",
+            },
           ],
           environmentScopes: ["NON_PROD"],
           allowedDataClassifications: ["INTERNAL"],
@@ -121,7 +127,7 @@ export function devJiraProfile(refs: DevJiraProfileReferences): ProfileContent {
         },
       ],
       profileConfiguration: {
-        schemaRef: schema("urn:awp:schemas:jira:qa-request-profile:v1"),
+        schemaRef: schema("urn:awp:schemas:jira:qa-request-profile:v2"),
         value: {
           schemaVersion: 1,
           logicalRole: "QA_REQUEST_AUTHORITY",

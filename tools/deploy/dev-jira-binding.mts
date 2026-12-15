@@ -80,8 +80,10 @@ export async function publishDevJiraProjectBinding(
     if (
       !capability ||
       capabilities.length !== 1 ||
-      capability.operations?.length !== 1 ||
-      capability.operations[0]?.operation !== "request.create"
+      capability.operations?.length !== 2 ||
+      !["request.create", "request.read"].every((operation) =>
+        capability.operations.some((item: { operation: string }) => item.operation === operation),
+      )
     )
       throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
     const semantic = {

@@ -109,8 +109,10 @@ export async function assertDevJiraBinding(
     value.profile.connectionRef?.version !== connection.version ||
     value.profile.capabilityConfigurations?.length !== 1 ||
     value.profile.capabilityConfigurations[0]?.capabilityKey !== "operational-work-item" ||
-    value.profile.capabilityConfigurations[0]?.operations?.length !== 1 ||
-    value.profile.capabilityConfigurations[0]?.operations[0]?.operation !== "request.create" ||
+    value.profile.capabilityConfigurations[0]?.operations?.length !== 2 ||
+    !["request.create", "request.read"].every((operation) =>
+      value.profile.capabilityConfigurations[0]?.operations.some((entry) => entry.operation === operation),
+    ) ||
     !Array.isArray(value.binding.entries) ||
     value.binding.entries.length !== 2 ||
     new Set(value.binding.entries.map((entry) => entry.logicalRole)).size !== 2 ||

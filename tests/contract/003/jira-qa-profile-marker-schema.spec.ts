@@ -78,7 +78,7 @@ describe("Jira QA profile marker schema", () => {
     const schema = JSON.parse(
       readFileSync(
         new URL(
-          "../../../specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json",
+          "../../../specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v2.schema.json",
           import.meta.url,
         ),
         "utf8",
@@ -104,6 +104,7 @@ describe("Jira QA profile marker schema", () => {
       transitionMappings: [],
     };
     expect(validate(label)).toBe(true);
+    expect(validate({ ...label, operations: ["request.create", "request.read"] })).toBe(true);
     expect(validate({ ...label, operations: ["request.create", "request.transition"] })).toBe(
       false,
     );
@@ -114,6 +115,7 @@ describe("Jira QA profile marker schema", () => {
       transitionMappings: [{ fromStatusId: "1", toNormalizedStatus: "DONE", transitionId: "11" }],
     };
     expect(validate(custom)).toBe(true);
+    expect(validate({ ...custom, operations: ["request.create", "request.transition", "request.read"] })).toBe(false);
     expect(validate({ ...custom, operations: ["request.create"], transitionMappings: [] })).toBe(
       false,
     );
