@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -35,13 +36,15 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           });
           writeFileSync(
             path,
-            JSON.stringify(finalizeWorkspaceIdentityPolicy({
-              ...original,
-              network: {
-                ...original.network,
-                validUntil: new Date(Date.now() + 3_600_000).toISOString(),
-              },
-            })),
+            JSON.stringify(
+              finalizeWorkspaceIdentityPolicy({
+                ...original,
+                network: {
+                  ...original.network,
+                  validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+                },
+              }),
+            ),
           );
           const env = {
             AWP_ENVIRONMENT: "NON_PROD",
@@ -52,6 +55,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
           };
           const ref = await publishDevJiraNetworkPolicy(fixture.source, env);
+          await expect(publishDevJiraConfiguration(fixture.source, env)).rejects.toThrow(
+            "DEV_JIRA_PUBLICATION_NOT_READY",
+          );
           const records = async () =>
             await fixture.source.query(
               "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2",
