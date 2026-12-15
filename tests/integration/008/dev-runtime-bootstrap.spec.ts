@@ -429,10 +429,38 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               TypeOrmIntegrationConfigurationRepository.prototype,
               "publish",
             );
+            const startup = vi.spyOn(runtime.DeploymentStartup.prototype, "start");
             const worker = await startCorporateWorkerHost();
             let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
             try {
+              const scope = { workspaceId, projectId };
+              const fences = new runtime.PublishedPilotFence(fixture.source, workspaceId, [
+                projectId,
+              ]);
+              const oldFence = await fences.current(scope);
+              expect(oldFence).toBeDefined();
+              const oldStartup = startup.mock.contexts[0] as runtime.DeploymentStartup;
+              expect(oldFence!.runtimeInstanceId).toBe(oldStartup.instanceId);
               secondWorker = await startCorporateWorkerHost();
+              const currentFence = await fences.current(scope);
+              expect(currentFence?.runtimeInstanceId).not.toBe(oldFence!.runtimeInstanceId);
+              expect(currentFence?.fenceRef.version).toBe(oldFence!.fenceRef.version + 1);
+              const oldGuard = new runtime.PilotEffectGuard(
+                new runtime.TypeOrmProjectEffectGuard(fixture.source),
+                fences,
+                oldStartup.instanceId,
+                Date.now,
+                oldStartup,
+              );
+              await expect(
+                oldGuard.assertEffectsAllowed(scope, 1, {
+                  principalId: oldFence!.principalIds[0]!,
+                  purpose: "BUSINESS",
+                  fenceRef: oldFence!.fenceRef,
+                  deploymentRef: oldFence!.deploymentRef,
+                  cohortRef: oldFence!.cohortRef,
+                }),
+              ).rejects.toThrow("PILOT_EFFECT_FENCED");
               expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
               expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
               expect(log).toHaveBeenCalledWith(
@@ -456,6 +484,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               pilotPublish.mockRestore();
               configurationPublish.mockRestore();
               integrationPublish.mockRestore();
+              startup.mockRestore();
               vi.stubEnv("AWP_IDENTITY_ISSUER", workspace.tokens.issuer);
               vi.stubEnv("AWP_IDENTITY_AUDIENCE", workspace.tokens.audience);
             }
