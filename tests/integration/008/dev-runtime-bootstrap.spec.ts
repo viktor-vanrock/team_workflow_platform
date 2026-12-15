@@ -26,7 +26,6 @@ import { loadDevQaDeployment } from "../../../packages/runtime-composition/src/p
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
-import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import {
   publishDevRuntimeBundle,
@@ -284,10 +283,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             const refs = await publishDevJiraConfiguration(fixture.source, qaEnv);
             const jira = await publishDevJiraProjectBinding(fixture.source, qaEnv, refs);
             deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv, jira);
-            const vault = await generateDevCorporateVaultConfig(fixture.source, deployment, qaEnv);
-            const vaultPath = join(directory, "vault.json");
-            writeFileSync(vaultPath, JSON.stringify(vault));
-            vi.stubEnv("AWP_CORPORATE_VAULT_CONFIG_PATH", vaultPath);
           };
           if (credentials === "absent") {
             vi.stubEnv("AWP_DATABASE_URL", "invalid-database-url");

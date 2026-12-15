@@ -281,3 +281,5 @@ export * from "./worker/contributions.ts";
 export { pilotContentHash, samePilotRef } from "@awp/platform-core";
 
 export * from "./pilot/dev-qa-jira-refs.ts";
+
+export * from "./pilot/dev-corporate-vault-config.ts";

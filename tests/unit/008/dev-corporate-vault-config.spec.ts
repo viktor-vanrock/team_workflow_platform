@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import {
   generateDevCorporateVaultConfig,
@@ -58,6 +59,78 @@ describe("dev Vault configuration", () => {
       expect(entry.approvedMappingHash).toBe(pilotContentHash(entry.credential.mapping));
     }
   });
+  it("generates a configuration accepted by the normal parser and rejects tampering", async () => {
+    const source = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: "service", kind: "SERVICE" }])
+        .mockResolvedValueOnce([
+          { semantic_body: { validUntil: new Date(Date.now() + 60000).toISOString() } },
+        ]),
+    } as never;
+    const deploymentWithVault = {
+      ...(deployment as object),
+      endpoints: [{ purpose: "vault", allowedOrigin: "https://vault.dev.sberdevices.ru" }],
+    };
+    const config = await generateDevCorporateVaultConfig(source, deploymentWithVault as never, env);
+    const publications = [
+      { kind: "SECRET_RESOLVER_POLICY", ref: ref("secret-policy"), document: {} },
+      {
+        kind: "CONNECTOR_BINDING",
+        document: {
+          provider: "jira",
+          projects: [
+            {
+              projectId: "project",
+              integrationBindingRef: ref("binding"),
+              profileRef: ref("profile"),
+              connectionRef: ref("connection"),
+              endpoint: "https://tasks.sberdevices.ru",
+            },
+          ],
+        },
+      },
+    ];
+    const environment = {
+      profile: "non-local",
+      environmentScope: "NON_PROD",
+      deployment: deploymentWithVault,
+    } as never;
+    const options = {
+      component: "api" as const,
+      env: { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true" },
+    };
+    expect(
+      parseCorporateVaultConfig(config, environment, publications as never, options).connectors,
+    ).toHaveLength(1);
+    config.connectors[0]!.credentials[0]!.approvedMappingHash = "sha256:bad" as never;
+    expect(() =>
+      parseCorporateVaultConfig(config, environment, publications as never, options),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+  });
+  it.each([[[]], [[{ id: "person", kind: "HUMAN" }]]])(
+    "requires exactly one SERVICE identity",
+    async (identities) => {
+      const source = { query: vi.fn().mockResolvedValueOnce(identities) } as never;
+      await expect(generateDevCorporateVaultConfig(source, deployment, env)).rejects.toThrow(
+        "DEV_VAULT_CONFIG_IDENTITY_REQUIRED",
+      );
+    },
+  );
+  it.each(["invalid", "2000-01-01T00:00:00Z"])(
+    "rejects invalid or expired network publication %s",
+    async (validUntil) => {
+      const source = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce([{ id: "service", kind: "SERVICE" }])
+          .mockResolvedValueOnce([{ semantic_body: { validUntil } }]),
+      } as never;
+      await expect(generateDevCorporateVaultConfig(source, deployment, env)).rejects.toThrow(
+        "DEV_VAULT_CONFIG_NETWORK_REQUIRED",
+      );
+    },
+  );
   it.each([
     { ...env, AWP_ENVIRONMENT: "PROD" },
     { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
