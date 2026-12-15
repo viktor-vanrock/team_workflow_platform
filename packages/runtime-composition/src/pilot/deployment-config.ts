@@ -129,6 +129,7 @@ export function validateDeploymentEndpoint(
   originValue: unknown,
   local: boolean,
   allowQaDevBrowser = false,
+  allowDevVault = false,
 ): void {
   if (typeof urlValue !== "string" || typeof originValue !== "string")
     throw new Error("ENDPOINT_POLICY_DENIED");
@@ -151,7 +152,8 @@ export function validateDeploymentEndpoint(
       (/^(?:localhost|127\.|0\.|169\.254\.|\[?::1\]?|\[?::ffff:|\[?fe80:)/iu.test(url.hostname) ||
         url.hostname.endsWith(".localhost") ||
         (localComponent(url.hostname) &&
-          !(allowQaDevBrowser && url.hostname === "workflow-platform.dev.sberdevices.ru"))))
+          !(allowQaDevBrowser && url.hostname === "workflow-platform.dev.sberdevices.ru") &&
+          !(allowDevVault && url.origin === "https://vault.dev.sberdevices.ru"))))
   )
     throw new Error("ENDPOINT_POLICY_DENIED");
 }
@@ -246,6 +248,7 @@ export function parseDeploymentPolicy(
       endpoint.allowedOrigin,
       local,
       qaApiWithoutProvidersDev(options) && ["browser", "callback"].includes(endpoint.purpose),
+      devConnectorCredentialOptions(options) && endpoint.purpose === "vault",
     );
   }
   return freezePilotValue(structuredClone(input)) as unknown as DeploymentPolicy;

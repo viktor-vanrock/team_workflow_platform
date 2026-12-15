@@ -11,14 +11,25 @@ export const devQaServiceIdentity = Object.freeze({
   serviceKey: "dev-qa-agent",
 });
 
-export function buildDevQaConfigs(deployment: DeploymentPolicy, servicePrincipalId: string) {
+export function buildDevQaConfigs(
+  deployment: DeploymentPolicy,
+  servicePrincipalId: string,
+  env: NodeJS.ProcessEnv = {},
+) {
   if (
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    deployment.connectorBindings.length !== 0 ||
+    (deployment.connectorBindings.length !== 0 &&
+      !(
+        env.AWP_ENVIRONMENT === "NON_PROD" &&
+        env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+        deployment.connectorBindings.length === 1 &&
+        deployment.connectorBindings[0]?.provider === "jira"
+      )) ||
     !servicePrincipalId
-  ) throw new Error("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
+  )
+    throw new Error("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
   const deploymentPolicyHash = pilotContentHash(deployment);
   return {
     deploymentPolicyHash,
@@ -34,17 +45,19 @@ export function buildDevQaConfigs(deployment: DeploymentPolicy, servicePrincipal
     agentConfig: {
       schemaVersion: 1,
       deploymentPolicyHash,
-      projects: [{
-        workspaceId: deployment.workspaceId,
-        projectId: devQaProjectId,
-        servicePrincipalId,
-        serviceIdentity: devQaServiceIdentity,
-        actions: ["facts.read", "work-item.read"].map((action) => ({
-          action,
-          humanPermission: "work-item.read",
-          servicePermission: devQaAgentPermission,
-        })),
-      }],
+      projects: [
+        {
+          workspaceId: deployment.workspaceId,
+          projectId: devQaProjectId,
+          servicePrincipalId,
+          serviceIdentity: devQaServiceIdentity,
+          actions: ["facts.read", "work-item.read"].map((action) => ({
+            action,
+            humanPermission: "work-item.read",
+            servicePermission: devQaAgentPermission,
+          })),
+        },
+      ],
     },
   };
 }

@@ -8,6 +8,7 @@ import {
 } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
+import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
@@ -17,11 +18,26 @@ export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   return imageDigest;
 }
 
-export function generateDevBootstrapDeployment(env: NodeJS.ProcessEnv) {
+export function generateDevBootstrapDeployment(
+  env: NodeJS.ProcessEnv,
+  jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
+) {
   const jiraNetwork = generateDevJiraNetworkPolicy(env);
-  const policies = generateDevBootstrapPolicies(env).map((policy) =>
-    policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,
-  );
+  const policies = [
+    ...generateDevBootstrapPolicies(env).map((policy) =>
+      policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,
+    ),
+    ...(jira
+      ? [
+          {
+            kind: "CONNECTOR_BINDING" as const,
+            ref: jira.ref,
+            document: jira.document,
+            validUntil: jira.validUntil,
+          },
+        ]
+      : []),
+  ];
   const imageDigest = readDevBootstrapImageDigest(env);
   const workspace = readDevBootstrapWorkspace(env);
   const identityDocument = workspaceIdentityPolicyDocument(workspace);
@@ -40,34 +56,51 @@ export function generateDevBootstrapDeployment(env: NodeJS.ProcessEnv) {
     if (matches.length !== 1) throw new Error("DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID");
     return matches[0]!.ref;
   };
-  const deployment = parseDeploymentPolicy({
-    schemaVersion: 1,
-    deploymentId: "9559a3e5-3b53-5a38-9b8b-50c256ca141b",
-    version: 1,
-    deploymentProfile: "integration",
-    runtimeProfile: "non-local",
-    environmentScope: "NON_PROD",
-    compositionKey: "qa-jira-gitlab-mattermost-test",
-    workspaceId: devBootstrapWorkspaceId,
-    projectIds: [devBootstrapProjectId],
-    imageDigest,
-    artifactMode: "GITLAB_ONLY",
-    inputPackageRef: ref("INPUT_PACKAGE"),
-    identityPolicyRef: workspace.session.policyRef,
-    secretResolverPolicyRef: ref("SECRET_RESOLVER_POLICY"),
-    signingPolicyRef: ref("SIGNING_POLICY"),
-    telemetryPolicyRef: ref("TELEMETRY_POLICY"),
-    networkPolicyRef: ref("NETWORK_POLICY"),
-    artifactPolicyRef: ref("ARTIFACT_POLICY"),
-    modelPolicyRef: ref("MODEL_POLICY"),
-    recoveryPolicyRef: ref("RECOVERY_POLICY"),
-    connectorBindings: [],
-    endpoints: [
-      { purpose: "browser", url: browser, allowedOrigin: browser },
-      { purpose: "callback", url: `${browser}/api/v1/auth/callback`, allowedOrigin: browser },
-      { purpose: "identity", url: identity, allowedOrigin: "https://sso.sberdevices.ru" },
-    ],
-  }, { component: "api", env });
+  const deployment = parseDeploymentPolicy(
+    {
+      schemaVersion: 1,
+      deploymentId: "9559a3e5-3b53-5a38-9b8b-50c256ca141b",
+      version: 1,
+      deploymentProfile: "integration",
+      runtimeProfile: "non-local",
+      environmentScope: "NON_PROD",
+      compositionKey: "qa-jira-gitlab-mattermost-test",
+      workspaceId: devBootstrapWorkspaceId,
+      projectIds: [devBootstrapProjectId],
+      imageDigest,
+      artifactMode: "GITLAB_ONLY",
+      inputPackageRef: ref("INPUT_PACKAGE"),
+      identityPolicyRef: workspace.session.policyRef,
+      secretResolverPolicyRef: ref("SECRET_RESOLVER_POLICY"),
+      signingPolicyRef: ref("SIGNING_POLICY"),
+      telemetryPolicyRef: ref("TELEMETRY_POLICY"),
+      networkPolicyRef: ref("NETWORK_POLICY"),
+      artifactPolicyRef: ref("ARTIFACT_POLICY"),
+      modelPolicyRef: ref("MODEL_POLICY"),
+      recoveryPolicyRef: ref("RECOVERY_POLICY"),
+      connectorBindings: jira ? [{ provider: "jira", ref: jira.ref }] : [],
+      endpoints: [
+        ...(jira
+          ? [
+              {
+                purpose: "jira",
+                url: "https://tasks.sberdevices.ru",
+                allowedOrigin: "https://tasks.sberdevices.ru",
+              },
+              {
+                purpose: "vault",
+                url: "https://vault.dev.sberdevices.ru",
+                allowedOrigin: "https://vault.dev.sberdevices.ru",
+              },
+            ]
+          : []),
+        { purpose: "browser", url: browser, allowedOrigin: browser },
+        { purpose: "callback", url: `${browser}/api/v1/auth/callback`, allowedOrigin: browser },
+        { purpose: "identity", url: identity, allowedOrigin: "https://sso.sberdevices.ru" },
+      ],
+    },
+    { component: "api", env },
+  );
   if (!samePilotRef(deployment.identityPolicyRef, workspace.session.policyRef))
     throw new Error("DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH");
   return { deployment, policies, identityDocument };

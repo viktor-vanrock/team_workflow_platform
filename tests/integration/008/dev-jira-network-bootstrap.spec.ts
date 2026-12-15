@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
+import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
@@ -38,14 +40,24 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const original = loadWorkspaceInstallationConfig({
             AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
           });
+          const validUntil = new Date(Date.now() + 3_600_000).toISOString();
           writeFileSync(
             path,
             JSON.stringify(
               finalizeWorkspaceIdentityPolicy({
                 ...original,
+                tokens: {
+                  ...original.tokens,
+                  issuer: "https://sso.sberdevices.ru/realms/sberdevices",
+                },
+                session: {
+                  ...original.session,
+                  browserOrigin: "https://workflow-platform.dev.sberdevices.ru",
+                  callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback",
+                },
                 network: {
                   ...original.network,
-                  validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+                  validUntil,
                 },
               }),
             ),
@@ -57,6 +69,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_WORKSPACE_CONFIG_PATH: path,
             AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
             AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+            AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
           };
           const ref = await publishDevJiraNetworkPolicy(fixture.source, env);
           await expect(
@@ -175,6 +188,20 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(
             bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),
           ).toBe(true);
+          const deployment = await publishGeneratedDevRuntime(fixture.source, env, binding);
+          expect(deployment.networkPolicyRef).toEqual(ref);
+          expect(deployment.connectorBindings).toEqual([{ provider: "jira", ref: binding.ref }]);
+          const references = new PublishedDeploymentReferences(fixture.source, deployment, 5000, {
+            component: "api",
+            env,
+          });
+          await expect(
+            references.assertCurrent(deployment, new AbortController().signal),
+          ).resolves.toEqual({
+            validUntil: JSON.parse(require("node:fs").readFileSync(path, "utf8")).network
+              .validUntil,
+          });
+
           await fixture.source.query(
             "UPDATE connection_headers SET key='conflicting-demo-connection' WHERE id=$1",
             [published.connection.id],
@@ -205,7 +232,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(await publishDevJiraNetworkPolicy(fixture.source, env)).toEqual(ref);
           expect(await records()).toEqual(before);
           const audits = await fixture.source.query(
-            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap'",
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap' AND attributes->>'kind'='NETWORK_POLICY'",
             [workspaceId],
           );
           expect(audits).toHaveLength(1);

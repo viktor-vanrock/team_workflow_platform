@@ -89,22 +89,33 @@ describe("008 deployment policy", () => {
       { component: "api" as const, env: { ...bothFlags, AWP_SUPERADMIN_ENVIRONMENT: "prod" } },
       { component: "worker" as const, env: bothFlags },
     ]) {
-      expect(() => parseDeploymentPolicy(incomplete, options)).toThrow("REQUIRED_CONNECTOR_MISSING");
+      expect(() => parseDeploymentPolicy(incomplete, options)).toThrow(
+        "REQUIRED_CONNECTOR_MISSING",
+      );
     }
     const options = { component: "api" as const, env: bothFlags };
     expect(parseDeploymentPolicy(incomplete, options).connectorBindings).toEqual([]);
-    expect(() => parseDeploymentPolicy({ ...incomplete, environmentScope: "PLATFORM_PROD" }, options)).toThrow(
-      "CONFIG_PROFILE_CONFLICT",
-    );
+    expect(() =>
+      parseDeploymentPolicy({ ...incomplete, environmentScope: "PLATFORM_PROD" }, options),
+    ).toThrow("CONFIG_PROFILE_CONFLICT");
     expect(() =>
       parseDeploymentPolicy(
-        { ...incomplete, connectorBindings: [{ provider: "jira", ref: { ...ref, contentHash: "bad" } }] },
+        {
+          ...incomplete,
+          connectorBindings: [{ provider: "jira", ref: { ...ref, contentHash: "bad" } }],
+        },
         options,
       ),
     ).toThrow("BLOCKED_INPUT");
     expect(() =>
       parseDeploymentPolicy(
-        { ...incomplete, connectorBindings: [{ provider: "jira", ref }, { provider: "jira", ref }] },
+        {
+          ...incomplete,
+          connectorBindings: [
+            { provider: "jira", ref },
+            { provider: "jira", ref },
+          ],
+        },
         options,
       ),
     ).toThrow("REQUIRED_CONNECTOR_MISSING");
@@ -117,10 +128,54 @@ describe("008 deployment policy", () => {
       url: "https://workflow-platform.dev.sberdevices.ru",
       allowedOrigin: "https://workflow-platform.dev.sberdevices.ru",
     };
-    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] }, options)).not.toThrow();
-    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] })).toThrow("ENDPOINT_POLICY_DENIED");
-    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [{ ...endpoint, purpose: "identity" }] }, options)).toThrow("ENDPOINT_POLICY_DENIED");
-    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [{ ...endpoint, url: "https://other.dev.sberdevices.ru", allowedOrigin: "https://other.dev.sberdevices.ru" }] }, options)).toThrow("ENDPOINT_POLICY_DENIED");
+    expect(() =>
+      parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] }, options),
+    ).not.toThrow();
+    expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] })).toThrow(
+      "ENDPOINT_POLICY_DENIED",
+    );
+    expect(() =>
+      parseDeploymentPolicy(
+        { ...policy(), endpoints: [{ ...endpoint, purpose: "identity" }] },
+        options,
+      ),
+    ).toThrow("ENDPOINT_POLICY_DENIED");
+    expect(() =>
+      parseDeploymentPolicy(
+        {
+          ...policy(),
+          endpoints: [
+            {
+              ...endpoint,
+              url: "https://other.dev.sberdevices.ru",
+              allowedOrigin: "https://other.dev.sberdevices.ru",
+            },
+          ],
+        },
+        options,
+      ),
+    ).toThrow("ENDPOINT_POLICY_DENIED");
+  });
+  it("allows the exact dev Vault endpoint only under both dev flags", () => {
+    const endpoint = {
+      purpose: "vault",
+      url: "https://vault.dev.sberdevices.ru",
+      allowedOrigin: "https://vault.dev.sberdevices.ru",
+    };
+    const both = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    expect(() =>
+      parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] }, { env: both }),
+    ).not.toThrow();
+    for (const env of [{}, { AWP_ENVIRONMENT: "NON_PROD" }, { AWP_SUPERADMIN_ENVIRONMENT: "dev" }])
+      expect(() => parseDeploymentPolicy({ ...policy(), endpoints: [endpoint] }, { env })).toThrow(
+        "ENDPOINT_POLICY_DENIED",
+      );
+    expect(() =>
+      parseDeploymentPolicy(
+        { ...policy(), endpoints: [{ ...endpoint, purpose: "identity" }] },
+        { env: both },
+      ),
+    ).toThrow("ENDPOINT_POLICY_DENIED");
   });
   it.each([
     "http://identity.example.test/oidc",

@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 
 import { Ajv } from "ajv/dist/ajv.js";
 
-import { pilotContentHash, type PilotRecord, samePilotRef } from "../../packages/platform-core/src/index.ts";
+import {
+  pilotContentHash,
+  type PilotRecord,
+  samePilotRef,
+} from "../../packages/platform-core/src/index.ts";
 import {
   PilotRepository,
   type RuntimeConfigurationPublication,
@@ -22,6 +26,7 @@ import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
+import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -38,7 +43,10 @@ export async function publishDevRuntimeBundle(
   raw: unknown,
   env: NodeJS.ProcessEnv,
   generated = false,
-): Promise<{ agentPrincipalId: string | undefined; deployment: ReturnType<typeof parseDeploymentPolicy> }> {
+): Promise<{
+  agentPrincipalId: string | undefined;
+  deployment: ReturnType<typeof parseDeploymentPolicy>;
+}> {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   const schema = JSON.parse(
@@ -177,7 +185,9 @@ export async function publishDevRuntimeBundle(
         );
       }
       if (generated) {
-        const networkPolicy = bundle.configurations.find(({ publication }) => publication.kind === "NETWORK_POLICY");
+        const networkPolicy = bundle.configurations.find(
+          ({ publication }) => publication.kind === "NETWORK_POLICY",
+        );
         if (policy.projectIds.length !== 1 || !networkPolicy)
           throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
         await ensureDevQaAgentGrants(source, manager, {
@@ -234,20 +244,32 @@ export async function publishDevRuntimeBundle(
               current.projectIds.length !== policy.projectIds.length ||
               !policy.projectIds.every((id) => current.projectIds.includes(id)) ||
               pilotContentHash(current.document) !== pilotContentHash(publication.document) ||
-              (generated && publication.kind !== "IDENTITY_POLICY" && current.validUntil !== publication.validUntil)
+              (generated &&
+                publication.kind !== "IDENTITY_POLICY" &&
+                current.validUntil !== publication.validUntil)
             )
               throw new Error();
           }
         } catch {
-          throw new Error(publication.kind === "IDENTITY_POLICY"
-            ? "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT"
-            : "DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+          throw new Error(
+            publication.kind === "IDENTITY_POLICY"
+              ? "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT"
+              : "DEV_RUNTIME_BOOTSTRAP_CONFLICT",
+          );
         }
         continue;
       }
-      if (generated && heads[0] && (heads[0].state !== "PUBLISHED" || heads[0].current_version + 1 !== publication.ref.version))
+      if (
+        generated &&
+        heads[0] &&
+        (heads[0].state !== "PUBLISHED" || heads[0].current_version + 1 !== publication.ref.version)
+      )
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-      await configurations.publish(manager, publication, generated ? (heads[0]?.row_version ?? 0) : expectedRowVersion);
+      await configurations.publish(
+        manager,
+        publication,
+        generated ? (heads[0]?.row_version ?? 0) : expectedRowVersion,
+      );
       if (!heads.length || heads[0]?.current_version !== publication.ref.version) {
         const correlation = randomUUID();
         await manager.query(
@@ -270,7 +292,12 @@ export async function publishDevRuntimeBundle(
       const heads = (await manager.query(
         "SELECT kind,current_version,current_hash,row_version FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 FOR UPDATE",
         [record.workspaceId, record.projectId, record.id],
-      )) as { kind: string; current_version: number; current_hash: string; row_version: string | number }[];
+      )) as {
+        kind: string;
+        current_version: number;
+        current_hash: string;
+        row_version: string | number;
+      }[];
       if (!generated && heads[0] && heads[0].current_version > record.version)
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
       let publishExpectedVersion = expectedRowVersion;
@@ -279,7 +306,11 @@ export async function publishDevRuntimeBundle(
         const rows = (await manager.query(
           "SELECT kind,semantic_body,content_hash FROM pilot_record_revisions WHERE workspace_id=$1 AND project_id=$2 AND record_id=$3 AND version=$4",
           [record.workspaceId, record.projectId, record.id, head.current_version],
-        )) as { kind: string; semantic_body: Omit<PilotRecord, "contentHash">; content_hash: string }[];
+        )) as {
+          kind: string;
+          semantic_body: Omit<PilotRecord, "contentHash">;
+          content_hash: string;
+        }[];
         const current = rows[0];
         if (
           rows.length !== 1 ||
@@ -294,23 +325,55 @@ export async function publishDevRuntimeBundle(
           current.semantic_body.projectId !== record.projectId ||
           current.semantic_body.actorRef !== actorId ||
           current.semantic_body.kind !== "DEPLOYMENT"
-        ) throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-        const currentPolicy = parseDeploymentPolicy(current.semantic_body.body, { component: "api", env });
-        const expectedPolicy = { ...policy, version: head.current_version, imageDigest: currentPolicy.imageDigest };
+        )
+          throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        const currentPolicy = parseDeploymentPolicy(current.semantic_body.body, {
+          component: "api",
+          env,
+        });
+        const expectedPolicy = {
+          ...policy,
+          version: head.current_version,
+          imageDigest: currentPolicy.imageDigest,
+        };
         const samePolicy = pilotContentHash(currentPolicy) === pilotContentHash(expectedPolicy);
-        const legacyNetwork = generateDevBootstrapPolicies(env).find((item) => item.kind === "NETWORK_POLICY");
-        const legacyPolicy = legacyNetwork && { ...expectedPolicy, networkPolicyRef: legacyNetwork.ref };
-        if (!samePolicy && (!legacyPolicy || pilotContentHash(currentPolicy) !== pilotContentHash(legacyPolicy)))
+        const legacyNetwork = generateDevBootstrapPolicies(env).find(
+          (item) => item.kind === "NETWORK_POLICY",
+        );
+        const withoutJira = {
+          ...expectedPolicy,
+          connectorBindings: [],
+          endpoints: expectedPolicy.endpoints.filter(
+            (endpoint) => endpoint.purpose !== "jira" && endpoint.purpose !== "vault",
+          ),
+        };
+        const legacyPolicies = [
+          withoutJira,
+          ...(legacyNetwork ? [{ ...withoutJira, networkPolicyRef: legacyNetwork.ref }] : []),
+        ];
+        if (
+          !samePolicy &&
+          !legacyPolicies.some(
+            (legacy) => pilotContentHash(currentPolicy) === pilotContentHash(legacy),
+          )
+        )
           throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
         if (samePolicy && currentPolicy.imageDigest === policy.imageDigest) {
           publishedPolicy = currentPolicy;
           continue;
         }
         publishExpectedVersion = Number(head.row_version);
-        if (!Number.isSafeInteger(publishExpectedVersion) || publishExpectedVersion !== head.current_version)
+        if (
+          !Number.isSafeInteger(publishExpectedVersion) ||
+          publishExpectedVersion !== head.current_version
+        )
           throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
         publishedPolicy = { ...policy, version: head.current_version + 1 };
-        body = { ...body, version: publishedPolicy.version, body: publishedPolicy as unknown as PilotRecord["body"] };
+        body = {
+          ...body,
+          version: publishedPolicy.version,
+          body: publishedPolicy as unknown as PilotRecord["body"],
+        };
         record = { ...body, contentHash: pilotContentHash(body) };
       }
       if (
@@ -334,7 +397,8 @@ export async function publishDevRuntimeBundle(
         );
       }
     }
-    if (generated && !agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
+    if (generated && !agentPrincipalId)
+      throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
     return { agentPrincipalId, deployment: publishedPolicy };
   });
 }
@@ -342,8 +406,13 @@ export async function publishDevRuntimeBundle(
 export async function publishGeneratedDevRuntime(
   source: ReturnType<typeof createWorkspaceInstallationDataSource>,
   env: NodeJS.ProcessEnv,
+  jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
 ) {
-  const { deployment: requestedDeployment, policies, identityDocument } = generateDevBootstrapDeployment(env);
+  const {
+    deployment: requestedDeployment,
+    policies,
+    identityDocument,
+  } = generateDevBootstrapDeployment(env, jira);
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
   const projectIds = [...requestedDeployment.projectIds];
@@ -382,19 +451,32 @@ export async function publishGeneratedDevRuntime(
     createdAt: publishedAt,
     body: requestedDeployment as unknown as PilotRecord["body"],
   };
-  const { agentPrincipalId, deployment } = await publishDevRuntimeBundle(source, {
-    schemaVersion: 1,
-    deploymentPolicy: requestedDeployment,
-    configurations,
-    deployments: [{ expectedRowVersion: 0, record: { ...body, contentHash: pilotContentHash(body) } }],
-  }, env, true);
+  const { agentPrincipalId, deployment } = await publishDevRuntimeBundle(
+    source,
+    {
+      schemaVersion: 1,
+      deploymentPolicy: requestedDeployment,
+      configurations,
+      deployments: [
+        { expectedRowVersion: 0, record: { ...body, contentHash: pilotContentHash(body) } },
+      ],
+    },
+    env,
+    true,
+  );
   if (!agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
-  const { deploymentPolicyHash, qaConfig, agentConfig } = buildDevQaConfigs(deployment, agentPrincipalId);
+  const { deploymentPolicyHash, qaConfig, agentConfig } = buildDevQaConfigs(
+    deployment,
+    agentPrincipalId,
+    env,
+  );
   console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
   console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);
   console.log(`CORPORATE_AGENT_CONFIG=${JSON.stringify(agentConfig)}`);
   console.log(`deploymentPolicyHash=${deploymentPolicyHash}`);
-  console.log(`DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${validUntil} remainingSeconds=${Math.max(0, Math.floor((Date.parse(validUntil) - Date.now()) / 1000))}`);
+  console.log(
+    `DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${validUntil} remainingSeconds=${Math.max(0, Math.floor((Date.parse(validUntil) - Date.now()) / 1000))}`,
+  );
   return deployment;
 }
 
@@ -417,7 +499,8 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       if (!path) throw new Error("DEV_RUNTIME_BOOTSTRAP_INPUT_REQUIRED");
       stage = "READ_INPUT";
       const bytes = readFileSync(path);
-      if (!bytes.length || bytes.length > 2_000_000) throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
+      if (!bytes.length || bytes.length > 2_000_000)
+        throw new Error("DEV_RUNTIME_BOOTSTRAP_INVALID");
       stage = "PARSE_INPUT";
       bundle = JSON.parse(bytes.toString("utf8")) as unknown;
     }
@@ -425,14 +508,17 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     source = createWorkspaceInstallationDataSource();
     stage = "DATABASE_CONNECT";
     await source.initialize();
+    let jira: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
     if (generate) {
       stage = "PUBLISH_JIRA_NETWORK";
       await publishDevJiraNetworkPolicy(source, process.env);
       stage = "PUBLISH_JIRA_CONFIGURATION";
-      await publishDevJiraConfiguration(source, process.env);
+      const refs = await publishDevJiraConfiguration(source, process.env);
+      stage = "PUBLISH_JIRA_BINDING";
+      jira = await publishDevJiraProjectBinding(source, process.env, refs);
     }
     stage = "PUBLISH";
-    if (generate) await publishGeneratedDevRuntime(source, process.env);
+    if (generate) await publishGeneratedDevRuntime(source, process.env, jira);
     else await publishDevRuntimeBundle(source, bundle, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
