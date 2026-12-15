@@ -10,6 +10,7 @@ import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-compo
 import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
 import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
+import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
   devJiraPublicationReady,
@@ -192,6 +193,22 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(
             bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),
           ).toBe(true);
+          const qaPolicies = await publishDevQaPolicies(fixture.source, env);
+          expect(await publishDevQaPolicies(fixture.source, env)).toEqual(qaPolicies);
+          await expect(
+            publishDevQaPolicies(fixture.source, { ...env, AWP_ENVIRONMENT: "PROD" }),
+          ).rejects.toThrow("DEV_QA_POLICY_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevQaPolicies(fixture.source, { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" }),
+          ).rejects.toThrow("DEV_QA_POLICY_ENVIRONMENT_DENIED");
+          const qaAudits = (await fixture.source.query(
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action IN ('qa-demo-revision.bootstrap','qa-demo-policy.bootstrap')",
+            [workspaceId],
+          )) as { actor: { kind: string }; attributes: { demo: boolean } }[];
+          expect(qaAudits).toHaveLength(5);
+          expect(qaAudits.every((row) => row.actor.kind === "SERVICE" && row.attributes.demo)).toBe(
+            true,
+          );
           const deployment = await publishGeneratedDevRuntime(fixture.source, env, binding);
           expect(deployment.networkPolicyRef).toEqual(ref);
           expect(deployment.connectorBindings).toEqual([{ provider: "jira", ref: binding.ref }]);

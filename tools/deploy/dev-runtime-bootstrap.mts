@@ -28,6 +28,7 @@ import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
+import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -414,6 +415,7 @@ export async function publishGeneratedDevRuntime(
     policies,
     identityDocument,
   } = generateDevBootstrapDeployment(env, jira);
+  if (jira) await publishDevQaPolicies(source, env);
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
   const projectIds = [...requestedDeployment.projectIds];
