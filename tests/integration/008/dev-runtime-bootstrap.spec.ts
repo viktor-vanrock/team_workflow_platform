@@ -405,8 +405,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             vi.stubEnv("WORKER_HEALTH_PORT", "0");
             const resolveSecret = vi.spyOn(VaultSecretResolver.prototype, "resolve");
             const worker = await startCorporateWorkerHost();
+            let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
             try {
+              secondWorker = await startCorporateWorkerHost();
               expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
+              expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
               expect(log).toHaveBeenCalledWith(
                 `source=DB digest=${digest} deploymentId=${deployment.deploymentId}`,
               );
@@ -414,6 +417,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                 ref === "secretref://dev/jira" || ref === "secretref://dev/jira-write",
               )).toBe(true);
             } finally {
+              await secondWorker?.close();
               await worker.close();
               resolveSecret.mockRestore();
               vi.stubEnv("AWP_IDENTITY_ISSUER", workspace.tokens.issuer);
