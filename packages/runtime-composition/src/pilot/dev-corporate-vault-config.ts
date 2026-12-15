@@ -17,10 +17,11 @@ export async function generateDevCorporateVaultConfig(
   source: DataSource,
   deployment: DeploymentPolicy,
   env: NodeJS.ProcessEnv,
+  component: "api" | "worker" = "api",
 ) {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_VAULT_CONFIG_ENVIRONMENT_DENIED");
-  const refs = await loadDevQaJiraRefs(source, deployment, env);
+  const refs = await loadDevQaJiraRefs(source, deployment, env, component);
   const identity = (await source.query(
     "SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-jira-connector'",
   )) as { id: string; kind: string }[];

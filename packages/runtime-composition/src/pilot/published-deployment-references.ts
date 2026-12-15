@@ -22,6 +22,7 @@ import { integrationConfigurationHash } from "../onboarding/configuration-hash.t
 import {
   type DeploymentPolicy,
   type DeploymentPolicyValidationOptions,
+  devJiraOnlyWorker,
   parseDeploymentPolicy,
   qaApiWithoutProvidersDev,
 } from "./deployment-config.ts";
@@ -196,7 +197,7 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
   private input(value: RuntimeConfigurationPublication, projectId: string): PilotInputReadiness {
     const input = value.document;
     const scope = record(input.scope);
-    if (qaApiWithoutProvidersDev(this.policyValidation) && input.status === "NOT_REVIEWED_DEV") {
+    if ((qaApiWithoutProvidersDev(this.policyValidation) || devJiraOnlyWorker(this.policyValidation)) && input.status === "NOT_REVIEWED_DEV") {
       if (
         Object.keys(input).some(
           (key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key),

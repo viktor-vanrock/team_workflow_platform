@@ -17,6 +17,7 @@ import {
   type DeploymentStartup,
   loadEnvironment,
   type PilotNonLocalCompositionOptions,
+  type RuntimeEnvironment,
   selectRuntimeComposition,
 } from "@awp/runtime-composition";
 
@@ -24,6 +25,7 @@ import type { NamedWorkerLoopContribution } from "./app.module.ts";
 
 export interface PilotNonLocalWorkerEntrypoint {
   readonly source: DataSource;
+  readonly environment?: RuntimeEnvironment;
   readonly composition: Omit<PilotNonLocalCompositionOptions, "component">;
   readonly contributions:
     | readonly NamedWorkerLoopContribution[]
@@ -39,7 +41,7 @@ export async function bootstrapWorker(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalWorkerEntrypoint,
 ): Promise<Awaited<ReturnType<typeof NestFactory.create>>> {
-  const environment = loadEnvironment();
+  const environment = nonLocal?.environment ?? loadEnvironment();
   const composition = selectRuntimeComposition(process.env, environment);
   if ((environment.profile === "non-local") !== Boolean(nonLocal))
     throw new Error(

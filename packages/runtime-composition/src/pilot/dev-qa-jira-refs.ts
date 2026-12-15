@@ -4,7 +4,7 @@ import { qaAggregateSnapshotHash } from "@awp/competency-qa/node";
 import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devJiraOnlyWorker, type DeploymentPolicy } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 
@@ -13,6 +13,7 @@ export async function loadDevQaJiraRefs(
   source: DataSource,
   deployment: DeploymentPolicy,
   env: NodeJS.ProcessEnv,
+  component: "api" | "worker" = "api",
 ) {
   const fail = (): never => {
     throw new Error("CORPORATE_QA_DEV_JIRA_REFS_INVALID");
@@ -20,7 +21,7 @@ export async function loadDevQaJiraRefs(
   if (
     env.AWP_ENVIRONMENT !== "NON_PROD" ||
     env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
-    env.AWP_QA_WITHOUT_PROVIDERS_DEV !== "true" ||
+    !(component === "api" ? env.AWP_QA_WITHOUT_PROVIDERS_DEV === "true" : devJiraOnlyWorker({ component, env })) ||
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
@@ -30,7 +31,7 @@ export async function loadDevQaJiraRefs(
   )
     return fail();
   const approved = await new PublishedDeploymentReferences(source, deployment, 5000, {
-    component: "api",
+    component,
     env,
   }).load(deployment, AbortSignal.timeout(5000));
   const bindings = approved.publications.filter((row) => row.kind === "CONNECTOR_BINDING");

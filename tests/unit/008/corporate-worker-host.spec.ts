@@ -21,6 +21,24 @@ describe("corporate worker host", () => {
     expect(source).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
+  it("fails closed with a safe code when no dev deployment is published", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+    const destroy = vi.fn(async () => undefined);
+    const source = { isInitialized: true, initialize: async () => undefined, destroy };
+    vi.spyOn(runtime, "prepareDevQaDatabase").mockReturnValue({ source, assertUnchanged: () => undefined } as never);
+    vi.spyOn(runtime, "loadDevQaDeployment").mockRejectedValue(new Error("CORPORATE_QA_DEPLOYMENT_NOT_FOUND"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(startCorporateWorkerHost()).rejects.toThrow("CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND");
+      expect(log).toHaveBeenCalledWith("CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND");
+      expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
   it("retains the startup error even when database cleanup also fails", async () => {
     vi.spyOn(runtime, "loadEnvironment").mockReturnValue({
       profile: "non-local",

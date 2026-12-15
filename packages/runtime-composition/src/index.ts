@@ -181,6 +181,7 @@ export * from "./pilot/defect-publication-runtime.ts";
 export * from "./pilot/deployment-config.ts";
 export * from "./pilot/dev-corporate-vault-config.ts";
 export * from "./pilot/dev-qa-config.ts";
+export * from "./pilot/dev-jira-binding.ts";
 export * from "./pilot/dev-qa-database.ts";
 export * from "./pilot/dev-qa-jira-refs.ts";
 export * from "./pilot/development-probes.ts";

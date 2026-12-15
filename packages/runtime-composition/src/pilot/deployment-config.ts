@@ -171,6 +171,15 @@ export function devConnectorCredentialOptions(
   );
 }
 
+/** DB-backed Jira-only mode is available exclusively to the dev worker. */
+export function devJiraOnlyWorker(options: DeploymentPolicyValidationOptions = {}): boolean {
+  return (
+    options.component === "worker" &&
+    options.env?.AWP_ENVIRONMENT === "NON_PROD" &&
+    options.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+  );
+}
+
 export function qaApiWithoutProvidersDev(options: DeploymentPolicyValidationOptions = {}): boolean {
   return (
     options.component === "api" &&
@@ -229,7 +238,10 @@ export function parseDeploymentPolicy(
     providers.add(String(binding.provider));
     exactRef(binding.ref, local);
   }
-  if (!local && providers.size !== 3 && !qaApiWithoutProvidersDev(options))
+  if (
+    !local && providers.size !== 3 && !qaApiWithoutProvidersDev(options) &&
+    !(devJiraOnlyWorker(options) && providers.size === 1 && providers.has("jira"))
+  )
     throw new Error("REQUIRED_CONNECTOR_MISSING");
   if (!Array.isArray(input.endpoints) || !input.endpoints.length || input.endpoints.length > 32)
     throw new Error("BLOCKED_INPUT");
@@ -247,7 +259,8 @@ export function parseDeploymentPolicy(
       endpoint.url,
       endpoint.allowedOrigin,
       local,
-      qaApiWithoutProvidersDev(options) && ["browser", "callback"].includes(endpoint.purpose),
+      (qaApiWithoutProvidersDev(options) || devJiraOnlyWorker(options)) &&
+        ["browser", "callback"].includes(endpoint.purpose),
       devConnectorCredentialOptions(options) && endpoint.purpose === "vault",
     );
   }
