@@ -44,6 +44,14 @@ import {
   stopUs3DatabaseFixture,
   us3Actor,
 } from "../../support/002-us3-database.ts";
+import {
+  devBootstrapJiraEndpoint,
+  devBootstrapVaultEndpoint,
+} from "../../../tools/deploy/dev-bootstrap-network.mts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
+import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 const pin = (id: string, document: unknown): ExactRevisionRef => ({
@@ -51,25 +59,42 @@ const pin = (id: string, document: unknown): ExactRevisionRef => ({
   version: 1,
   contentHash: pilotContentHash(document) as ExactRevisionRef["contentHash"],
 });
-async function fixture(image: string, withoutProviders = false, disabledDevTelemetry = false) {
+async function fixture(
+  image: string,
+  withoutProviders = false,
+  disabledDevTelemetry = false,
+  withJira = false,
+) {
   const persistence = runtimePersistence("qa-jira-gitlab-mattermost-test");
   const f = await startUs3DatabaseFixture({
     postgresImage: image,
-    ...(withoutProviders ? { entities: persistence.entities, migrations: persistence.migrations } : {}),
+    ...(withoutProviders
+      ? { entities: persistence.entities, migrations: persistence.migrations }
+      : {}),
   });
   try {
     const workspaceId = withoutProviders ? runtime.devQaWorkspaceId : f.workspaceId;
     const projectId = withoutProviders ? runtime.devQaProjectId : f.projectId;
     if (withoutProviders) {
-      await f.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'startup-dev','QA','ACTIVE')", [workspaceId]);
-      await f.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-dev','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
-      await f.source.query("INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-qa-agent','SERVICE','Dev QA agent')", [randomUUID()]);
+      await f.source.query(
+        "INSERT INTO workspaces(id,key,name,state) VALUES($1,'startup-dev','QA','ACTIVE')",
+        [workspaceId],
+      );
+      await f.source.query(
+        "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-dev','QA','ACTIVE','INTERNAL')",
+        [projectId, workspaceId],
+      );
+      await f.source.query(
+        "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-qa-agent','SERVICE','Dev QA agent')",
+        [randomUUID()],
+      );
     }
     const otherProject = randomUUID();
-    if (!withoutProviders) await f.source.query(
-      "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-second','Second','ACTIVE','INTERNAL')",
-      [otherProject, workspaceId],
-    );
+    if (!withoutProviders)
+      await f.source.query(
+        "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'startup-second','Second','ACTIVE','INTERNAL')",
+        [otherProject, workspaceId],
+      );
     const projectIds = withoutProviders ? [projectId] : [projectId, otherProject];
     const scope = { workspaceId, projectIds };
     const publications: RuntimeConfigurationPublication[] = [];
@@ -112,6 +137,97 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       },
     ];
     const connectorBindings = [];
+    let bootstrapEnv: NodeJS.ProcessEnv | undefined;
+    if (withJira) {
+      const directory = mkdtempSync(join(tmpdir(), "qa-startup-jira-"));
+      try {
+        const original = runtime.loadWorkspaceInstallationConfig({
+          AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+        });
+        const issuer = "https://sso.sberdevices.ru/realms/sberdevices";
+        const browser = "https://workflow-platform.dev.sberdevices.ru";
+        const networkDocument = {
+          mode: original.network.mode,
+          validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+          deadlineMs: original.network.deadlineMs,
+          maximumRequestBytes: original.network.maximumRequestBytes,
+          maximumResponseBytes: original.network.maximumResponseBytes,
+          endpoints: [
+            {
+              origin: "https://sso.sberdevices.ru",
+              addressRanges: ["192.0.2.1/32"],
+              routes: [
+                {
+                  path: "/realms/sberdevices/protocol/openid-connect/certs",
+                  match: "EXACT" as const,
+                  methods: ["GET"],
+                  queryKeys: [],
+                },
+                {
+                  path: "/realms/sberdevices/protocol/openid-connect/token",
+                  match: "EXACT" as const,
+                  methods: ["POST"],
+                  queryKeys: [],
+                },
+              ],
+            },
+          ],
+        };
+        const workspace = runtime.finalizeWorkspaceIdentityPolicy({
+          ...original,
+          tokens: {
+            ...original.tokens,
+            issuer,
+            jwksUri: `${issuer}/protocol/openid-connect/certs`,
+          },
+          session: {
+            ...original.session,
+            browserOrigin: browser,
+            callbackUrl: `${browser}/api/v1/auth/callback`,
+            authorizationEndpoint: `${issuer}/protocol/openid-connect/auth`,
+            tokenEndpoint: `${issuer}/protocol/openid-connect/token`,
+          },
+          network: {
+            ...networkDocument,
+            ref: {
+              id: "qa-workspace-network",
+              version: 1,
+              contentHash: pilotContentHash(networkDocument) as `sha256:${string}`,
+            },
+          },
+        });
+        const workspacePath = join(directory, "workspace.json");
+        writeFileSync(workspacePath, JSON.stringify(workspace));
+        bootstrapEnv = {
+          AWP_ENVIRONMENT: "NON_PROD",
+          AWP_SUPERADMIN_ENVIRONMENT: "dev",
+          AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+          AWP_WORKSPACE_CONFIG_PATH: workspacePath,
+          AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+          AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+          AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"b".repeat(64)}`,
+        };
+        await publishDevJiraNetworkPolicy(f.source, bootstrapEnv);
+        const published = await publishDevJiraConfiguration(f.source, bootstrapEnv);
+        const jira = await publishDevJiraProjectBinding(f.source, bootstrapEnv, published);
+        await publishGeneratedDevRuntime(f.source, bootstrapEnv, jira);
+        connectorBindings.push({ provider: "jira", ref: jira.ref });
+        endpoints.push(
+          {
+            purpose: "jira",
+            url: "https://tasks.sberdevices.ru/rest/api/2/project/RNDB2C",
+            allowedOrigin: "https://tasks.sberdevices.ru",
+          },
+          {
+            purpose: "vault",
+            url: "https://vault.dev.sberdevices.ru/v1/auth/advosd/login",
+            allowedOrigin: "https://vault.dev.sberdevices.ru",
+          },
+        );
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
     for (const provider of withoutProviders ? [] : ["jira", "gitlab", "mattermost"]) {
       const endpoint = `https://${provider}.example.test`;
       endpoints.push({ purpose: provider, url: endpoint, allowedOrigin: endpoint });
@@ -233,20 +349,45 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       entries,
     };
     const policyRefs: Record<string, ExactRevisionRef> = {
-      inputPackageRef: await publish("INPUT_PACKAGE", disabledDevTelemetry
-        ? { schemaVersion: 1, id: inputId, version: 1, profile: "integration", scope, status: "NOT_REVIEWED_DEV" }
-        : input, inputId),
+      inputPackageRef: await publish(
+        "INPUT_PACKAGE",
+        disabledDevTelemetry
+          ? {
+              schemaVersion: 1,
+              id: inputId,
+              version: 1,
+              profile: "integration",
+              scope,
+              status: "NOT_REVIEWED_DEV",
+            }
+          : input,
+        inputId,
+      ),
     };
     if (withoutProviders) {
-      endpoints[0] = { purpose: "identity", url: "https://10.42.0.1/oidc", allowedOrigin: "https://10.42.0.1" };
+      endpoints[0] = {
+        purpose: "identity",
+        url: "https://10.42.0.1/oidc",
+        allowedOrigin: "https://10.42.0.1",
+      };
       if (!disabledDevTelemetry)
-        endpoints.push({ purpose: "telemetry", url: "https://10.42.0.2/v1/traces", allowedOrigin: "https://10.42.0.2" });
+        endpoints.push({
+          purpose: "telemetry",
+          url: "https://10.42.0.2/v1/traces",
+          allowedOrigin: "https://10.42.0.2",
+        });
     }
-    const workspace = runtime.loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+    const workspace = runtime.loadWorkspaceInstallationConfig({
+      AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+    });
     const identityWorkspace = {
       ...workspace,
       tokens: { ...workspace.tokens, issuer: "https://10.42.0.1/oidc", audience: "awp-api" },
-      session: { ...workspace.session, browserOrigin: "https://web.example.test", callbackUrl: "https://web.example.test/api/v1/auth/callback" },
+      session: {
+        ...workspace.session,
+        browserOrigin: "https://web.example.test",
+        callbackUrl: "https://web.example.test/api/v1/auth/callback",
+      },
     };
     for (const [key, kind] of Object.entries({
       identityPolicyRef: "IDENTITY_POLICY",
@@ -257,53 +398,97 @@ async function fixture(image: string, withoutProviders = false, disabledDevTelem
       modelPolicyRef: "MODEL_POLICY",
       recoveryPolicyRef: "RECOVERY_POLICY",
     } as const))
-      policyRefs[key] = await publish(kind, withoutProviders && kind === "IDENTITY_POLICY"
-        ? runtime.workspaceIdentityPolicyDocument(identityWorkspace)
-        : withoutProviders && kind === "TELEMETRY_POLICY"
-        ? disabledDevTelemetry
-          ? { mode: "CORPORATE", export: "DISABLED_DEV" }
-          : { mode: "CORPORATE", collectorOrigin: "https://10.42.0.2", deadlineMs: 1000, exportIntervalMs: 2000, maximumQueueSize: 16, maximumBatchSize: 1, freshnessMs: 4000 }
-        : { mode: "CORPORATE", dialect: "controlled" });
+      policyRefs[key] = await publish(
+        kind,
+        withoutProviders && kind === "IDENTITY_POLICY"
+          ? runtime.workspaceIdentityPolicyDocument(identityWorkspace)
+          : withoutProviders && kind === "TELEMETRY_POLICY"
+            ? disabledDevTelemetry
+              ? { mode: "CORPORATE", export: "DISABLED_DEV" }
+              : {
+                  mode: "CORPORATE",
+                  collectorOrigin: "https://10.42.0.2",
+                  deadlineMs: 1000,
+                  exportIntervalMs: 2000,
+                  maximumQueueSize: 16,
+                  maximumBatchSize: 1,
+                  freshnessMs: 4000,
+                }
+            : { mode: "CORPORATE", dialect: "controlled" },
+      );
     const networkBody = {
       mode: "CORPORATE" as const,
       validUntil: new Date(Date.now() + 600_000).toISOString(),
       deadlineMs: 1000,
       maximumRequestBytes: 4096,
       maximumResponseBytes: 4096,
-      endpoints: endpoints
-        .filter((value) => !["browser", "callback"].includes(value.purpose))
-        .map((value) => ({
-          origin: value.allowedOrigin,
-          addressRanges: ["10.42.0.0/24"],
-          routes: [
-            {
-              path: new URL(value.url).pathname,
-              match: "EXACT" as const,
-              methods: [value.purpose === "telemetry" ? "POST" : "GET"],
-              queryKeys: [],
-            },
-            ...(value.purpose === "telemetry" ? [{ path: "/v1/metrics", match: "EXACT" as const, methods: ["POST"], queryKeys: [] }] : []),
-          ],
-        })),
+      endpoints: [
+        ...endpoints
+          .filter((value) => !["browser", "callback", "jira", "vault"].includes(value.purpose))
+          .map((value) => ({
+            origin: value.allowedOrigin,
+            addressRanges: ["10.42.0.0/24"],
+            routes: [
+              {
+                path: new URL(value.url).pathname,
+                match: "EXACT" as const,
+                methods: [value.purpose === "telemetry" ? "POST" : "GET"],
+                queryKeys: [],
+              },
+              ...(value.purpose === "telemetry"
+                ? [
+                    {
+                      path: "/v1/metrics",
+                      match: "EXACT" as const,
+                      methods: ["POST"],
+                      queryKeys: [],
+                    },
+                  ]
+                : []),
+            ],
+          })),
+        ...(bootstrapEnv
+          ? [devBootstrapJiraEndpoint(), devBootstrapVaultEndpoint(bootstrapEnv)]
+          : []),
+      ],
     };
     const networkRef = await publish("NETWORK_POLICY", networkBody);
-    const policy = parseDeploymentPolicy({
-      schemaVersion: 1,
-      deploymentId: randomUUID(),
-      version: 1,
-      deploymentProfile: "integration",
-      runtimeProfile: "non-local",
-      environmentScope: "NON_PROD",
-      compositionKey: "qa-jira-gitlab-mattermost-test",
-      ...scope,
-      imageDigest: `sha256:${"a".repeat(64)}`,
-      artifactMode: "GITLAB_ONLY",
-      ...policyRefs,
-      networkPolicyRef: networkRef,
-      connectorBindings,
-      endpoints,
-    }, withoutProviders ? { component: "api", env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" } } : {});
-    return { ...f, workspaceId, projectId, policy, publications, publish, input, networkBody, networkRef, repository };
+    const policy = parseDeploymentPolicy(
+      {
+        schemaVersion: 1,
+        deploymentId: randomUUID(),
+        version: 1,
+        deploymentProfile: "integration",
+        runtimeProfile: "non-local",
+        environmentScope: "NON_PROD",
+        compositionKey: "qa-jira-gitlab-mattermost-test",
+        ...scope,
+        imageDigest: `sha256:${"a".repeat(64)}`,
+        artifactMode: "GITLAB_ONLY",
+        ...policyRefs,
+        networkPolicyRef: networkRef,
+        connectorBindings,
+        endpoints,
+      },
+      withoutProviders
+        ? {
+            component: "api",
+            env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+          }
+        : {},
+    );
+    return {
+      ...f,
+      workspaceId,
+      projectId,
+      policy,
+      publications,
+      publish,
+      input,
+      networkBody,
+      networkRef,
+      repository,
+    };
   } catch (error) {
     await stopUs3DatabaseFixture(f);
     throw error;
@@ -616,7 +801,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         let f: Awaited<ReturnType<typeof fixture>> | undefined;
         let app: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         try {
-          f = await fixture(POSTGRES_TEST_IMAGES[0], true, credentials === "absent");
+          f = await fixture(POSTGRES_TEST_IMAGES[0], true, credentials === "absent", enabled);
           for (const projectId of f.policy.projectIds) {
             const record = {
               schemaVersion: 1 as const,
@@ -640,7 +825,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
             return path;
           };
-          const workspace = JSON.parse(readFileSync("infra/deploy/workspace.config.example.json", "utf8"));
+          const workspace = JSON.parse(
+            readFileSync("infra/deploy/workspace.config.example.json", "utf8"),
+          );
           workspace.tokens.issuer = "https://10.42.0.1/oidc";
           workspace.tokens.audience = "awp-api";
           workspace.session.policyRef = f.policy.identityPolicyRef;
@@ -668,15 +855,43 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_SUPERADMIN_ENVIRONMENT: enabled ? "dev" : undefined,
             AWP_QA_WITHOUT_PROVIDERS_DEV: enabled ? "true" : undefined,
             AWP_WORKSPACE_CONFIG_PATH: write("workspace.json", workspace),
-            AWP_SESSION_KEYS_PATH: write("keys.json", { [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") }),
+            AWP_SESSION_KEYS_PATH: write("keys.json", {
+              [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64"),
+            }),
             AWP_CORPORATE_VAULT_CONFIG_PATH: join(directory, "absent-vault.json"),
             AWP_CORPORATE_SIGNING_CONFIG_PATH: join(directory, "absent-signing.json"),
-            AWP_CORPORATE_QA_CONFIG_PATH: write("qa.json", { schemaVersion: 1, deploymentPolicyHash: policyHash, readinessPins: [], dodPins: [], defectPins: [], completionPins: [], stepUpPermissions: [] }),
-            AWP_CORPORATE_AGENT_CONFIG_PATH: write("agent.json", { schemaVersion: 1, deploymentPolicyHash: policyHash, projects: f.policy.projectIds.map((projectId) => ({ workspaceId: f!.workspaceId, projectId, servicePrincipalId: randomUUID(), serviceIdentity: { issuer: "urn:service", subject: "service", serviceKey: "service" }, actions: [{ action: "qa.run", humanPermission: "qa.run", servicePermission: "qa.run" }] })) }),
+            AWP_CORPORATE_QA_CONFIG_PATH: write("qa.json", {
+              schemaVersion: 1,
+              deploymentPolicyHash: policyHash,
+              readinessPins: [],
+              dodPins: [],
+              defectPins: [],
+              completionPins: [],
+              stepUpPermissions: [],
+            }),
+            AWP_CORPORATE_AGENT_CONFIG_PATH: write("agent.json", {
+              schemaVersion: 1,
+              deploymentPolicyHash: policyHash,
+              projects: f.policy.projectIds.map((projectId) => ({
+                workspaceId: f!.workspaceId,
+                projectId,
+                servicePrincipalId: randomUUID(),
+                serviceIdentity: {
+                  issuer: "urn:service",
+                  subject: "service",
+                  serviceKey: "service",
+                },
+                actions: [
+                  { action: "qa.run", humanPermission: "qa.run", servicePermission: "qa.run" },
+                ],
+              })),
+            }),
             AWP_CORPORATE_REPORT_POLICY_PATH: join(directory, "absent-report-policy.json"),
             AWP_CORPORATE_REPORT_LOCATORS_PATH: join(directory, "absent-report-locators.json"),
-            AWP_TELEMETRY_CLIENT_CERT_PATH: credentials === "absent" ? undefined : write("cert.pem", "test certificate"),
-            AWP_TELEMETRY_CLIENT_KEY_PATH: credentials === "present" ? write("key.pem", "test key") : undefined,
+            AWP_TELEMETRY_CLIENT_CERT_PATH:
+              credentials === "absent" ? undefined : write("cert.pem", "test certificate"),
+            AWP_TELEMETRY_CLIENT_KEY_PATH:
+              credentials === "present" ? write("key.pem", "test key") : undefined,
             PORT: "0",
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
@@ -692,7 +907,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             return;
           }
           if (expected === "rejected") {
-            await expect(startCorporateQaHost()).rejects.toThrow("CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED");
+            await expect(startCorporateQaHost()).rejects.toThrow(
+              "CORPORATE_TELEMETRY_CREDENTIAL_REQUIRED",
+            );
             expect(loadQaFile).not.toHaveBeenCalled();
             expect(loadAgentFile).not.toHaveBeenCalled();
             return;
@@ -717,31 +934,60 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               component: "api",
               env: process.env,
             });
-            const readiness = await f.source.transaction((manager) => references.current(
-              manager,
-              { workspaceId: f!.workspaceId, projectId: f!.projectId },
-              f!.policy.inputPackageRef,
-            ));
+            const readiness = await f.source.transaction((manager) =>
+              references.current(
+                manager,
+                { workspaceId: f!.workspaceId, projectId: f!.projectId },
+                f!.policy.inputPackageRef,
+              ),
+            );
             expect(readiness.entries).toHaveLength(12);
-            expect(readiness.entries.every((entry) => entry.status === "BLOCKED_INPUT" && entry.reasonCodes.includes("NOT_REVIEWED_DEV"))).toBe(true);
+            expect(
+              readiness.entries.every(
+                (entry) =>
+                  entry.status === "BLOCKED_INPUT" &&
+                  entry.reasonCodes.includes("NOT_REVIEWED_DEV"),
+              ),
+            ).toBe(true);
             const strictPolicy = {
               ...f.policy,
               connectorBindings: ["jira", "gitlab", "mattermost"].map((provider) => ({
                 provider,
-                ref: { id: `published-${provider}`, version: 1, contentHash: f!.policy.inputPackageRef.contentHash },
+                ref: {
+                  id: `published-${provider}`,
+                  version: 1,
+                  contentHash: f!.policy.inputPackageRef.contentHash,
+                },
               })),
             };
-            const strictReferences = new PublishedDeploymentReferences(f.source, strictPolicy, 1000);
-            await expect(f.source.transaction((manager) => strictReferences.current(
-              manager,
-              { workspaceId: f!.workspaceId, projectId: f!.projectId },
-              f!.policy.inputPackageRef,
-            ))).rejects.toThrow("DEPLOYMENT_INPUT_UNAVAILABLE");
+            const strictReferences = new PublishedDeploymentReferences(
+              f.source,
+              strictPolicy,
+              1000,
+            );
+            await expect(
+              f.source.transaction((manager) =>
+                strictReferences.current(
+                  manager,
+                  { workspaceId: f!.workspaceId, projectId: f!.projectId },
+                  f!.policy.inputPackageRef,
+                ),
+              ),
+            ).rejects.toThrow("DEPLOYMENT_INPUT_UNAVAILABLE");
           }
           const response = await fetch(`${await app.getUrl()}/health/ready`);
           expect(response.status).toBe(200);
-          expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });
-          expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
+          expect(await response.json()).toMatchObject({
+            providers: {
+              jira: "CONFIGURED",
+              mattermost: "NOT_CONFIGURED",
+              gitlab: "NOT_CONFIGURED",
+              signing: "NOT_CONFIGURED",
+            },
+          });
+          expect(log).toHaveBeenCalledWith(
+            "AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED",
+          );
           if (expected === "disabled") expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
           else expect(log).not.toHaveBeenCalledWith("telemetry=DISABLED_DEV");
         } finally {
