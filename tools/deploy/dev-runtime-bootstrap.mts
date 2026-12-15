@@ -17,6 +17,7 @@ import {
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
+import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
@@ -296,9 +297,12 @@ export async function publishDevRuntimeBundle(
         ) throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
         const currentPolicy = parseDeploymentPolicy(current.semantic_body.body, { component: "api", env });
         const expectedPolicy = { ...policy, version: head.current_version, imageDigest: currentPolicy.imageDigest };
-        if (pilotContentHash(currentPolicy) !== pilotContentHash(expectedPolicy))
+        const samePolicy = pilotContentHash(currentPolicy) === pilotContentHash(expectedPolicy);
+        const legacyNetwork = generateDevBootstrapPolicies(env).find((item) => item.kind === "NETWORK_POLICY");
+        const legacyPolicy = legacyNetwork && { ...expectedPolicy, networkPolicyRef: legacyNetwork.ref };
+        if (!samePolicy && (!legacyPolicy || pilotContentHash(currentPolicy) !== pilotContentHash(legacyPolicy)))
           throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
-        if (currentPolicy.imageDigest === policy.imageDigest) {
+        if (samePolicy && currentPolicy.imageDigest === policy.imageDigest) {
           publishedPolicy = currentPolicy;
           continue;
         }
