@@ -8,12 +8,24 @@ import { describe, expect, it } from "vitest";
 import { pilotContentHash, validateInputPackage008 } from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
-import { devBootstrapVaultEndpoint, readDevBootstrapSsoCidrs, readDevBootstrapVaultCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
+import { devBootstrapJiraEndpoint, devBootstrapVaultEndpoint, readDevBootstrapSsoCidrs, readDevBootstrapVaultCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("restricts Jira provisioning routes to the create-only workflow", () => {
+    const endpoint = devBootstrapJiraEndpoint();
+    expect(endpoint.origin).toBe("https://tasks.sberdevices.ru");
+    expect(endpoint.addressRanges).toEqual(["10.135.255.197/32"]);
+    expect(endpoint.routes).toEqual([
+      { path: "/rest/api/2/project/RNDB2C", match: "EXACT", methods: ["GET"], queryKeys: [] },
+      { path: "/rest/api/2/mypermissions", match: "EXACT", methods: ["GET"], queryKeys: ["projectKey", "permissions"] },
+      { path: "/rest/api/2/search", match: "EXACT", methods: ["GET"], queryKeys: ["jql", "fields", "maxResults", "startAt"] },
+      { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
+      { path: "/rest/api/2/issue/", match: "PREFIX", methods: ["GET"], queryKeys: ["fields", "expand"] },
+    ]);
+  });
   it("requires explicitly configured and valid Vault CIDRs", () => {
     expect(() => readDevBootstrapVaultCidrs({})).toThrow(
       "DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED",
