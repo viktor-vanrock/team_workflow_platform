@@ -19,6 +19,7 @@ import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-netw
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
@@ -137,6 +138,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         await publishDevJiraNetworkPolicy(fixture.source, bootstrapEnv);
         const published = await publishDevJiraConfiguration(fixture.source, bootstrapEnv);
         const jira = await publishDevJiraProjectBinding(fixture.source, bootstrapEnv, published);
+        await seedDevPilotFixture(fixture.source, bootstrapEnv, jira.integrationBindingRef);
         const deployment = await publishGeneratedDevRuntime(fixture.source, bootstrapEnv, jira);
         expect(deployment.endpoints.find((endpoint) => endpoint.purpose === "jira")).toMatchObject({
           url: "https://tasks.sberdevices.ru",

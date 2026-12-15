@@ -20,6 +20,7 @@ import {
 import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
@@ -237,6 +238,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(qaAudits.every((row) => row.actor.kind === "SERVICE" && row.attributes.demo)).toBe(
             true,
           );
+          await seedDevPilotFixture(fixture.source, env, binding.integrationBindingRef);
           const deployment = await publishGeneratedDevRuntime(fixture.source, env, binding);
           expect(deployment.networkPolicyRef).toEqual(ref);
           expect(deployment.connectorBindings).toEqual([{ provider: "jira", ref: binding.ref }]);

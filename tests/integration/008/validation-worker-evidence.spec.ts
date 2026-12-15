@@ -5,13 +5,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  appendOnboarding,
   currentAuthority,
 } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
-import { createOnboardingRevision } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
@@ -28,6 +26,7 @@ import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-netw
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -185,6 +184,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const published = await publishDevJiraConfiguration(source, env);
           expect(published.profile.version).toBe(1);
           const binding = await publishDevJiraProjectBinding(source, env, published);
+          await seedDevPilotFixture(source, env, binding.integrationBindingRef, "SHADOW");
           const deployment = await publishGeneratedDevRuntime(source, env, binding);
           const environment = {
             profile: "non-local",
@@ -233,23 +233,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                 },
               }),
             } as never,
-          });
-          const { contentHash: _hash, ...previous } = fixture.initial;
-          void _hash;
-          const initial = createOnboardingRevision({
-            ...previous,
-            workspaceId,
-            projectId,
-            revisionId: randomUUID(),
-            onboardingId: randomUUID(),
-            bindingRef: binding.integrationBindingRef,
-          });
-          await source.transaction(async (manager) => {
-            await manager.query(
-              "INSERT INTO project_onboarding_headers(onboarding_id,workspace_id,project_id,current_version,current_stage,current_capability_mode,current_operational_state,intended_capability_mode,created_at,updated_at) VALUES($1,$2,$3,1,$4,'MANUAL_ONLY','ACTIVE','MANUAL_ONLY',clock_timestamp(),clock_timestamp())",
-              [initial.onboardingId, workspaceId, projectId, initial.stage],
-            );
-            await appendOnboarding(manager, initial);
           });
           const authorize = async (principalId: string, permission: string) => {
             const scope = { kind: "PROJECT" as const, workspaceId, projectId };

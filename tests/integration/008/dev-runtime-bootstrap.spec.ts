@@ -17,9 +17,9 @@ import {
   pilotContentHash,
 } from "../../../packages/platform-core/src/index.ts";
 import { TypeOrmScopedAccessRepository } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import { TypeOrmIntegrationConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/integration-configuration.repository.ts";
 import { PilotRepository } from "../../../packages/platform-persistence-typeorm/src/pilot.repository.ts";
 import { RuntimeConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/runtime-configuration.repository.ts";
-import { TypeOrmIntegrationConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/integration-configuration.repository.ts";
 import {
   finalizeWorkspaceIdentityPolicy,
   workspaceIdentityPolicyDocument,
@@ -37,6 +37,7 @@ import {
   publishGeneratedDevRuntime,
 } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
@@ -287,6 +288,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             await publishDevJiraNetworkPolicy(fixture.source, qaEnv);
             const refs = await publishDevJiraConfiguration(fixture.source, qaEnv);
             const jira = await publishDevJiraProjectBinding(fixture.source, qaEnv, refs);
+            await seedDevPilotFixture(fixture.source, qaEnv, jira.integrationBindingRef);
             deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv, jira);
           };
           if (credentials === "absent") {
@@ -422,7 +424,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               expect(resolveSecret.mock.calls.every(([ref]) =>
                 ref === "secretref://dev/jira" || ref === "secretref://dev/jira-write",
               )).toBe(true);
-              expect(pilotPublish).not.toHaveBeenCalled();
+              expect(pilotPublish).toHaveBeenCalledTimes(2);
+              expect(pilotPublish.mock.calls.every(([record]) => record.kind === "FENCE")).toBe(true);
               expect(configurationPublish).not.toHaveBeenCalled();
               expect(integrationPublish).not.toHaveBeenCalled();
             } finally {
