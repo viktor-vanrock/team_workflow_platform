@@ -2,7 +2,12 @@ import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
-import { devQaProjectId, devQaWorkspaceId, type DeploymentPolicy } from "@awp/runtime-composition";
+import {
+  devQaProjectId,
+  devQaWorkspaceId,
+  integrationConfigurationHash,
+  type DeploymentPolicy,
+} from "@awp/runtime-composition";
 
 /** Only the fixed, published create-only demo binding may be selected for dev QA. */
 export async function assertDevJiraBinding(
@@ -72,9 +77,25 @@ export async function assertDevJiraBinding(
     };
   }[];
   const value = rows[0];
+  const connections = (await source.query(
+    `SELECT r.content,r.content_hash FROM connection_headers h JOIN connection_revisions r ON r.workspace_id=h.workspace_id AND r.header_id=h.id AND r.version=h.current_published_version AND r.status='PUBLISHED' WHERE h.workspace_id=$1 AND h.id=$2 AND r.version=$3 AND r.content_hash=$4`,
+    [devQaWorkspaceId, connection.id, connection.version, connection.contentHash],
+  )) as { content: Record<string, unknown>; content_hash: string }[];
   if (
     rows.length !== 1 ||
     !value ||
+    integrationConfigurationHash(
+      "project_integration_binding",
+      value.binding as unknown as Record<string, unknown>,
+    ) !== ref.contentHash ||
+    integrationConfigurationHash(
+      "connector_profile",
+      value.profile as unknown as Record<string, unknown>,
+    ) !== profile.contentHash ||
+    connections.length !== 1 ||
+    integrationConfigurationHash("connection", connections[0]!.content) !==
+      connection.contentHash ||
+    connections[0]!.content.endpoint !== "https://tasks.sberdevices.ru" ||
     value.profile.profileConfiguration?.value?.projectDiscriminatorStrategy !== "LABEL" ||
     value.profile.connectionRef?.id !== connection.id ||
     value.profile.connectionRef?.version !== connection.version ||

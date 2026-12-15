@@ -131,7 +131,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       timeoutMs,
       policyValidation,
     ).load(environment.deployment, AbortSignal.timeout(timeoutMs));
-    if (devDatabase && process.env.AWP_ENVIRONMENT === "NON_PROD" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")
+    if (process.env.AWP_ENVIRONMENT === "NON_PROD" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")
       await assertDevJiraBinding(source, environment.deployment, approved.publications);
     const networkPublication = approved.publications.find(
       (value) => value.kind === "NETWORK_POLICY",
