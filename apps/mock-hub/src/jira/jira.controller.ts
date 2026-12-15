@@ -177,11 +177,14 @@ export class JiraController {
       /^project\s*=\s*([A-Za-z0-9._-]+)\s+AND\s+issuetype\s*=\s*([A-Za-z0-9._-]+)\s+AND\s+(customfield_[1-9][0-9]*)\s*=\s*"([A-Za-z0-9._-]+)"$/u.exec(
         jql ?? "",
       );
+    const labelSearch = /^project\s*=\s*"([A-Za-z0-9._-]+)"\s+AND\s+labels\s*=\s*"(awp-[A-Za-z0-9._-]+)"(?:\s+AND\s+labels\s*=\s*"(awp-[A-Za-z0-9._-]+)")?$/u.exec(jql ?? "");
     const issues = match
       ? await this.service.searchByMarker(match)
       : scoped
         ? await this.service.searchByScope(scoped[1]!, scoped[2]!, scoped[3]!, scoped[4]!)
-        : [];
+        : labelSearch
+          ? await this.service.searchByLabels(labelSearch[1] === "RNDB2C" ? "20803" : labelSearch[1]!, [labelSearch[2]!, ...(labelSearch[3] ? [labelSearch[3]] : [])])
+          : [];
     return Object.freeze({ issues, total: issues.length, nextPageToken: null, startAt: 0 });
   }
   @Put(["rest/api/3/issue/:id", "rest/api/2/issue/:id"])
