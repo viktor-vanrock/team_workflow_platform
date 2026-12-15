@@ -12,6 +12,7 @@ import { DurableValidationHttpApplication } from "../../../apps/api/src/extensio
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
 import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
+import { JiraEffectRepository } from "../../../packages/connector-jira-persistence-typeorm/src/jira-effect.repository.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
@@ -108,24 +109,35 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         {
           image,
           lostResponse: false,
+          crashAfterResponse: false,
           scenario: "validates, confirms idempotently and exposes the Jira link",
         },
         {
           image,
           lostResponse: true,
+          crashAfterResponse: false,
           scenario: "quarantines a lost Jira response without another POST",
+        },
+        {
+          image,
+          lostResponse: false,
+          crashAfterResponse: true,
+          scenario:
+            "leaves a returned Jira create unfinished after worker restart without another POST",
         },
       ]),
     )(
       "$scenario on $image",
-      async ({ image, lostResponse }) => {
-        const log = lostResponse
-          ? vi.spyOn(console, "error").mockImplementation(() => {})
-          : undefined;
+      async ({ image, lostResponse, crashAfterResponse }) => {
+        const log =
+          lostResponse || crashAfterResponse
+            ? vi.spyOn(console, "error").mockImplementation(() => {})
+            : undefined;
         const fixture = await startBindingHttpFixture(image);
         let qa: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         let worker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
         let jira: Awaited<ReturnType<typeof startJiraHttpFixture008>> | undefined;
+        let restoreRecordCreated: (() => void) | undefined;
         const vault = createServer((request, response) => {
           response.setHeader("content-type", "application/json");
           if (request.method === "POST" && request.url === "/v1/auth/advosd/login") {
@@ -398,6 +410,17 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             { timeout: 30_000, interval: 500 },
           );
           if (lostResponse) await jira.setScenario("TIMEOUT_AFTER_EFFECT");
+          // Simulate termination precisely after the real Jira success response and before
+          // the connector persists its external ID. No guard, claim, fence or lease is replaced.
+          let returnedIssueId: string | undefined;
+          if (crashAfterResponse) {
+            const recordCreated = vi.spyOn(JiraEffectRepository.prototype, "recordCreated");
+            recordCreated.mockImplementation(async (_claim, externalEntityId) => {
+              returnedIssueId = externalEntityId;
+              throw new Error("TEST_WORKER_INTERRUPTED_BEFORE_RECORD_CREATED");
+            });
+            restoreRecordCreated = () => recordCreated.mockRestore();
+          }
           const confirm = () =>
             controller.confirmDraft(
               requester,
@@ -410,6 +433,80 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const first = await confirm();
           const replay = await confirm();
           expect(replay.commandId).toBe(first.commandId);
+          if (crashAfterResponse) {
+            let effectId = "";
+            await vi.waitFor(
+              async () => {
+                expect(returnedIssueId).toBeDefined();
+                const effects = (await source.query(
+                  `SELECT e.id,e.state,e.external_entity_id,c.state AS command_state,c.result
+                   FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id
+                   WHERE c.workspace_id=$1 AND c.project_id=$2
+                     AND c.payload #>> '{metadata,source,intakeDraftId}'=$3`,
+                  [workspaceId, projectId, draft.draftId],
+                )) as {
+                  id: string;
+                  state: string;
+                  external_entity_id: string | null;
+                  command_state: string;
+                  result: unknown;
+                }[];
+                expect(effects).toHaveLength(1);
+                expect(effects[0]).toMatchObject({
+                  state: "EFFECT_IN_PROGRESS",
+                  external_entity_id: null,
+                  command_state: "DISPATCHED",
+                  result: null,
+                });
+                effectId = effects[0]!.id;
+                expect(await jira!.createCalls()).toBe(1);
+                expect(await jira!.source.query("SELECT id FROM jira_mock_issues")).toEqual([
+                  { id: returnedIssueId },
+                ]);
+              },
+              { timeout: 30_000, interval: 250 },
+            );
+            const oldFence = await fences.current({ workspaceId, projectId });
+            expect(oldFence).toBeDefined();
+            await worker.close();
+            worker = undefined;
+            restoreRecordCreated?.();
+            restoreRecordCreated = undefined;
+            worker = await startCorporateWorkerHost();
+            expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
+            const newFence = await fences.current({ workspaceId, projectId });
+            expect(newFence).toBeDefined();
+            expect(newFence!.runtimeInstanceId).not.toBe(oldFence!.runtimeInstanceId);
+            const expectedLine = `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${draft.draftId} effectId=${effectId} state=EFFECT_IN_PROGRESS`;
+            await vi.waitFor(
+              async () => {
+                const lines = log!.mock.calls.filter(
+                  ([message]) =>
+                    typeof message === "string" &&
+                    message.includes("code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED"),
+                );
+                expect(lines.length).toBeGreaterThanOrEqual(1);
+                for (const line of lines) expect(line).toEqual([expectedLine]);
+                expect(await jira!.createCalls()).toBe(1);
+                const effects = await source.query(
+                  `SELECT e.state,e.external_entity_id,c.state AS command_state,c.result
+                   FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id
+                   WHERE e.id=$1`,
+                  [effectId],
+                );
+                expect(effects).toEqual([
+                  {
+                    state: "EFFECT_IN_PROGRESS",
+                    external_entity_id: null,
+                    command_state: "DISPATCHED",
+                    result: null,
+                  },
+                ]);
+              },
+              { timeout: 60_000, interval: 500 },
+            );
+            return;
+          }
           if (lostResponse) {
             let effectId = "";
             await vi.waitFor(
@@ -480,6 +577,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(fields.description).not.toContain("localhost");
         } finally {
           await worker?.close();
+          restoreRecordCreated?.();
           log?.mockRestore();
           await qa?.close();
           await jira?.close();
