@@ -87,7 +87,7 @@ describe("corporate worker contributions", () => {
     const draftId = "014a1180-bd9d-4904-9b77-91e917967aaa";
     const effectId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
     const query = vi.fn().mockResolvedValue([
-      { draft_id: draftId, effect_id: effectId, response: "token-canary user@example.com" },
+      { draft_id: draftId, effect_id: effectId, state: "AMBIGUOUS", response: "token-canary user@example.com" },
       { draft_id: "user@example.com", effect_id: effectId },
     ]);
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -104,6 +104,20 @@ describe("corporate worker contributions", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("reports an expired in-progress Jira effect with only safe identifiers", async () => {
+    const draftId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const effectId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
+    const query = vi.fn().mockResolvedValue([{ draft_id: draftId, effect_id: effectId, state: "EFFECT_IN_PROGRESS", secret: "token-canary" }]);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await reportDevAmbiguousJiraEffects({ query } as never, { workspaceId: "workspace", projectId: "project" });
+      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith(`code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${draftId} effectId=${effectId} state=EFFECT_IN_PROGRESS`);
+      expect(JSON.stringify(log.mock.calls)).not.toContain("token-canary");
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("e.lease_until<=clock_timestamp()"), ["workspace", "project"]);
+    } finally { log.mockRestore(); }
   });
 
   it("leaves GitLab events pending in the database for a future recipient", async () => {

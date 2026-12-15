@@ -51,16 +51,21 @@ export async function reportDevAmbiguousJiraEffects(
   scope: Readonly<{ workspaceId: string; projectId: string }>,
 ): Promise<void> {
   const rows = (await source.query(
-    `SELECT e.id AS effect_id, c.payload #>> '{metadata,source,intakeDraftId}' AS draft_id
+    `SELECT e.id AS effect_id, e.state, c.payload #>> '{metadata,source,intakeDraftId}' AS draft_id
        FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id
       WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.operation='request.create'
-        AND e.state='AMBIGUOUS' ORDER BY e.id`,
+        AND (e.state='AMBIGUOUS' OR (e.state='EFFECT_IN_PROGRESS'
+          AND e.invocation_started_at IS NOT NULL AND e.lease_until<=clock_timestamp()))
+      ORDER BY e.id`,
     [scope.workspaceId, scope.projectId],
-  )) as { effect_id: string; draft_id: string }[];
+  )) as { effect_id: string; draft_id: string; state: string }[];
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
   for (const row of rows) {
     if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
-    console.error(`code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`);
+    if (row.state === "AMBIGUOUS")
+      console.error(`code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`);
+    else if (row.state === "EFFECT_IN_PROGRESS")
+      console.error(`code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`);
   }
 }
 
