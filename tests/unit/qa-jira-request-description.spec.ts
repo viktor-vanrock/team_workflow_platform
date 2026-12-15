@@ -53,6 +53,27 @@ describe("Jira QA request description", () => {
     expect(description.endsWith("Создано AWP")).toBe(true);
   });
 
+  it("escapes formatting, links, macros, headings, tables and backslashes in user text", () => {
+    const userText = String.raw`*bold* _x_ [link|http://evil] {code} {noformat}
+h1. Заголовок
+|таблица| ${"\\"}`;
+    const expectedText = String.raw`\*bold\* \_x\_ \[link\|http://evil\] \{code\} \{noformat\}
+h1\. Заголовок
+\|таблица\| \\`;
+    const description = qaJiraRequestDescription({
+      ...input,
+      description: userText,
+      scope: userText,
+      acceptanceOutcome: "",
+      businessImpact: "",
+      author: "user",
+      awpRequestUrl: "",
+    });
+    expect(description).toBe(
+      `h3. Цель проверки\n${expectedText}\n\nh3. Область проверки\n${expectedText}\n\nh3. Автор\nuser\n\nСоздано AWP`,
+    );
+  });
+
   it("omits absent sections and origin", () => {
     const sparse = qaCreateInputFromDraft(
       {
