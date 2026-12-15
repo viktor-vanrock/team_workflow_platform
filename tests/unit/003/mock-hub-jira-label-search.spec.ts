@@ -20,6 +20,9 @@ describe("Mock Hub Jira LABEL search", () => {
       fields: { project: { id: project }, issuetype: { id: "10000" }, labels },
     });
     const expected = await create("20803", ["awp-draft1", "awp-p-project1"]);
+    expect(await controller.issue(expected.id)).toMatchObject({
+      fields: { project: { id: "20803" }, reporter: { name: "tuz_rndml_awp" } },
+    });
     await create("20803", ["awp-draft1", "awp-p-other"]);
     await create("other", ["awp-draft1", "awp-p-project1"]);
     for (const jql of [

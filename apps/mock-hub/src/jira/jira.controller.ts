@@ -120,6 +120,9 @@ function issueDocument(
       // Older fixtures omitted the initial workflow state. Jira supplies it even
       // when a create request does not include a status field.
       status: Object.freeze({ id: "1", name: "Open" }),
+      ...(issue.projectId === "20803"
+        ? { reporter: Object.freeze({ name: "tuz_rndml_awp" }) }
+        : {}),
       ...issue.fields,
       project: Object.freeze({ id: issue.projectId }),
       issuetype: Object.freeze({ id: issue.issueTypeId }),
