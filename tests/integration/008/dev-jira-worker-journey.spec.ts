@@ -1,0 +1,424 @@
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
+import { currentAuthority } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
+import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
+import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
+import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
+import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
+import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
+import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/local-seed.ts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
+import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
+import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
+import { startJiraHttpFixture008 } from "../../support/008-jira-http-fixture.ts";
+import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+const endpoints = vi.hoisted(() => ({ jiraPort: 0, vaultPort: 0 }));
+
+// Only the transport in this test is redirected. The corporate origin, routes,
+// DNS/CIDR checks and all application authorization remain in use.
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:dns/promises")>();
+  return {
+    ...original,
+    lookup: async (hostname: string, options: { all: true; verbatim: true }) =>
+      hostname === "sso.sberdevices.ru"
+        ? [{ address: "192.0.2.1", family: 4 }]
+        : hostname === "tasks.sberdevices.ru"
+          ? [{ address: "10.135.255.197", family: 4 }]
+          : hostname === "vault.dev.sberdevices.ru"
+            ? [{ address: "172.18.0.143", family: 4 }]
+            : await original.lookup(hostname, options),
+  };
+});
+vi.mock("node:https", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:https")>();
+  const http = await import("node:http");
+  return {
+    ...original,
+    request: (...args: unknown[]) => {
+      const options = args[0] as import("node:https").RequestOptions;
+      const port =
+        options.servername === "tasks.sberdevices.ru"
+          ? endpoints.jiraPort
+          : options.servername === "vault.dev.sberdevices.ru"
+            ? endpoints.vaultPort
+            : 0;
+      if (!port) return Reflect.apply(original.request, undefined, args);
+      return http.request(
+        {
+          protocol: "http:",
+          hostname: "127.0.0.1",
+          port,
+          method: options.method,
+          path: options.path,
+          headers: options.headers,
+          signal: options.signal,
+        },
+        args[1] as (response: import("node:http").IncomingMessage) => void,
+      );
+    },
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...original,
+    readFile: (...args: unknown[]) =>
+      args[0] === "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        ? Promise.resolve(Buffer.from("test.service.account"))
+        : Reflect.apply(original.readFile, undefined, args),
+  };
+});
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
+
+afterEach(() => vi.unstubAllEnvs());
+
+const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+const issuer = "https://sso.sberdevices.ru/realms/sberdevices";
+
+describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
+  "dev DB-backed Jira worker journey",
+  () => {
+    it.each(POSTGRES_TEST_IMAGES)(
+      "validates, confirms idempotently and exposes the Jira link on %s",
+      async (image) => {
+        const fixture = await startBindingHttpFixture(image);
+        let qa: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
+        let worker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
+        let jira: Awaited<ReturnType<typeof startJiraHttpFixture008>> | undefined;
+        const vault = createServer((request, response) => {
+          response.setHeader("content-type", "application/json");
+          if (request.method === "POST" && request.url === "/v1/auth/advosd/login") {
+            response.end(
+              JSON.stringify({ auth: { client_token: "test-vault-token", lease_duration: 60 } }),
+            );
+          } else if (
+            request.method === "GET" &&
+            request.url === "/v1/rndml/data/team-workflow-platform/workspace"
+          ) {
+            response.end(
+              JSON.stringify({
+                data: {
+                  data: { JIRA_TOKEN: "test-jira-token" },
+                  metadata: { version: 1, destroyed: false, deletion_time: "" },
+                },
+              }),
+            );
+          } else {
+            response.statusCode = 404;
+            response.end("{}");
+          }
+        });
+        try {
+          await new Promise<void>((resolve) => {
+            vault.listen(0, "127.0.0.1", resolve);
+          });
+          endpoints.vaultPort = (vault.address() as AddressInfo).port;
+          jira = await startJiraHttpFixture008(fixture.postgres.url);
+          endpoints.jiraPort = Number(new URL(jira.origin).port);
+          const source = fixture.source;
+          await source.query(
+            "INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')",
+            [workspaceId],
+          );
+          await source.query(
+            "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')",
+            [projectId, workspaceId],
+          );
+          // Reuse the already seeded integration administrator; do not issue new rights in runtime code.
+          const admin = localPersonaIds["integration-admin.alpha"];
+          await source.query(
+            "INSERT INTO workspace_memberships(id,workspace_id,principal_id,state,valid_from) VALUES($1,$2,$3,'ACTIVE',clock_timestamp()-interval '1 minute')",
+            [randomUUID(), workspaceId, admin],
+          );
+          await source.query(
+            `INSERT INTO role_assignments(id,workspace_id,project_id,principal_id,role_key,effect,permissions,valid_from,project_access_scope,classification_ceiling_key)
+        SELECT $1,$2,$3,principal_id,role_key,effect,permissions,clock_timestamp()-interval '1 minute','SELECTED_PROJECTS',classification_ceiling_key FROM role_assignments
+        WHERE workspace_id=$4 AND principal_id=$5 AND (project_id=$6 OR (project_id IS NULL AND role_key='system-administrator')) AND role_key='system-administrator'`,
+            [
+              randomUUID(),
+              workspaceId,
+              projectId,
+              fixture.scope.workspaceId,
+              admin,
+              fixture.scope.projectId,
+            ],
+          );
+          await source.query(
+            `INSERT INTO project_entitlements(id,workspace_id,project_id,principal_id,effect,classification_ceiling_key,permissions,valid_from)
+        SELECT $1,$2,$3,principal_id,effect,classification_ceiling_key,permissions,clock_timestamp()-interval '1 minute' FROM project_entitlements
+        WHERE workspace_id=$4 AND principal_id=$5 AND project_id=$6`,
+            [
+              randomUUID(),
+              workspaceId,
+              projectId,
+              fixture.scope.workspaceId,
+              admin,
+              fixture.scope.projectId,
+            ],
+          );
+          await source.query(
+            "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','qa-workspace','SERVICE','QA bootstrap') ON CONFLICT (issuer,subject) DO NOTHING",
+            [randomUUID()],
+          );
+          await source.query(
+            `INSERT INTO workspace_work_types(id,workspace_id,work_type_key,active_definition_id,intake_state,changed_by,changed_at,reason)
+        SELECT $1,$2,work_type_key,active_definition_id,intake_state,changed_by,clock_timestamp(),'test demo' FROM workspace_work_types WHERE workspace_id=$3 AND work_type_key='qa.validation'`,
+            [randomUUID(), workspaceId, fixture.scope.workspaceId],
+          );
+          const original = loadWorkspaceInstallationConfig({
+            AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+          });
+          const networkDocument = {
+            mode: original.network.mode,
+            validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+            deadlineMs: original.network.deadlineMs,
+            maximumRequestBytes: original.network.maximumRequestBytes,
+            maximumResponseBytes: original.network.maximumResponseBytes,
+            endpoints: [
+              {
+                origin: "https://sso.sberdevices.ru",
+                addressRanges: ["192.0.2.1/32"],
+                routes: [
+                  {
+                    path: "/realms/sberdevices/protocol/openid-connect/certs",
+                    match: "EXACT" as const,
+                    methods: ["GET"],
+                    queryKeys: [],
+                  },
+                  {
+                    path: "/realms/sberdevices/protocol/openid-connect/token",
+                    match: "EXACT" as const,
+                    methods: ["POST"],
+                    queryKeys: [],
+                  },
+                ],
+              },
+            ],
+          };
+          const workspace = finalizeWorkspaceIdentityPolicy({
+            ...original,
+            tokens: {
+              ...original.tokens,
+              issuer,
+              jwksUri: `${issuer}/protocol/openid-connect/certs`,
+            },
+            session: {
+              ...original.session,
+              browserOrigin: "https://workflow-platform.dev.sberdevices.ru",
+              callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback",
+              authorizationEndpoint: `${issuer}/protocol/openid-connect/auth`,
+              tokenEndpoint: `${issuer}/protocol/openid-connect/token`,
+            },
+            network: {
+              ...networkDocument,
+              ref: {
+                id: "qa-workspace-network",
+                version: 1,
+                contentHash: pilotContentHash(networkDocument) as `sha256:${string}`,
+              },
+            },
+          });
+          const path = join(fixture.directory, "demo-workspace.json");
+          const keys = join(fixture.directory, "demo-session-keys.json");
+          writeFileSync(path, JSON.stringify(workspace));
+          writeFileSync(
+            keys,
+            JSON.stringify({ [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") }),
+          );
+          const env = {
+            AWP_ENVIRONMENT: "NON_PROD",
+            AWP_SUPERADMIN_ENVIRONMENT: "dev",
+            AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+            AWP_WORKSPACE_CONFIG_PATH: path,
+            AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+            AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+            AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
+          };
+          await activateQaDemoCreateOnly(source, workspaceId, env);
+          await publishGeneratedDevRuntime(source, env);
+          await publishDevJiraNetworkPolicy(source, env);
+          const refs = await publishDevJiraConfiguration(source, env);
+          const binding = await publishDevJiraProjectBinding(source, env, refs);
+          await seedDevPilotFixture(source, env, binding.integrationBindingRef);
+          const deployment = await publishGeneratedDevRuntime(source, env, binding);
+          const environment: Record<string, string | undefined> = {
+            ...env,
+            NODE_ENV: "test",
+            AWP_PILOT_ADAPTER_MODE: "controlled-sandbox",
+            AWP_RUNTIME_PROFILE: "non-local",
+            AWP_COMPOSITION: deployment.compositionKey,
+            AWP_DATABASE_URL: fixture.postgres.url,
+            AWP_WORKSPACE_DATABASE_URL: fixture.postgres.url,
+            AWP_WORKSPACE_DATABASE_URL_FILE: undefined,
+            AWP_WORKSPACE_DATABASE_TLS: "disable",
+            AWP_EXTERNAL_NETWORK_MODE: "allowlisted",
+            AWP_MOCK_HUB_URL: undefined,
+            AWP_IDENTITY_ISSUER: workspace.tokens.issuer,
+            AWP_IDENTITY_AUDIENCE: workspace.tokens.audience,
+            AWP_SESSION_KEYS_PATH: keys,
+            AWP_DEPLOYMENT_CONFIG: undefined,
+            AWP_CORPORATE_QA_CONFIG_PATH: undefined,
+            AWP_CORPORATE_AGENT_CONFIG_PATH: undefined,
+            AWP_CORPORATE_VAULT_CONFIG_PATH: join(fixture.directory, "absent-vault"),
+            AWP_CORPORATE_SIGNING_CONFIG_PATH: join(fixture.directory, "absent-signing"),
+            AWP_CORPORATE_REPORT_POLICY_PATH: join(fixture.directory, "absent-policy"),
+            AWP_CORPORATE_REPORT_LOCATORS_PATH: join(fixture.directory, "absent-locators"),
+            AWP_TELEMETRY_CLIENT_CERT_PATH: undefined,
+            AWP_TELEMETRY_CLIENT_KEY_PATH: undefined,
+            AWP_DEV_WORKER_CONFIG_SOURCE: "DB",
+            WORKER_HEALTH_PORT: "0",
+            PORT: "0",
+          };
+          for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+          qa = await startCorporateQaHost();
+          worker = await startCorporateWorkerHost();
+          expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
+          const authorize = async (principalId: string, permission: string) => {
+            const scope = { kind: "PROJECT" as const, workspaceId, projectId };
+            const result = await source.transaction((manager) =>
+              currentAuthority(manager, scope, principalId, permission),
+            );
+            return {
+              actor: result.actor,
+              basis: result.basis,
+              classificationCeiling: result.classificationCeiling,
+              scope,
+              authentication: {
+                contextRef: "verified:demo-test",
+                verifiedAt: new Date().toISOString(),
+              },
+            };
+          };
+          const requester = { headers: {}, method: "POST" };
+          const guard = new QaSessionGuard({
+            authenticate:
+              async () =>
+              async ({ permission }) =>
+                authorize(localPersonaIds["requester.alpha"], permission),
+          });
+          await guard.canActivate({
+            switchToHttp: () => ({ getRequest: () => requester }),
+          } as never);
+          const controller = qa.get(QaPackController);
+          const response = { setHeader: () => {}, status: () => response };
+          const draft = await controller.createDraft(
+            requester,
+            workspaceId,
+            projectId,
+            {
+              schemaVersion: 1,
+              title: "DB worker end-to-end",
+              requestKind: "feature-validation",
+              requestedClassificationKey: "INTERNAL",
+              blockers: [],
+              dependencies: [],
+            },
+            response,
+          );
+          const request = {
+            workspaceId,
+            projectId,
+            authorize: (permission: string) => authorize(admin, permission),
+            session: async () => ({ principalId: admin, binding: "demo-test-session" }),
+          };
+          const validation = await new DurableValidationHttpApplication(source).validate(
+            request,
+            binding.integrationBindingRef.id,
+            {
+              bindingVersion: binding.integrationBindingRef.version,
+              bindingContentHash: binding.integrationBindingRef.contentHash,
+              probeKeys: ["jira-qa-request-authority", "jira-source-context"],
+            },
+            "demo-validate",
+            1,
+          );
+          expect(validation.outcome).toBe("VALID");
+          await vi.waitFor(
+            async () => {
+              const rows = await source.query(
+                "SELECT operation FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 AND semantic_body->>'status'='AVAILABLE'",
+                [workspaceId, projectId, binding.integrationBindingRef.id],
+              );
+              expect(rows).toHaveLength(2);
+            },
+            { timeout: 30_000, interval: 500 },
+          );
+          const confirm = () =>
+            controller.confirmDraft(
+              requester,
+              workspaceId,
+              projectId,
+              draft.draftId,
+              `qa-ui:${draft.draftId}`,
+              response,
+            );
+          const first = await confirm();
+          const replay = await confirm();
+          expect(replay.commandId).toBe(first.commandId);
+          await vi.waitFor(
+            async () => {
+              const status = await controller.status(
+                requester,
+                workspaceId,
+                projectId,
+                draft.draftId,
+              );
+              expect(status).toMatchObject({
+                external_web_url: expect.stringMatching(
+                  /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u,
+                ),
+              });
+            },
+            { timeout: 30_000, interval: 500 },
+          );
+          expect(await jira.createCalls()).toBe(1);
+          const issues = await jira.source.query("SELECT fields FROM jira_mock_issues ORDER BY id");
+          expect(issues).toHaveLength(1);
+          const fields = issues[0].fields as { labels: string[]; description: string };
+          expect(fields.labels).toEqual(
+            expect.arrayContaining([`awp-${draft.draftId}`, `awp-p-${projectId}`]),
+          );
+          expect(fields.description).toContain(
+            "https://workflow-platform.dev.sberdevices.ru/qa/new?",
+          );
+          expect(fields.description).not.toContain("localhost");
+        } finally {
+          await worker?.close();
+          await qa?.close();
+          await jira?.close();
+          await new Promise<void>((resolve) => {
+            vault.close(() => resolve());
+          });
+          endpoints.jiraPort = 0;
+          endpoints.vaultPort = 0;
+          await fixture.close();
+        }
+      },
+      150_000,
+    );
+  },
+);
