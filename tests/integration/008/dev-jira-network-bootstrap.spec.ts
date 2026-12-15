@@ -89,25 +89,27 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-demo-artifact.bootstrap','jira-configuration.bootstrap') ORDER BY action,attributes::text",
               [workspaceId],
             );
-          const publicationAudits = await snapshot() as { actor: { kind: string } }[];
+          const publicationAudits = (await snapshot()) as { actor: { kind: string } }[];
           expect(publicationAudits).toHaveLength(7);
           expect(
             publicationAudits.every(
               (row: { actor: { kind: string } }) => row.actor.kind === "SERVICE",
             ),
           ).toBe(true);
-          const artifacts = await fixture.source.query(
+          const artifacts = (await fixture.source.query(
             "SELECT configuration_id,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id LIKE 'qa-jira-demo-%'",
             [workspaceId],
-          ) as { configuration_id: string; content_hash: string; semantic_body: { document: { template: string; schema: unknown } } }[];
+          )) as {
+            configuration_id: string;
+            content_hash: `sha256:${string}`;
+            semantic_body: { document: { template: string; schema: unknown } };
+          }[];
           expect(artifacts).toHaveLength(4);
-          const byId = Object.fromEntries(
-            artifacts.map((row: { configuration_id: string }) => [row.configuration_id, row]),
-          );
+          const byId = Object.fromEntries(artifacts.map((row) => [row.configuration_id, row]));
           const artifactRef = (id: string) => ({
             id,
             version: 1,
-            contentHash: byId[id].content_hash,
+            contentHash: byId[id]!.content_hash,
           });
           const readyRefs = {
             mapping: published.mapping,
@@ -132,10 +134,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               },
             }),
           ).toBe(false);
-          expect(byId["qa-jira-demo-jql"].semantic_body.document.template).toContain(
+          expect(byId["qa-jira-demo-jql"]!.semantic_body.document.template).toContain(
             'labels = "awp-p-{projectId}" AND labels = "awp-{draftId}"',
           );
-          expect(byId["qa-jira-demo-transition-input"].semantic_body.document.schema).toEqual({
+          expect(byId["qa-jira-demo-transition-input"]!.semantic_body.document.schema).toEqual({
             type: "object",
             properties: {},
             additionalProperties: false,
@@ -145,7 +147,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             [workspaceId, published.profile.id],
           );
           const value = profile.content.profileConfiguration.value;
-          expect(value.createJqlScope.contentHash).toBe(byId["qa-jira-demo-jql"].content_hash);
+          expect(value.createJqlScope.contentHash).toBe(byId["qa-jira-demo-jql"]!.content_hash);
           for (const [field, id] of [
             ["transitionInputSchemaRef", "qa-jira-demo-transition-input"],
             ["safetyEvidenceRef", "qa-jira-demo-safety"],
@@ -153,7 +155,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           ] as const) {
             const ref =
               field === "transitionInputSchemaRef" ? value[field] : value.concurrency[field];
-            expect(ref).toEqual({ id, version: 1, contentHash: byId[id].content_hash });
+            expect(ref).toEqual({ id, version: 1, contentHash: byId[id]!.content_hash });
           }
           expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
           expect(await snapshot()).toEqual(publicationAudits);
@@ -181,10 +183,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(await publishDevJiraProjectBinding(fixture.source, env, published)).toEqual(
             binding,
           );
-          const bindingAudits = await fixture.source.query(
+          const bindingAudits = (await fixture.source.query(
             "SELECT actor, action FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-binding.bootstrap','jira-runtime-binding.bootstrap')",
             [workspaceId],
-          ) as { actor: { kind: string } }[];
+          )) as { actor: { kind: string } }[];
           expect(bindingAudits).toHaveLength(2);
           expect(
             bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),

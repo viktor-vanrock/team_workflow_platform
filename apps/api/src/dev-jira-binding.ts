@@ -69,7 +69,15 @@ export async function assertDevJiraBinding(
       profile.contentHash,
     ],
   )) as {
-    binding: { entries: { profileRef: { id: string; version: number } }[] };
+    binding: {
+      entries: {
+        logicalRole: string;
+        capabilityKey: string;
+        exactContractVersion: string;
+        environmentScope: string;
+        profileRef: { id: string; version: number };
+      }[];
+    };
     profile: {
       connectionRef: { id: string; version: number };
       profileConfiguration: { value: { projectDiscriminatorStrategy: string } };
@@ -104,7 +112,15 @@ export async function assertDevJiraBinding(
     value.profile.capabilityConfigurations[0]?.operations?.length !== 1 ||
     value.profile.capabilityConfigurations[0]?.operations[0]?.operation !== "request.create" ||
     !Array.isArray(value.binding.entries) ||
-    !value.binding.entries.length ||
+    value.binding.entries.length !== 2 ||
+    new Set(value.binding.entries.map((entry) => entry.logicalRole)).size !== 2 ||
+    value.binding.entries.some(
+      (entry) =>
+        !["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT"].includes(entry.logicalRole) ||
+        entry.capabilityKey !== "operational-work-item" ||
+        entry.exactContractVersion !== "1.0.0" ||
+        entry.environmentScope !== "NON_PROD",
+    ) ||
     value.binding.entries.some(
       (entry) =>
         entry.profileRef?.id !== profile.id || entry.profileRef.version !== profile.version,
