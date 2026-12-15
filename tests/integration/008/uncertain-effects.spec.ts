@@ -68,6 +68,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
             reply({ id: issue.id, key: `QA-${posts}` });
             return;
           }
+          if (request.method === "GET" && url.pathname === "/rest/api/2/project/RNDB2C") {
+            reply({ id: "100", key: "RNDB2C" });
+            return;
+          }
           if (request.method === "GET" && url.pathname.includes("/search")) {
             const matches = issues.slice(0, visible).map(({ id }) => ({ id }));
             reply({ issues: matches, total: matches.length, startAt: 0, nextPageToken: null });
@@ -182,6 +186,32 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
         expect(posts).toBe(1);
       },
     );
+    it("fences two independent Jira LABEL executors so only one POST reaches Jira", async () => {
+      const value = await effect("jira-dc-10-v2");
+      const draftId = randomUUID();
+      const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+      const createWorker = async () => {
+        const repository = new JiraEffectRepository(source);
+        const now = new Date();
+        const claim = await repository.claim(value.effectId, randomUUID(), now, new Date(now.getTime() + 60_000));
+        const delegate = new JiraHttpRequestCreatePort({
+          client: new JiraRestClient({ baseUrl: origin, environment: "LOCAL", allowedOrigins: [origin], transport: fetch }),
+          dialect: createJiraDialect("jira-dc-10-v2"),
+          projectId: "100", issueTypeId: "10001", markerFieldId: "labels",
+          markerStrategy: "LABEL", markerProjectKey: "RNDB2C", awpProjectId: projectId,
+          serviceReporter: "dev-jira-connector",
+        });
+        return new JiraRequestCreateService(new PersistentJiraRequestCreatePort(delegate, repository, claim));
+      };
+      const workers = await Promise.allSettled([createWorker(), createWorker()]);
+      const started = workers.filter((worker) => worker.status === "fulfilled");
+      expect(started).toHaveLength(1);
+      await Promise.allSettled(started.map(async (worker) => {
+        if (worker.status === "fulfilled") await worker.value.execute({ effectMarker: value.effectId, sourceDraftId: draftId, fields: { summary: "demo" }, subEffects: [] });
+      }));
+      expect(posts).toBe(1);
+      expect(issues[0]!.fields.labels).toEqual(expect.arrayContaining([`awp-${draftId}`, `awp-p-${projectId}`]));
+    });
     it("recovers the exact marker after database restart without another write", async () => {
       const value = await effect();
       await expect(value.execute()).rejects.toThrow();
