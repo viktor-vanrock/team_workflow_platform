@@ -17,8 +17,6 @@ export const devJiraConfigurationIds = Object.freeze({
 
 const connectorRef = { key: "jira.operational-authority", version: "1.0.0" };
 const schema = (id: string) => ({ id, version: 1, digest: designContractRegistry.digest(id) });
-const placeholder = `sha256:${"a".repeat(64)}` as const;
-const ref = { id: "dev-demo", version: 1, contentHash: placeholder };
 const secretRef = "secretref://dev/jira";
 
 export function devJiraConnection(): ConnectionContent {
@@ -78,9 +76,20 @@ export function devJiraMapping(): MappingContent {
   );
 }
 
-export function devJiraProfile(
-  mappingRef: Readonly<{ id: string; version: number; contentHash: `sha256:${string}` }>,
-): ProfileContent {
+export type DevJiraPublishedRef = Readonly<{
+  id: string;
+  version: number;
+  contentHash: `sha256:${string}`;
+}>;
+export type DevJiraProfileReferences = Readonly<{
+  mapping: DevJiraPublishedRef;
+  jql: DevJiraPublishedRef;
+  transitionInput: DevJiraPublishedRef;
+  safetyEvidence: DevJiraPublishedRef;
+  riskAcceptance: DevJiraPublishedRef;
+}>;
+
+export function devJiraProfile(refs: DevJiraProfileReferences): ProfileContent {
   return buildQaJiraDevProfile(
     {
       key: "dev-jira-profile",
@@ -116,10 +125,10 @@ export function devJiraProfile(
         value: {
           schemaVersion: 1,
           logicalRole: "QA_REQUEST_AUTHORITY",
-          createJqlScope: { templateKey: "demo", contentHash: placeholder },
-          importJqlScope: { templateKey: "demo", contentHash: placeholder },
+          createJqlScope: { templateKey: refs.jql.id, contentHash: refs.jql.contentHash },
+          importJqlScope: { templateKey: refs.jql.id, contentHash: refs.jql.contentHash },
           priorityMappings: [],
-          transitionInputSchemaRef: ref,
+          transitionInputSchemaRef: refs.transitionInput,
           sourceLinkPolicy: {
             requiredWhenSourcePresent: true,
             auxiliaryLogicalRole: "SOURCE_CONTEXT",
@@ -153,12 +162,12 @@ export function devJiraProfile(
           },
           concurrency: {
             mode: "COMPARE_AND_VERIFY",
-            safetyEvidenceRef: ref,
-            riskAcceptanceRef: ref,
+            safetyEvidenceRef: refs.safetyEvidence,
+            riskAcceptanceRef: refs.riskAcceptance,
           },
         },
       },
     },
-    mappingRef,
+    refs.mapping,
   );
 }

@@ -20,6 +20,7 @@ import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
+import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -423,6 +424,8 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     if (generate) {
       stage = "PUBLISH_JIRA_NETWORK";
       await publishDevJiraNetworkPolicy(source, process.env);
+      stage = "PUBLISH_JIRA_CONFIGURATION";
+      await publishDevJiraConfiguration(source, process.env);
     }
     stage = "PUBLISH";
     if (generate) await publishGeneratedDevRuntime(source, process.env);
