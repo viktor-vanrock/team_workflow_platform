@@ -67,6 +67,7 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "./qa-api-authorization.ts";
+import { assertDevJiraEvidenceExists } from "./dev-jira-evidence.ts";
 import { qaCreateReplayPayload } from "./qa-create-replay.ts";
 import { QA_INTAKE_CONFIGURATION, type QaIntakeConfiguration } from "./qa-intake-configuration.ts";
 
@@ -261,6 +262,7 @@ export class QaPackController {
           message: "Создайте новый черновик",
         });
     }
+    await assertDevJiraEvidenceExists(this.source, { workspaceId, projectId }, process.env);
     let configuration: Awaited<ReturnType<QaIntakeConfiguration["load"]>>;
     try {
       configuration = await this.configuration.load({ workspaceId, projectId });
