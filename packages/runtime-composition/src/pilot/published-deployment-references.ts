@@ -198,7 +198,9 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
     const scope = record(input.scope);
     if (qaApiWithoutProvidersDev(this.policyValidation) && input.status === "NOT_REVIEWED_DEV") {
       if (
-        Object.keys(input).some((key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key)) ||
+        Object.keys(input).some(
+          (key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key),
+        ) ||
         input.schemaVersion !== 1 ||
         input.id !== value.ref.id ||
         input.version !== value.ref.version ||
@@ -208,7 +210,8 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
         !Array.isArray(scope.projectIds) ||
         !sameProjects(scope.projectIds as string[], this.policy.projectIds) ||
         !sameProjects(value.projectIds, this.policy.projectIds)
-      ) denied();
+      )
+        denied();
       return freezePilotValue({
         workspaceId: this.policy.workspaceId,
         projectId,
@@ -343,7 +346,9 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
         typeof value.endpoint !== "string" ||
         (connection.baseUrl ?? jiraConnectionRuntimeContent(connection).baseUrl) !==
           value.endpoint ||
-        this.policy.endpoints.find((endpoint) => endpoint.purpose === provider)?.url !==
+        (qaApiWithoutProvidersDev(this.policyValidation)
+          ? this.policy.endpoints.find((endpoint) => endpoint.purpose === provider)?.allowedOrigin
+          : this.policy.endpoints.find((endpoint) => endpoint.purpose === provider)?.url) !==
           value.endpoint
       )
         denied();

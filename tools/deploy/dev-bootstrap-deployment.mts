@@ -84,12 +84,12 @@ export function generateDevBootstrapDeployment(
           ? [
               {
                 purpose: "jira",
-                url: "https://tasks.sberdevices.ru",
+                url: "https://tasks.sberdevices.ru/rest/api/2/project/RNDB2C",
                 allowedOrigin: "https://tasks.sberdevices.ru",
               },
               {
                 purpose: "vault",
-                url: "https://vault.dev.sberdevices.ru",
+                url: "https://vault.dev.sberdevices.ru/v1/auth/advosd/login",
                 allowedOrigin: "https://vault.dev.sberdevices.ru",
               },
             ]
