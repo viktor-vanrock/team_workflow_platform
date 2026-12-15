@@ -186,7 +186,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         writeFileSync(cert, "test certificate");
         writeFileSync(key, "test key");
         const digest = `sha256:${"a".repeat(64)}`;
-        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_RUNTIME_IMAGE_DIGEST: digest };
+        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32", AWP_RUNTIME_IMAGE_DIGEST: digest };
         const deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv);
         const environment: Record<string, string | undefined> = {
           ...qaEnv,
@@ -318,8 +318,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           network: { ...original.network, validUntil: new Date(Date.now() + 3_600_000).toISOString() },
         });
         writeFileSync(path, JSON.stringify(workspace));
-        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}` };
+        const qaEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32", AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32", AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}` };
         const generated = generateDevBootstrapDeployment(qaEnv);
+        expect(generated.deployment.networkPolicyRef.id).toBe("qa-jira-network");
         const deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv);
         expect(deployment).toEqual(generated.deployment);
         const lines = log.mock.calls.map(([value]) => String(value));

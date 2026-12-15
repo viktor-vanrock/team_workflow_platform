@@ -7,6 +7,7 @@ import {
   generateDevBootstrapPolicies,
 } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
+import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
@@ -17,7 +18,10 @@ export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
 }
 
 export function generateDevBootstrapDeployment(env: NodeJS.ProcessEnv) {
-  const policies = generateDevBootstrapPolicies(env);
+  const jiraNetwork = generateDevJiraNetworkPolicy(env);
+  const policies = generateDevBootstrapPolicies(env).map((policy) =>
+    policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,
+  );
   const imageDigest = readDevBootstrapImageDigest(env);
   const workspace = readDevBootstrapWorkspace(env);
   const identityDocument = workspaceIdentityPolicyDocument(workspace);
