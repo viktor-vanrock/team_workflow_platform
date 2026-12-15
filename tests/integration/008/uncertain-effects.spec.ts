@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createJiraDialect,
@@ -15,7 +15,15 @@ import {
   JiraEffectRepository,
   PersistentJiraRequestCreatePort,
 } from "../../../packages/connector-jira-persistence-typeorm/src/index.ts";
-import { createPlatformDataSource } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import {
+  createPlatformDataSource,
+  TypeOrmCommandDeliveryStore,
+} from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import { createQaJiraCorporateWorkerSteps } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
+import * as materializer from "../../../packages/runtime-composition/src/jira/qa-command-materializer.ts";
+import * as effectGate from "../../../packages/runtime-composition/src/jira/qa-worker-effect-gate.ts";
+import * as operationalBroker from "../../../packages/runtime-composition/src/jira/qa-operational-broker.ts";
+import { qaUs1OperationalRoute } from "../../../packages/runtime-composition/src/qa/operational-composition.ts";
 import {
   type RunningPostgres,
   startPostgres,
@@ -193,24 +201,167 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
       const createWorker = async () => {
         const repository = new JiraEffectRepository(source);
         const now = new Date();
-        const claim = await repository.claim(value.effectId, randomUUID(), now, new Date(now.getTime() + 60_000));
+        const claim = await repository.claim(
+          value.effectId,
+          randomUUID(),
+          now,
+          new Date(now.getTime() + 60_000),
+        );
         const delegate = new JiraHttpRequestCreatePort({
-          client: new JiraRestClient({ baseUrl: origin, environment: "LOCAL", allowedOrigins: [origin], transport: fetch }),
+          client: new JiraRestClient({
+            baseUrl: origin,
+            environment: "LOCAL",
+            allowedOrigins: [origin],
+            transport: fetch,
+          }),
           dialect: createJiraDialect("jira-dc-10-v2"),
-          projectId: "100", issueTypeId: "10001", markerFieldId: "labels",
-          markerStrategy: "LABEL", markerProjectKey: "RNDB2C", awpProjectId: projectId,
+          projectId: "100",
+          issueTypeId: "10001",
+          markerFieldId: "labels",
+          markerStrategy: "LABEL",
+          markerProjectKey: "RNDB2C",
+          awpProjectId: projectId,
           serviceReporter: "dev-jira-connector",
         });
-        return new JiraRequestCreateService(new PersistentJiraRequestCreatePort(delegate, repository, claim));
+        return new JiraRequestCreateService(
+          new PersistentJiraRequestCreatePort(delegate, repository, claim),
+        );
       };
       const workers = await Promise.allSettled([createWorker(), createWorker()]);
       const started = workers.filter((worker) => worker.status === "fulfilled");
       expect(started).toHaveLength(1);
-      await Promise.allSettled(started.map(async (worker) => {
-        if (worker.status === "fulfilled") await worker.value.execute({ effectMarker: value.effectId, sourceDraftId: draftId, fields: { summary: "demo" }, subEffects: [] });
-      }));
+      await Promise.allSettled(
+        started.map(async (worker) => {
+          if (worker.status === "fulfilled")
+            await worker.value.execute({
+              effectMarker: value.effectId,
+              sourceDraftId: draftId,
+              fields: { summary: "demo" },
+              subEffects: [],
+            });
+        }),
+      );
       expect(posts).toBe(1);
-      expect(issues[0]!.fields.labels).toEqual(expect.arrayContaining([`awp-${draftId}`, `awp-p-${projectId}`]));
+      expect(issues[0]!.fields.labels).toEqual(
+        expect.arrayContaining([`awp-${draftId}`, `awp-p-${projectId}`]),
+      );
+    });
+    it("runs two independent Jira worker step sets against the same effect with one POST", async () => {
+      const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+      const workspaceId = randomUUID(),
+        draftId = randomUUID(),
+        commandId = randomUUID();
+      const effectId = `effect:${randomUUID()}`;
+      const ref = { id: randomUUID(), version: 1, contentHash: `sha256:${"a".repeat(64)}` };
+      const lease = new Date(Date.now() + 60_000);
+      const command = {
+        id: commandId,
+        workspaceId,
+        projectId,
+        effectIdempotencyKey: effectId,
+        bindingRef: ref,
+        profileRef: ref,
+        targetHash: "sha256:target",
+        payloadHash: "sha256:payload",
+        attemptCount: 1,
+        executionLeaseExpiresAt: lease,
+        target: {},
+        payload: {},
+        capability: { operation: "request.create" },
+        dataClassificationKey: "INTERNAL",
+        correlationId: randomUUID(),
+        causationId: randomUUID(),
+      };
+      const delegate = new JiraHttpRequestCreatePort({
+        client: new JiraRestClient({
+          baseUrl: origin,
+          environment: "LOCAL",
+          allowedOrigins: [origin],
+          transport: fetch,
+        }),
+        dialect: createJiraDialect("jira-dc-10-v2"),
+        projectId: "100",
+        issueTypeId: "10001",
+        markerFieldId: "labels",
+        markerStrategy: "LABEL",
+        markerProjectKey: "RNDB2C",
+        awpProjectId: projectId,
+        serviceReporter: "dev-jira-connector",
+      });
+      try {
+        vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "claim").mockResolvedValue([
+          { outbox: {} },
+        ] as never);
+        vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "acknowledgeEnqueued").mockResolvedValue(
+          command as never,
+        );
+        vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+        vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "markDispatched").mockResolvedValue(
+          command as never,
+        );
+        vi.spyOn(materializer, "resolveAndPinQaJiraCommand").mockResolvedValue({
+          connectionRef: ref,
+        } as never);
+        vi.spyOn(effectGate, "revalidateQaJiraRequestCreateEffect").mockResolvedValue({
+          evaluatedAt: new Date(),
+        } as never);
+        vi.spyOn(operationalBroker, "createQaJiraPinnedRequestCreatePort").mockReturnValue(
+          delegate,
+        );
+        vi.spyOn(operationalBroker, "createQaJiraPinnedOperationalBrokerMap").mockImplementation(
+          (_pins, _transport, durability) =>
+            ({
+              [qaUs1OperationalRoute]: {
+                invoke: async () =>
+                  await new JiraRequestCreateService(durability!.port!).execute({
+                    effectMarker: effectId,
+                    sourceDraftId: draftId,
+                    fields: { summary: "demo" },
+                    subEffects: [],
+                  }),
+              },
+            }) as never,
+        );
+        const input = {
+          source,
+          environment: {
+            profile: "non-local",
+            environmentScope: "NON_PROD",
+            deployment: { workspaceId, projectIds: [projectId] },
+          },
+          grants: [
+            {
+              binding: {
+                provider: "JIRA",
+                workspaceId,
+                projectId,
+                connectionRef: ref,
+                profileRef: ref,
+                ref,
+                servicePrincipalId: randomUUID(),
+              },
+              integrationBindingRef: ref,
+              serviceIdentity: { serviceKey: "dev-jira-connector" },
+            },
+          ],
+          factories: { jiraTransport: () => fetch },
+          commands: {
+            guard: { assertCommandAllowed: async () => undefined },
+            run: async (_command: unknown, work: () => Promise<unknown>) => await work(),
+          },
+          createObservation: { read: async () => ({}) },
+        };
+        const first = createQaJiraCorporateWorkerSteps(input as never);
+        const second = createQaJiraCorporateWorkerSteps(input as never);
+        await Promise.all([first.dispatcher.run(), second.dispatcher.run()]);
+        await Promise.all([first.commands.run(), second.commands.run()]);
+        expect(posts).toBe(1);
+        expect(issues[0]!.fields.labels).toEqual(
+          expect.arrayContaining([`awp-${draftId}`, `awp-p-${projectId}`]),
+        );
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
     it("recovers the exact marker after database restart without another write", async () => {
       const value = await effect();

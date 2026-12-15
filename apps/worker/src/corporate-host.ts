@@ -49,6 +49,7 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const codes: Record<string, string> = {
+      DEPLOYMENT_INPUT_UNAVAILABLE: "CORPORATE_WORKER_DEV_REVISION_UNAVAILABLE",
       CORPORATE_QA_DEPLOYMENT_NOT_FOUND: "CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND",
       CORPORATE_QA_DEPLOYMENT_AMBIGUOUS: "CORPORATE_WORKER_DEV_DEPLOYMENT_AMBIGUOUS",
       CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH: "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID",
@@ -83,26 +84,36 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
         process.env,
         "worker",
       );
-      approved = await new PublishedDeploymentReferences(source, deployment, 5000, policyValidation)
-        .load(deployment, AbortSignal.timeout(5000));
+      approved = await new PublishedDeploymentReferences(
+        source,
+        deployment,
+        5000,
+        policyValidation,
+      ).load(deployment, AbortSignal.timeout(5000));
       await assertDevJiraBinding(source, deployment, approved.publications);
       const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY");
-      const tokens = identity?.document.tokens as { issuer?: unknown; audience?: unknown } | undefined;
+      const tokens = identity?.document.tokens as
+        { issuer?: unknown; audience?: unknown } | undefined;
       if (typeof tokens?.issuer !== "string" || typeof tokens.audience !== "string")
         throw new Error("CORPORATE_WORKER_DEV_IDENTITY_INVALID");
-      environment = loadEnvironment({
-        ...process.env,
-        AWP_IDENTITY_ISSUER: tokens.issuer,
-        AWP_IDENTITY_AUDIENCE: tokens.audience,
-        AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment),
-      }, { component: "worker" });
+      environment = loadEnvironment(
+        {
+          ...process.env,
+          AWP_IDENTITY_ISSUER: tokens.issuer,
+          AWP_IDENTITY_AUDIENCE: tokens.audience,
+          AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment),
+        },
+        { component: "worker" },
+      );
       prepared.assertUnchanged(process.env);
     } else {
       environment = loadEnvironment();
       await source.initialize();
       if (!environment.deployment) throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
-      approved = await new PublishedDeploymentReferences(source, environment.deployment, 5000)
-        .load(environment.deployment, AbortSignal.timeout(5000));
+      approved = await new PublishedDeploymentReferences(source, environment.deployment, 5000).load(
+        environment.deployment,
+        AbortSignal.timeout(5000),
+      );
     }
     const deploymentPolicy = environment.deployment;
     if (
@@ -113,7 +124,8 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
       !deploymentPolicy.projectIds?.length ||
       (ports.gitlabEventPublisher !== undefined &&
         typeof ports.gitlabEventPublisher.publish !== "function")
-    ) throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
+    )
+      throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
     const publication = approved.publications.find((item) => item.kind === "NETWORK_POLICY");
     if (!publication) throw new Error("CORPORATE_WORKER_NETWORK_POLICY_REQUIRED");
     const policy = {
@@ -127,7 +139,9 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
     const vaultConfig = devMode
       ? parseCorporateVaultConfig(
           await generateDevCorporateVaultConfig(source, deploymentPolicy, process.env, "worker"),
-          environment, approved.publications, policyValidation,
+          environment,
+          approved.publications,
+          policyValidation,
         )
       : loadCorporateVaultConfig(environment, approved.publications, process.env, policyValidation);
     let liveGuard: PilotCommandEffectGuard | undefined;
@@ -242,7 +256,9 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
         });
       },
     });
-    console.log(`source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`);
+    console.log(
+      `source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`,
+    );
     return app;
   } catch (error) {
     try {
