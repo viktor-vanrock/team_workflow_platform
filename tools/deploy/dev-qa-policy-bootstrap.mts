@@ -139,43 +139,49 @@ export async function publishDevQaPolicies(source: DataSource, env: NodeJS.Proce
       const body = { ...original, demo: true };
       return { ...body, contentHash: qaAggregateSnapshotHash(body as never) };
     };
-    const risk = markDemo(publishQaRiskReviewPolicy({
-      policyId: ids.risk,
-      version: 1,
-      scope: { workspaceId, projectId },
-      actor: publisher,
-      publishedAt,
-    }));
+    const risk = markDemo(
+      publishQaRiskReviewPolicy({
+        policyId: ids.risk,
+        version: 1,
+        scope: { workspaceId, projectId },
+        actor: publisher,
+        publishedAt,
+      }),
+    );
     const semanticRef = (key: string) => ({
       key,
       version: "1.0.0",
       contentHash: qaAggregateSnapshotHash(DOR_RULE_CODES as never),
     });
-    const context = markDemo(publishQaProjectContext({
-      contextId: ids.context,
-      version: 1,
-      workspaceId,
-      projectId,
-      allowedEnvironments: [{ environmentId: "qa-demo-non-prod", revision: 1, scope: "NON_PROD" }],
-      allowedResponseChannelKinds: ["PLATFORM_WEB"],
-      requestAuthorityRequirementKey: "qa-request-authority",
-      defectDestinationRequirementKey: "defect-destination",
-      allowedTargetPolicyRefs: [policyRefs[0]!],
-      allowedScopePolicyRefs: [policyRefs[1]!],
-      allowedChecklistPolicyRefs: [policyRefs[2]!],
-      defaultTargetPolicyRef: policyRefs[0]!,
-      defaultScopePolicyRef: policyRefs[1]!,
-      defaultChecklistRefs: [policyRefs[2]!],
-      projectRisk: "MEDIUM",
-      maximumClassificationKey: "INTERNAL",
-      dorRuleSetRef: semanticRef("qa.dor"),
-      dodRuleSetRef: compiledQaDodPolicyRefs.rules,
-      evidencePolicyRef: compiledQaDodPolicyRefs.evidence,
-      riskReviewPolicyRef: { id: ids.risk, version: 1, contentHash: risk.contentHash },
-      createdBy: publisher,
-      publishedBy: publisher,
-      publishedAt,
-    }));
+    const context = markDemo(
+      publishQaProjectContext({
+        contextId: ids.context,
+        version: 1,
+        workspaceId,
+        projectId,
+        allowedEnvironments: [
+          { environmentId: "qa-demo-non-prod", revision: 1, scope: "NON_PROD" },
+        ],
+        allowedResponseChannelKinds: ["PLATFORM_WEB"],
+        requestAuthorityRequirementKey: "qa-request-authority",
+        defectDestinationRequirementKey: "defect-destination",
+        allowedTargetPolicyRefs: [policyRefs[0]!],
+        allowedScopePolicyRefs: [policyRefs[1]!],
+        allowedChecklistPolicyRefs: [policyRefs[2]!],
+        defaultTargetPolicyRef: policyRefs[0]!,
+        defaultScopePolicyRef: policyRefs[1]!,
+        defaultChecklistRefs: [policyRefs[2]!],
+        projectRisk: "MEDIUM",
+        maximumClassificationKey: "INTERNAL",
+        dorRuleSetRef: semanticRef("qa.dor"),
+        dodRuleSetRef: compiledQaDodPolicyRefs.rules,
+        evidencePolicyRef: compiledQaDodPolicyRefs.evidence,
+        riskReviewPolicyRef: { id: ids.risk, version: 1, contentHash: risk.contentHash },
+        createdBy: publisher,
+        publishedBy: publisher,
+        publishedAt,
+      }),
+    );
     for (const item of [
       {
         header: "qa_risk_review_policies",

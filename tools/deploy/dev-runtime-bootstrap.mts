@@ -21,6 +21,7 @@ import {
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
+import { ensureDevJiraConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
@@ -29,6 +30,7 @@ import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
+import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -199,6 +201,16 @@ export async function publishDevRuntimeBundle(
           actorId,
           validUntil: networkPolicy.publication.validUntil,
         });
+        if (policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira") {
+          const insertedConnector = await manager.query("INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-jira-connector','SERVICE','Dev Jira demo connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",[randomUUID()]) as { id: string }[];
+          const connectors = await manager.query("SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-jira-connector' FOR SHARE") as { id: string; kind: string }[];
+          if (connectors.length !== 1 || connectors[0]!.kind !== "SERVICE") throw new Error("DEV_RUNTIME_BOOTSTRAP_JIRA_IDENTITY_CONFLICT");
+          if (insertedConnector.length) {
+            const correlation = randomUUID();
+            await manager.query("INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'runtime-bootstrap.jira-identity.create','SUCCEEDED','DEV_BOOTSTRAP',$5,$5,NULL,'INTERNAL',$6)",[randomUUID(),policy.workspaceId,policy.projectIds[0],{kind:"SERVICE",principalId:actorId,serviceKey:"dev-runtime-bootstrap"},correlation,{ demo:true, principalId:connectors[0]!.id }]);
+          }
+          await ensureDevJiraConnectorGrants(source,manager,{workspaceId:policy.workspaceId,projectId:policy.projectIds[0]!,principalId:connectors[0]!.id,actorId,validUntil:networkPolicy.publication.validUntil});
+        }
       }
     }
     await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
@@ -476,6 +488,7 @@ export async function publishGeneratedDevRuntime(
   );
   console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
   console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);
+  if (jira) console.log(`CORPORATE_VAULT_CONFIG=${JSON.stringify(await generateDevCorporateVaultConfig(source, deployment, env))}`);
   console.log(`CORPORATE_AGENT_CONFIG=${JSON.stringify(agentConfig)}`);
   console.log(`deploymentPolicyHash=${deploymentPolicyHash}`);
   console.log(

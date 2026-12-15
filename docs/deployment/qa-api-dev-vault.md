@@ -219,6 +219,22 @@ policy требует пересчёта и обновления всех фай
 
 ## 3. CORPORATE_VAULT_CONFIG
 
+Для фиксированного Jira demo bootstrap выводит `CORPORATE_VAULT_CONFIG` на
+основе опубликованного deployment и текущих ревизий из БД. В output нет
+значений токенов. Укажите этот JSON в шаблоне `vault.json`; при изменении
+публикаций повторно сформируйте его и проверьте `deploymentPolicyHash`.
+Конфигурация использует Vault Kubernetes auth `advosd`, роль `d-rndml` и
+KV `rndml/team-workflow-platform/workspace`, поле `JIRA_TOKEN` с Bearer PAT.
+Версия KV не фиксируется: в dev читается последняя версия. Общий credential
+для чтения и создания разрешён только при dev-флагах. Доступ остаётся
+ограничен опубликованной network policy, TLS и правами SERVICE identity.
+GitLab и Mattermost пока не имеют опубликованных bindings; их поля
+`GITLAB_TOKEN` и `MATTERMOST_BOT_TOKEN` не создают разрешений или подключения.
+После развёртывания человек вручную вызывает validate для демо-binding с
+`probeKeys: ["jira-qa-request-authority"]`; worker обрабатывает запрос и
+пишет evidence. До получения evidence подтверждение черновика закрыто с
+понятным кодом ошибки. Подробности и обходы: `docs/dev-jira-demo.md`.
+
 `vault.json` → `CORPORATE_VAULT_CONFIG`. Шаблон содержит полный набор полей для
 трёх провайдеров одного проекта. Для каждого проекта deployment повторите все
 три записи. Все `<...>` в исходном шаблоне означают:

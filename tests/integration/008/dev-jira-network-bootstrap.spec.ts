@@ -11,6 +11,8 @@ import { PublishedDeploymentReferences } from "../../../packages/runtime-composi
 import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
+import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
+import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
   devJiraPublicationReady,
@@ -217,6 +219,32 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             env,
           });
           const approved = await references.load(deployment, new AbortController().signal);
+          const vaultConfig = await generateDevCorporateVaultConfig(
+            fixture.source,
+            deployment,
+            env,
+          );
+          expect(vaultConfig.connectors).toHaveLength(1);
+          expect(vaultConfig.connectors[0]!.grant.serviceIdentity.subject).toBe(
+            "dev-jira-connector",
+          );
+          expect(() =>
+            parseCorporateVaultConfig(
+              vaultConfig,
+              { profile: "non-local", environmentScope: "NON_PROD", deployment } as never,
+              approved.publications,
+              { component: "api", env },
+            ),
+          ).not.toThrow();
+          expect(() =>
+            parseCorporateVaultConfig(
+              { ...vaultConfig, deploymentPolicyHash: `sha256:${"0".repeat(64)}` },
+              { profile: "non-local", environmentScope: "NON_PROD", deployment } as never,
+              approved.publications,
+              { component: "api", env },
+            ),
+          ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+
           await expect(loadDevQaJiraRefs(fixture.source, deployment, env)).resolves.toEqual({
             bindingRef: binding.integrationBindingRef,
             profileRef: published.profile,
