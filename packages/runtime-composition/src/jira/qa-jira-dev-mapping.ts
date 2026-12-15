@@ -1,4 +1,4 @@
-import type { JsonValue } from "@awp/platform-contracts";
+import type { JsonValue, Sha256Digest } from "@awp/platform-contracts";
 import type {
   ConnectionMappingLifecycle,
   MappingContent,
@@ -45,6 +45,69 @@ export const qaJiraDevStatusMappings = Object.freeze(
   ].map((mapping) => Object.freeze(mapping)),
 );
 
+export function buildQaJiraDevMapping(
+  mapping: MappingContent,
+  authorityScopeKey: string,
+): MappingContent {
+  if (!/^[a-z][a-z0-9._:-]{1,100}$/u.test(authorityScopeKey))
+    throw new Error("JIRA_DEV_AUTHORITY_SCOPE_INVALID");
+  if (
+    !mapping.mapping.value ||
+    typeof mapping.mapping.value !== "object" ||
+    Array.isArray(mapping.mapping.value)
+  )
+    throw new Error("JIRA_DEV_PUBLICATION_TEMPLATE_INVALID");
+  return {
+    ...mapping,
+    mapping: {
+      ...mapping.mapping,
+      value: {
+        ...(mapping.mapping.value as Record<string, JsonValue>),
+        ...qaJiraDevRequestMapping,
+        authorityScopeKey,
+      } as unknown as JsonValue,
+    },
+  };
+}
+
+export function buildQaJiraDevProfile(
+  profile: ProfileContent,
+  mappingRef: Readonly<{ id: string; version: number; contentHash: Sha256Digest }>,
+): ProfileContent {
+  if (
+    !profile.profileConfiguration?.value ||
+    typeof profile.profileConfiguration.value !== "object" ||
+    Array.isArray(profile.profileConfiguration.value)
+  )
+    throw new Error("JIRA_DEV_PUBLICATION_TEMPLATE_INVALID");
+  return {
+    ...profile,
+    mappingRef,
+    capabilityConfigurations: profile.capabilityConfigurations.map((capability) =>
+      capability.capabilityKey === "operational-work-item"
+        ? {
+            ...capability,
+            operations: capability.operations.filter(
+              (operation) => operation.operation === "request.create",
+            ),
+          }
+        : capability,
+    ),
+    profileConfiguration: {
+      ...profile.profileConfiguration,
+      value: {
+        ...(profile.profileConfiguration.value as Record<string, JsonValue>),
+        ...qaJiraDevTarget,
+        adapterFamily: "jira-dc-10-v2",
+        mappingRef,
+        statusMappings: qaJiraDevStatusMappings,
+        operations: ["request.create"],
+        transitionMappings: [],
+      } as unknown as JsonValue,
+    },
+  };
+}
+
 export async function publishQaJiraDevMappingAndProfile(
   input: Readonly<{
     context: WorkspaceContext;
@@ -72,17 +135,10 @@ export async function publishQaJiraDevMappingAndProfile(
     Array.isArray(input.profile.profileConfiguration.value)
   )
     throw new Error("JIRA_DEV_PUBLICATION_TEMPLATE_INVALID");
-  const mapping = await input.mappingLifecycle.createMapping(input.context, {
-    ...input.mapping,
-    mapping: {
-      ...input.mapping.mapping,
-      value: {
-        ...(input.mapping.mapping.value as Record<string, JsonValue>),
-        ...qaJiraDevRequestMapping,
-        authorityScopeKey: input.authorityScopeKey,
-      } as unknown as JsonValue,
-    },
-  });
+  const mapping = await input.mappingLifecycle.createMapping(
+    input.context,
+    buildQaJiraDevMapping(input.mapping, input.authorityScopeKey),
+  );
   const mappingValidation = await input.mappingLifecycle.validateMapping(
     input.context,
     mapping.id,
@@ -104,32 +160,10 @@ export async function publishQaJiraDevMappingAndProfile(
     version: publishedMapping.version,
     contentHash: publishedMapping.contentHash,
   };
-  const profile = await input.profileLifecycle.createProfile(input.context, {
-    ...input.profile,
-    mappingRef,
-    capabilityConfigurations: input.profile.capabilityConfigurations.map((capability) =>
-      capability.capabilityKey === "operational-work-item"
-        ? {
-            ...capability,
-            operations: capability.operations.filter(
-              (operation) => operation.operation === "request.create",
-            ),
-          }
-        : capability,
-    ),
-    profileConfiguration: {
-      ...input.profile.profileConfiguration,
-      value: {
-        ...(input.profile.profileConfiguration.value as Record<string, JsonValue>),
-        ...qaJiraDevTarget,
-        adapterFamily: "jira-dc-10-v2",
-        mappingRef,
-        statusMappings: qaJiraDevStatusMappings,
-        operations: ["request.create"],
-        transitionMappings: [],
-      } as unknown as JsonValue,
-    },
-  });
+  const profile = await input.profileLifecycle.createProfile(
+    input.context,
+    buildQaJiraDevProfile(input.profile, mappingRef),
+  );
   const profileValidation = await input.profileLifecycle.validateProfile(
     input.context,
     profile.id,

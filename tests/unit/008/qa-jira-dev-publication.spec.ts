@@ -1,8 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { publishQaJiraDevMappingAndProfile } from "../../../packages/runtime-composition/src/jira/qa-jira-dev-mapping.ts";
+import {
+  buildQaJiraDevMapping,
+  buildQaJiraDevProfile,
+  publishQaJiraDevMappingAndProfile,
+} from "../../../packages/runtime-composition/src/jira/qa-jira-dev-mapping.ts";
 
 describe("dev Jira publication", () => {
+  it("builds repeatable mapping and profile content without modifying their templates", () => {
+    const mapping = { mapping: { schemaRef: {}, value: { schemaVersion: 1 } } } as never;
+    const profile = {
+      capabilityConfigurations: [
+        {
+          capabilityKey: "operational-work-item",
+          operations: [{ operation: "request.create" }, { operation: "request.transition" }],
+        },
+      ],
+      profileConfiguration: { schemaRef: {}, value: {} },
+    } as never;
+    const ref = { id: "mapping", version: 1, contentHash: `sha256:${"a".repeat(64)}` as const };
+    const mappingBefore = structuredClone(mapping);
+    const profileBefore = structuredClone(profile);
+    expect(buildQaJiraDevMapping(mapping, "qa.demo")).toEqual(
+      buildQaJiraDevMapping(mapping, "qa.demo"),
+    );
+    expect(buildQaJiraDevProfile(profile, ref)).toEqual(buildQaJiraDevProfile(profile, ref));
+    expect(mapping).toEqual(mappingBefore);
+    expect(profile).toEqual(profileBefore);
+    expect(buildQaJiraDevMapping(mapping, "qa.other")).not.toEqual(
+      buildQaJiraDevMapping(mapping, "qa.demo"),
+    );
+  });
   it("publishes validated mapping before profile with its exact version and hash", async () => {
     const mapping = {
       id: "mapping",
