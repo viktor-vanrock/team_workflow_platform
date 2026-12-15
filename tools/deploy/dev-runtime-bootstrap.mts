@@ -209,7 +209,7 @@ export async function publishDevRuntimeBundle(
             const correlation = randomUUID();
             await manager.query("INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'runtime-bootstrap.jira-identity.create','SUCCEEDED','DEV_BOOTSTRAP',$5,$5,NULL,'INTERNAL',$6)",[randomUUID(),policy.workspaceId,policy.projectIds[0],{kind:"SERVICE",principalId:actorId,serviceKey:"dev-runtime-bootstrap"},correlation,{ demo:true, principalId:connectors[0]!.id }]);
           }
-          await ensureDevJiraConnectorGrants(source,manager,{workspaceId:policy.workspaceId,projectId:policy.projectIds[0]!,principalId:connectors[0]!.id,actorId,validUntil:networkPolicy.publication.validUntil});
+          await ensureDevJiraConnectorGrants(source,manager,{workspaceId:policy.workspaceId,projectId:policy.projectIds[0]!,principalId:connectors[0]!.id,actorId,validUntil:networkPolicy.publication.validUntil,env});
         }
       }
     }

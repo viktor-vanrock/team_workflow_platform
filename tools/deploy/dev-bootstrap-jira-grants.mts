@@ -41,9 +41,12 @@ export async function ensureDevJiraConnectorGrants(
     principalId: string;
     actorId: string;
     validUntil: string;
+    env: NodeJS.ProcessEnv;
   }>,
 ): Promise<void> {
   if (
+    input.env.AWP_ENVIRONMENT !== "NON_PROD" ||
+    input.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
     !manager.queryRunner?.isTransactionActive ||
     input.workspaceId !== devBootstrapWorkspaceId ||
     input.projectId !== devBootstrapProjectId ||
@@ -51,6 +54,15 @@ export async function ensureDevJiraConnectorGrants(
     Date.parse(input.validUntil) <= Date.now()
   )
     throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
+  const identities = (await manager.query(
+    "SELECT id,issuer,subject,kind FROM identities WHERE id=ANY($1::uuid[]) FOR SHARE",
+    [[input.principalId, input.actorId]],
+  )) as { id: string; issuer: string; subject: string; kind: string }[];
+  if (
+    identities.length !== 2 ||
+    !identities.some((row) => row.id === input.principalId && row.kind === "SERVICE" && row.issuer === "urn:awp:bootstrap" && row.subject === "dev-jira-connector") ||
+    !identities.some((row) => row.id === input.actorId && row.kind === "SERVICE" && row.issuer === "urn:awp:bootstrap" && row.subject === "dev-runtime-configuration")
+  ) throw new Error("DEV_RUNTIME_BOOTSTRAP_JIRA_IDENTITY_CONFLICT");
   const scope = [input.workspaceId, input.projectId, input.principalId];
   const projects = (await manager.query(
     "SELECT p.state AS project_state,w.state AS workspace_state FROM projects p JOIN workspaces w ON w.id=p.workspace_id WHERE p.workspace_id=$1 AND p.id=$2 FOR SHARE OF p,w",
