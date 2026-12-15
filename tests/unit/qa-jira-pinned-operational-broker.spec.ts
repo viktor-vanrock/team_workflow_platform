@@ -187,6 +187,25 @@ function requestInput(
 }
 
 describe("qa-jira worker pinned operational broker", () => {
+  it("formats v2 Jira descriptions but leaves v1 fields unchanged", async () => {
+    const requests: Readonly<Record<string, unknown>>[] = [];
+    const broker = createQaJiraPinnedOperationalBrokerMap(resolvedPins(), fetch, {
+      port: {
+        async lookup() { return { state: "PROVEN_ABSENT" }; },
+        async create(input) { requests.push(input.fields); return { externalEntityId: "90001" }; },
+        async observe() {
+          return { externalEntityId: "90001", externalDisplayKey: "QA-1", externalRevisionToken: "rev", authorityFieldsHash: hash("fields") };
+        },
+      },
+    });
+    await broker[qaUs1OperationalRoute].invoke(runtimeContext("legacy"), workTarget(), requestInput());
+    await broker[qaUs1OperationalRoute].invoke(runtimeContext("new"), workTarget(), {
+      ...requestInput(), schemaVersion: 2, scope: "Scope", author: "Alice", businessImpact: "Business",
+    });
+    expect(requests[0]?.description).toBe("Pinned description");
+    expect(requests[1]?.description).toBe("h3. Цель проверки\nPinned description\n\nh3. Область проверки\nScope\n\nh3. Ожидаемый результат\nPinned outcome\n\nh3. Влияние на бизнес\nBusiness\n\nh3. Автор\nAlice\n\nСоздано AWP");
+  });
+
   it("finds the same draft after profile and mapping versions change", async () => {
     const draftId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const labels: string[] = [];

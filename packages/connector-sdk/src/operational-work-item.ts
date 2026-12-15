@@ -59,6 +59,10 @@ export interface OperationalRequestCreateInput {
   readonly summary: string;
   /** Omitted when the confirmed Draft does not contain an exact human value. */
   readonly description?: string;
+  readonly scope?: string;
+  readonly businessImpact?: string;
+  readonly author?: string;
+  readonly awpRequestUrl?: string;
   /** Omitted when the confirmed Draft does not contain an exact human value. */
   readonly acceptanceOutcome?: string;
   readonly sourceRefs?: readonly OperationalImmutableRef[];
@@ -333,6 +337,8 @@ export function assertOperationalTarget(target: OperationalWorkItemTarget): void
 export function assertSparseRequestCreate(input: OperationalRequestCreateInput): void {
   if (
     (input.schemaVersion !== undefined && input.schemaVersion !== 2) ||
+    (input.schemaVersion === 2 && !input.author?.trim()) ||
+    (input.schemaVersion === 2 && Array.from(input.summary).length > 255) ||
     input.sourceDraftId.length === 0 ||
     input.summary.trim().length === 0 ||
     input.dataClassificationKey.length === 0 ||

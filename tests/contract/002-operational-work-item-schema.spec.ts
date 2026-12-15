@@ -55,14 +55,42 @@ describe("operational-work-item@1.0.0 typed capability", () => {
       registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
         ...requestCreate,
         schemaVersion: 2,
+        author: "user",
       }),
     ).not.toThrow();
+    expect(() =>
+      registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
+        ...requestCreate,
+        schemaVersion: 2,
+      }),
+    ).toThrow();
     expect(() =>
       registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
         ...requestCreate,
         schemaVersion: 3,
       }),
     ).toThrow();
+    expect(() =>
+      registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
+        ...requestCreate,
+        schemaVersion: 2,
+        author: "user",
+        summary: "a".repeat(255),
+      }),
+    ).not.toThrow();
+    expect(() =>
+      registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
+        ...requestCreate,
+        schemaVersion: 2,
+        summary: "a".repeat(256),
+      }),
+    ).toThrow();
+    expect(() =>
+      registry.validateById("urn:awp:schemas:operational-work-item:request-create:v1", {
+        ...requestCreate,
+        summary: "a".repeat(256),
+      }),
+    ).not.toThrow();
     expect(() =>
       registry.validateById(
         "urn:awp:schemas:operational-work-item:request-transition:v1",

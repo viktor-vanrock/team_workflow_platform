@@ -163,7 +163,7 @@ describe("qa-local US1 public controller", () => {
     );
     await expect(repeat()).resolves.toMatchObject({ replayed: true });
     await source!.query(
-      "UPDATE connector_commands SET payload = payload - 'schemaVersion' WHERE id = $1",
+      "UPDATE connector_commands SET payload = payload - ARRAY['schemaVersion','scope','businessImpact','author','awpRequestUrl'] WHERE id = $1",
       [confirmations[0]!.commandId],
     );
     await expect(repeat()).resolves.toMatchObject({ replayed: true });
@@ -176,6 +176,21 @@ describe("qa-local US1 public controller", () => {
       "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb($2::text)) WHERE id = $1",
       [draft.draftId, payload.title],
     );
+    const longDraft = await controller.createDraft(
+      request,
+      localSeedIds.workspaceFunctional,
+      localSeedIds.alpha,
+      { ...payload, title: "a".repeat(256) },
+      response,
+    );
+    await expect(controller.confirmDraft(
+      request,
+      localSeedIds.workspaceFunctional,
+      localSeedIds.alpha,
+      longDraft.draftId,
+      "qa-api-long-title",
+      response,
+    )).rejects.toThrow("JIRA_SUMMARY_TOO_LONG");
 
     const counts = (await source!.query(`
       SELECT

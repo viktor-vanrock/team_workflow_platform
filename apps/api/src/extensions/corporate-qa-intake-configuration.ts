@@ -20,6 +20,7 @@ export function createCorporateQaIntakeConfiguration(
   environment: RuntimeEnvironment,
   responseChannels: Parameters<typeof confirmQaIntake>[0]["responseChannels"],
   projectPins: readonly QaReadinessPins[],
+  browserOrigin?: string,
 ): QaIntakeConfiguration {
   if (
     environment.profile !== "non-local" ||
@@ -65,6 +66,7 @@ export function createCorporateQaIntakeConfiguration(
         throw new Error("QA_PROJECT_CONTEXT_NOT_APPROVED");
       return {
         ...selected,
+        ...(browserOrigin ? { browserOrigin } : {}),
         responseChannels,
         async commandIdentity(input) {
           await new TypeOrmProjectEffectGuard(source).assertEffectsAllowed(scope);

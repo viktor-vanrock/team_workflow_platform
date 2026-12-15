@@ -275,11 +275,18 @@ export class QaPackController {
       await unitOfWork.assertReplay(sourceCommand);
     if (this.deliveryMode === "DURABLE_WORKER" && sourceCommand?.status === "CONFIRMED") {
       const currentPayload = json<QaIntakePayload>(row.intake_payload);
-      const currentInput = qaCreateInputFromDraft({
-        id: draftId,
-        payload: currentPayload,
-        authoritativeClassificationKey: currentPayload.requestedClassificationKey,
-      });
+      const currentInput = qaCreateInputFromDraft(
+        {
+          id: draftId,
+          payload: currentPayload,
+          authoritativeClassificationKey: currentPayload.requestedClassificationKey,
+        },
+        {
+          author: String(row.subject),
+          projectId,
+          ...(configuration.browserOrigin ? { browserOrigin: configuration.browserOrigin } : {}),
+        },
+      );
       if (
         digest(sourceCommand.payload) !==
         digest(qaCreateReplayPayload(sourceCommand.payload, currentInput))
@@ -387,6 +394,7 @@ export class QaPackController {
       profileRef,
       clientRequestKey,
       evaluatedAt,
+      ...(configuration.browserOrigin ? { browserOrigin: configuration.browserOrigin } : {}),
       responseChannels: configuration.responseChannels,
       commandGateway: {
         submit: async (_ctx, intent) => {
@@ -432,6 +440,8 @@ export class QaPackController {
             };
             const replay = await loadStableReplay();
             if (replay) return replay;
+            if (Array.from(intent.payload.summary).length > 255)
+              throw new BadRequestException("JIRA_SUMMARY_TOO_LONG");
             const gateway = new CommandGateway(
               unitOfWork,
               { now: () => new Date(evaluatedAt) },
@@ -466,6 +476,8 @@ export class QaPackController {
               throw error;
             }
           }
+          if (!prior && Array.from(intent.payload.summary).length > 255)
+            throw new BadRequestException("JIRA_SUMMARY_TOO_LONG");
           const inserted = (await this.source.query(
             "INSERT INTO connector_commands(id,workspace_id,project_id,actor,capability_key,capability_version,operation,target,payload,binding_ref,profile_ref,effect_idempotency_key,state,result,correlation_id,causation_id,created_at) VALUES($1,$2,$3,$4,'operational-work-item','1.0.0','request.create',$5,$6,$7,$8,$9,'QUEUED',NULL,$10,$11,$12) ON CONFLICT(effect_idempotency_key) DO NOTHING RETURNING id",
             [

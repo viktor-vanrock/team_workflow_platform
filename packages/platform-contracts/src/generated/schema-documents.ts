@@ -8204,7 +8204,7 @@ export const schemaDocuments = [
     "contributionOrder": 200,
     "sourcePath": "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-create.v1.schema.json",
     "id": "urn:awp:schemas:operational-work-item:request-create:v1",
-    "digest": "sha256:dd44646a3688debbf255cd948c29b1bf7ff34f6ecf0dc7db0c1bb01de1681afd",
+    "digest": "sha256:1b6a05524732451d2c59b3a536cebcaf693ef65e07d4a42fce5c6fdf093ad47d",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:operational-work-item:request-create:v1",
@@ -8255,6 +8255,26 @@ export const schemaDocuments = [
           "minLength": 1,
           "maxLength": 20000
         },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "businessImpact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "awpRequestUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 4096
+        },
         "acceptanceOutcome": {
           "description": "Optional exact human acceptance outcome; omitted rather than invented when absent.",
           "type": "string",
@@ -8275,7 +8295,57 @@ export const schemaDocuments = [
         "dataClassificationKey": {
           "$ref": "urn:awp:schemas:qa:common:v1#/$defs/ClassificationKey"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "schemaVersion"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "author"
+            ],
+            "properties": {
+              "summary": {
+                "maxLength": 255
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                {
+                  "required": [
+                    "businessImpact"
+                  ]
+                },
+                {
+                  "required": [
+                    "author"
+                  ]
+                },
+                {
+                  "required": [
+                    "awpRequestUrl"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   },
   {

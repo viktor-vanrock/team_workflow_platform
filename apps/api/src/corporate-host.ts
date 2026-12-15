@@ -339,6 +339,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     }
     stage = "QA_CONFIG";
     const startupContext: CorporateQaStartupContext = {
+      browserOrigin: config.session.browserOrigin,
       environment,
       qaConfig: generatedConfigs
         ? parseCorporateQaHostConfig(generatedConfigs.qaConfig, environment, policyValidation)

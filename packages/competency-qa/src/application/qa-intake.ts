@@ -97,6 +97,7 @@ function semanticFrom(payload: QaIntakePayload): QaDorSemanticInput {
 
 export function qaCreateInputFromDraft(
   draft: Pick<QaConfirmedDraft, "id" | "payload" | "authoritativeClassificationKey">,
+  details: Readonly<{ author: string; browserOrigin?: string; projectId: string }>,
 ): QaOperationalRequestCreateInput {
   const semanticInput = semanticFrom(draft.payload);
   return Object.freeze({
@@ -107,6 +108,16 @@ export function qaCreateInputFromDraft(
     requestKind: draft.payload.requestKind,
     summary: draft.payload.title,
     ...(semanticInput.goal === undefined ? {} : { description: semanticInput.goal }),
+    ...(semanticInput.scope === undefined ? {} : { scope: semanticInput.scope }),
+    ...(semanticInput.businessImpact === undefined
+      ? {}
+      : { businessImpact: semanticInput.businessImpact }),
+    author: details.author,
+    ...(details.browserOrigin
+      ? {
+          awpRequestUrl: `${details.browserOrigin}/qa/new?project=${encodeURIComponent(details.projectId)}&draft=${encodeURIComponent(draft.id)}`,
+        }
+      : {}),
     ...(semanticInput.acceptanceOutcome === undefined
       ? {}
       : { acceptanceOutcome: semanticInput.acceptanceOutcome }),
@@ -138,6 +149,7 @@ export async function validateConfirmedQaIntake(
     responseChannels: QaResponseChannelResolver;
     bindingRef: Readonly<{ id: string; version: number }>;
     evaluatedAt: string;
+    browserOrigin?: string;
   }>,
 ): Promise<ValidatedQaIntake> {
   const scope = qaScopeFromContext(input.context);
@@ -178,7 +190,11 @@ export async function validateConfirmedQaIntake(
     authorityScopeKey: input.projectContext.requestAuthorityRequirementKey,
     naturalKey: `qa-${input.draft.id}`,
   });
-  const createInput = qaCreateInputFromDraft(input.draft);
+  const createInput = qaCreateInputFromDraft(input.draft, {
+    author: input.draft.requester.subject,
+    projectId: input.draft.projectId,
+    ...(input.browserOrigin ? { browserOrigin: input.browserOrigin } : {}),
+  });
   return Object.freeze({
     draft: input.draft,
     context: input.projectContext,

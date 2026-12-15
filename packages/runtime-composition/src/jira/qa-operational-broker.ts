@@ -22,6 +22,7 @@ import {
   qaUs1OperationalRoute,
 } from "../qa/operational-composition.ts";
 import type { QaJiraResolvedPins } from "./qa-command-materializer.ts";
+import { qaJiraRequestDescription } from "./qa-request-description.ts";
 import {
   planQaJiraRequestSourceContext,
   prepareQaJiraRequestSourceContext,
@@ -218,10 +219,14 @@ function mappedRequestFields(
   runtime: QaJiraPinnedRequestCreateRuntime,
   input: OperationalRequestCreateInput,
 ): Readonly<Record<string, unknown>> {
+  if (input.schemaVersion === 2 && !runtime.fieldIds.description)
+    throw new Error("JIRA_REQUEST_DESCRIPTION_FIELD_REQUIRED");
+  const description =
+    input.schemaVersion === 2 ? qaJiraRequestDescription(input) : input.description;
   return Object.freeze({
     [runtime.fieldIds.summary]: input.summary,
-    ...(runtime.fieldIds.description && input.description
-      ? { [runtime.fieldIds.description]: input.description }
+    ...(runtime.fieldIds.description && description
+      ? { [runtime.fieldIds.description]: description }
       : {}),
     [runtime.fieldIds.projectDiscriminator]: runtime.projectDiscriminator,
     ...(runtime.fieldIds.acceptanceOutcome && input.acceptanceOutcome
@@ -362,7 +367,11 @@ export function createQaJiraLocalOperationalBrokerMap(
           effectMarker: context.effectIdempotencyKey,
           fields: Object.freeze({
             summary: input.summary,
-            ...(input.description ? { description: input.description } : {}),
+            ...(input.schemaVersion === 2
+              ? { description: qaJiraRequestDescription(input) }
+              : input.description
+                ? { description: input.description }
+                : {}),
             ...(input.acceptanceOutcome ? { customfield_10012: input.acceptanceOutcome } : {}),
             customfield_10010: target.projectId,
           }),

@@ -148,6 +148,7 @@ async function snapshot(
     responseChannels: selected.responseChannels,
     bindingRef: selected.bindingRef,
     evaluatedAt,
+    ...(selected.browserOrigin ? { browserOrigin: selected.browserOrigin } : {}),
   });
   const stable = await selected.commandIdentity({
     sourceId: draftId,
@@ -244,6 +245,7 @@ export async function confirmMattermostRequest(
       profileRef: value.selected.profileRef,
       clientRequestKey: `hermes-mm-confirm:${proof.draftId}:${proof.snapshotHash}`,
       evaluatedAt: value.evaluatedAt,
+      ...(value.selected.browserOrigin ? { browserOrigin: value.selected.browserOrigin } : {}),
       commandGateway: {
         submit: async (context, intent) => {
           const existing = await uow.command(
@@ -266,6 +268,8 @@ export async function confirmMattermostRequest(
               replayed: true,
             };
           }
+          if (Array.from(intent.payload.summary).length > 255)
+            return reject("JIRA_SUMMARY_TOO_LONG", 400);
           const submission = await gateway.submit(
             context as unknown as WorkspaceContext,
             intent as unknown as CommandIntent,

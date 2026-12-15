@@ -6,10 +6,19 @@ export function qaCreateReplayPayload(
 ): QaOperationalRequestCreateInput {
   if (!stored || typeof stored !== "object" || Array.isArray(stored))
     throw new Error("QA_CREATE_PAYLOAD_VERSION_INVALID");
-  const version = (stored as Record<string, unknown>).schemaVersion;
-  if (version === 2) return candidate;
+  const original = stored as Record<string, unknown>;
+  const version = original.schemaVersion;
+  if (version === 2) {
+    if (typeof original.author !== "string" || !original.author.trim())
+      throw new Error("QA_CREATE_PAYLOAD_VERSION_INVALID");
+    return candidate;
+  }
   if (version !== undefined) throw new Error("QA_CREATE_PAYLOAD_VERSION_INVALID");
   const legacy = { ...candidate };
-  delete legacy.schemaVersion;
+  if (version === undefined) delete legacy.schemaVersion;
+  delete legacy.scope;
+  delete legacy.businessImpact;
+  delete legacy.author;
+  delete legacy.awpRequestUrl;
   return legacy;
 }
