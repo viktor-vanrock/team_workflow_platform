@@ -147,10 +147,22 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             additionalProperties: false,
           });
           const [profile] = await fixture.source.query(
-            "SELECT content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2",
+            "SELECT version,content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2",
             [workspaceId, published.profile.id],
           );
+          expect(published.profile.version).toBe(1);
+          expect(profile.version).toBe(1);
+          expect(profile.content.profileConfiguration.schemaRef).toMatchObject({
+            id: "urn:awp:schemas:jira:qa-request-profile:v2",
+            version: 2,
+          });
+          expect(
+            profile.content.capabilityConfigurations[0].operations.map(
+              (operation: { operation: string }) => operation.operation,
+            ),
+          ).toEqual(["request.create", "request.read"]);
           const value = profile.content.profileConfiguration.value;
+          expect(value.transitionMappings).toEqual([]);
           expect(value.createJqlScope.contentHash).toBe(byId["qa-jira-demo-jql"]!.content_hash);
           for (const [field, id] of [
             ["transitionInputSchemaRef", "qa-jira-demo-transition-input"],
@@ -161,6 +173,19 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               field === "transitionInputSchemaRef" ? value[field] : value.concurrency[field];
             expect(ref).toEqual({ id, version: 1, contentHash: byId[id]!.content_hash });
           }
+          expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
+          expect(await snapshot()).toEqual(publicationAudits);
+          await fixture.source.query(
+            "UPDATE connector_profile_revisions SET content=jsonb_set(content, '{key}', to_jsonb($3::text)) WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, published.profile.id, "conflicting-profile"],
+          );
+          await expect(publishDevJiraConfiguration(fixture.source, env)).rejects.toThrow(
+            "DEV_JIRA_PUBLICATION_CONFLICT",
+          );
+          await fixture.source.query(
+            "UPDATE connector_profile_revisions SET content=$3 WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, published.profile.id, profile.content],
+          );
           expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
           expect(await snapshot()).toEqual(publicationAudits);
           await expect(
