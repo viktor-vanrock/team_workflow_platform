@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import * as originalHost from "../../../apps/worker/src/corporate-host-original.ts";
+import * as standardHost from "../../../apps/worker/src/corporate-host-standard.ts";
 import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 
@@ -29,7 +29,7 @@ describe("corporate worker host", () => {
     vi.stubEnv("AWP_ENVIRONMENT", flags.AWP_ENVIRONMENT);
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", flags.AWP_SUPERADMIN_ENVIRONMENT);
     vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
-    const original = vi.spyOn(originalHost, "startCorporateWorkerHostOriginal").mockResolvedValue({} as never);
+    const original = vi.spyOn(standardHost, "startCorporateWorkerHostStandard").mockResolvedValue({} as never);
     const prepare = vi.spyOn(runtime, "prepareDevQaDatabase");
     const load = vi.spyOn(runtime, "loadDevQaDeployment");
     try {
@@ -81,6 +81,47 @@ describe("corporate worker host", () => {
       vi.unstubAllEnvs();
     }
   });
+  it.each(["zero bindings", "two bindings", "foreign project", "foreign endpoint"])(
+    "rejects %s with a safe code during dev worker startup",
+    async (scenario) => {
+      vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+      vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+      vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+      const bindingRef = { id: "qa-jira-binding", version: 1, contentHash: `sha256:${"a".repeat(64)}` };
+      const binding = { provider: "jira", ref: bindingRef };
+      const deployment = {
+        workspaceId: runtime.devQaWorkspaceId,
+        projectIds: [scenario === "foreign project" ? "other-project" : runtime.devQaProjectId],
+        connectorBindings: scenario === "zero bindings" ? [] : scenario === "two bindings" ? [binding, binding] : [binding],
+      };
+      const publications = [{
+        kind: "CONNECTOR_BINDING", ref: bindingRef,
+        document: { provider: "jira", projects: [{
+          projectId: runtime.devQaProjectId,
+          connectorKey: "jira.operational-authority",
+          endpoint: scenario === "foreign endpoint" ? "https://other.example" : "https://tasks.sberdevices.ru",
+          integrationBindingRef: { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149104", version: 1, contentHash: bindingRef.contentHash },
+          profileRef: { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149103", version: 1, contentHash: bindingRef.contentHash },
+          connectionRef: { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149101", version: 1, contentHash: bindingRef.contentHash },
+        }] },
+      }];
+      const source = { isInitialized: true, initialize: async () => undefined, destroy: async () => undefined, query: vi.fn() };
+      vi.spyOn(runtime, "prepareDevQaDatabase").mockReturnValue({ source, assertUnchanged: () => undefined } as never);
+      vi.spyOn(runtime, "loadDevQaDeployment").mockResolvedValue(deployment as never);
+      vi.spyOn(runtime, "PublishedDeploymentReferences").mockImplementation(
+        function () { return { load: async () => ({ publications }) }; } as never,
+      );
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await expect(startCorporateWorkerHost()).rejects.toThrow("CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID");
+        expect(log).toHaveBeenCalledWith("CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID");
+        expect(source.query).not.toHaveBeenCalled();
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   it("retains the startup error even when database cleanup also fails", async () => {
     vi.spyOn(runtime, "loadEnvironment").mockReturnValue({
       profile: "non-local",

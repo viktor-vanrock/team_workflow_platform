@@ -144,6 +144,18 @@ describe("corporate Vault configuration", () => {
       ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
     }
   });
+  it("keeps worker Vault parsing strict when either dev flag is absent", () => {
+    const { config, publications } = fixture();
+    const jiraOnly = { ...config, connectors: config.connectors.slice(0, 1) };
+    for (const env of [
+      { AWP_ENVIRONMENT: "NON_PROD" },
+      { AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ]) {
+      expect(() => parseCorporateVaultConfig(jiraOnly, environment, publications.slice(0, 2) as never, { component: "worker", env })).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+      expect(parseCorporateVaultConfig(config, environment, publications as never, { component: "worker", env }).connectors).toHaveLength(3);
+    }
+  });
   it("only allows missing or empty vault config for the provider-free dev API", () => {
     const { publications } = fixture();
     const flags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };

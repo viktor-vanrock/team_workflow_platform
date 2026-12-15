@@ -37,13 +37,13 @@ import {
   type CorporateWorkerPorts,
   createCorporateWorkerContributions,
 } from "./corporate-contributions.ts";
-import { startCorporateWorkerHostOriginal } from "./corporate-host-original.ts";
+import { startCorporateWorkerHostStandard } from "./corporate-host-standard.ts";
 import { bootstrapWorker } from "./main.ts";
 
 /** Real provider ports must be supplied by the trusted host; absent ports never start a worker. */
 export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {}) {
   const policyValidation = { component: "worker" as const, env: process.env };
-  if (!devJiraOnlyWorker(policyValidation)) return await startCorporateWorkerHostOriginal(ports);
+  if (!devJiraOnlyWorker(policyValidation)) return await startCorporateWorkerHostStandard(ports);
   try {
     return await startCorporateDevWorkerHost(ports);
   } catch (error) {

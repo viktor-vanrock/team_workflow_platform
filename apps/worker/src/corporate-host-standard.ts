@@ -32,7 +32,7 @@ import {
 import { bootstrapWorker } from "./main.ts";
 
 /** Real provider ports must be supplied by the trusted host; absent ports never start a worker. */
-export async function startCorporateWorkerHostOriginal(ports: CorporateWorkerPorts = {}) {
+export async function startCorporateWorkerHostStandard(ports: CorporateWorkerPorts = {}) {
   const environment = loadEnvironment();
   const deploymentPolicy = environment.deployment;
   if (
