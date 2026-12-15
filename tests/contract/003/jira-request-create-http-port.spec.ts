@@ -182,6 +182,132 @@ function client(
 }
 
 describe("JiraHttpRequestCreatePort", () => {
+  it("rejects a mismatched scope before any sub-effect", async () => {
+    const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const draftId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const calls: string[] = [];
+    const port = new JiraHttpRequestCreatePort({
+      client: client(async (input, init) => {
+        const url = new URL(String(input));
+        calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+        if (url.pathname === "/rest/api/2/project/RNDB2C")
+          return Response.json({ id: "20803", key: "RNDB2C" });
+        if (url.pathname === "/rest/api/2/search")
+          return Response.json({ issues: [{ id: "10" }], total: 1, startAt: 0 });
+        if (url.pathname === "/rest/api/2/issue/10")
+          return Response.json({
+            id: "10",
+            fields: {
+              project: { id: "20803" },
+              labels: [`awp-p-${projectId}`],
+              reporter: { name: "tuz_rndml_awp" },
+            },
+          });
+        throw new Error("UNEXPECTED_PROVIDER_REQUEST");
+      }),
+      dialect: createJiraDialect("jira-dc-10-v2"),
+      projectId: "20803",
+      issueTypeId: "10000",
+      markerFieldId: "labels",
+      markerStrategy: "LABEL",
+      markerProjectKey: "RNDB2C",
+      awpProjectId: projectId,
+      serviceReporter: "tuz_rndml_awp",
+    });
+    const service = new JiraRequestCreateService(port);
+    await expect(
+      service.execute({
+        effectMarker: "effect",
+        sourceDraftId: draftId,
+        fields: {},
+        subEffects: [{ kind: "COMMENT", semanticIdentity: "comment", payload: {} }],
+      }),
+    ).rejects.toThrow("JIRA_REQUEST_SCOPE_MISMATCH");
+    expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+  });
+
+  it("does not treat a draft label from another AWP project as a match", async () => {
+    const draftId = "11111111-1111-4111-8111-111111111111";
+    const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const otherProjectId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const issues = [{ id: "1", labels: [`awp-${draftId}`, `awp-p-${otherProjectId}`] }];
+    const port = new JiraHttpRequestCreatePort({
+      client: client(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/rest/api/2/project/RNDB2C")
+          return Response.json({ id: "20803", key: "RNDB2C" });
+        const labels = [
+          ...(url.searchParams.get("jql") ?? "").matchAll(/labels = "([^"]+)"/gu),
+        ].map((match) => match[1]!);
+        const matches = issues.filter((issue) =>
+          labels.every((label) => issue.labels.includes(label)),
+        );
+        return Response.json({ issues: matches, total: matches.length, startAt: 0 });
+      }),
+      dialect: createJiraDialect("jira-dc-9-v2"),
+      projectId: "20803",
+      issueTypeId: "10000",
+      markerFieldId: "labels",
+      markerStrategy: "LABEL",
+      markerProjectKey: "RNDB2C",
+      awpProjectId: projectId,
+      serviceReporter: "tuz_rndml_awp",
+    });
+    expect(await port.lookup("effect", draftId)).toEqual({ state: "PROVEN_ABSENT" });
+    issues.push({ id: "2", labels: [`awp-${draftId}`, `awp-p-${projectId}`] });
+    expect(await port.lookup("effect", draftId)).toEqual({ state: "FOUND", externalEntityId: "2" });
+  });
+
+  it("scopes label search and creation to the AWP project", async () => {
+    const calls: Array<{ jql?: string; fields?: Record<string, unknown> }> = [];
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const draftId = "11111111-1111-4111-8111-111111111111";
+    const transport = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === "/rest/api/2/project/RNDB2C")
+        return Response.json({ id: "20803", key: "RNDB2C" });
+      if (init?.method === "POST") {
+        const { fields } = JSON.parse(String(init.body)) as { fields: Record<string, unknown> };
+        calls.push({ fields });
+        return Response.json({ id: "10001" });
+      }
+      calls.push({ jql: url.searchParams.get("jql") ?? "" });
+      return Response.json({ issues: [], total: 0, startAt: 0 });
+    };
+    const options = {
+      client: client(transport),
+      dialect: createJiraDialect("jira-dc-9-v2"),
+      projectId: "20803",
+      issueTypeId: "10000",
+      markerFieldId: "labels",
+      markerStrategy: "LABEL" as const,
+      markerProjectKey: "RNDB2C",
+      awpProjectId: projectId,
+      serviceReporter: "tuz_rndml_awp",
+    };
+    const port = new JiraHttpRequestCreatePort(options);
+    expect(await port.lookup("effect", draftId)).toEqual({ state: "PROVEN_ABSENT" });
+    await port.create({ marker: "effect", sourceDraftId: draftId, fields: {} });
+    expect(calls[0]?.jql).toBe(
+      `project = "RNDB2C" AND labels = "awp-${draftId}" AND labels = "awp-p-${projectId}"`,
+    );
+    expect(calls[1]?.fields).toMatchObject({
+      project: { id: "20803" },
+      issuetype: { id: "10000" },
+      labels: ["awp", `awp-p-${projectId}`, `awp-${draftId}`],
+    });
+    expect(() => new JiraHttpRequestCreatePort({ ...options, awpProjectId: "bad id" })).toThrow(
+      "JIRA_REQUEST_PROJECT_ID_INVALID",
+    );
+    expect(
+      () =>
+        new JiraHttpRequestCreatePort({
+          ...options,
+          awpProjectId: projectId.toUpperCase().replace("222", "AAA"),
+        }),
+    ).toThrow("JIRA_REQUEST_PROJECT_ID_INVALID");
+  });
+
   it("uses a draft label across effect and configuration changes and refuses ambiguous creation", async () => {
     const requests: Array<{ jql?: string; fields?: Record<string, unknown> }> = [];
     const issues: Array<{ id: string; labels: string[] }> = [];

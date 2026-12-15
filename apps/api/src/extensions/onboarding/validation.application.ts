@@ -4,6 +4,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import {
   qaValidationCapabilityRequirementSetV1,
+  qaValidationCapabilityRequirementSetV3,
   resolveQaCapabilityRequirementSet,
 } from "@awp/competency-qa/node";
 import {
@@ -32,6 +33,7 @@ import {
   contextFact,
   publicationFacts,
 } from "./binding-facts.ts";
+import { assertDemoBindingStrategy, demoCreateOnlyActive } from "./demo-create-only.ts";
 import {
   type AdministrativeAuthority,
   appendOnboarding,
@@ -72,6 +74,11 @@ async function configurationChecks(
 ) {
   const refs = await configurationFacts(manager, scope, binding),
     entries = documents(binding.content.entries);
+  const demo = await demoCreateOnlyActive(manager, scope.workspaceId);
+  if (demo) await assertDemoBindingStrategy(manager, scope.workspaceId, binding.content);
+  const requirements = (
+    demo ? qaValidationCapabilityRequirementSetV3 : qaValidationCapabilityRequirementSetV1
+  ).requirements;
   const classification = defaultClassificationCatalog.reference(
     String(binding.content.dataClassificationKey),
   );
@@ -118,7 +125,7 @@ async function configurationChecks(
       )
     )
       return reject("BINDING_OPERATIONS_INVALID", 409);
-    const required = qaValidationCapabilityRequirementSetV1.requirements.filter(
+    const required = requirements.filter(
       (r) =>
         r.mode === "MANUAL" &&
         r.logicalRole === entry.logicalRole &&
@@ -129,9 +136,7 @@ async function configurationChecks(
       if (requirement.operations.some((op) => !operations.some((o) => o.operation === op)))
         return reject("BINDING_MANUAL_OPERATION_MISSING", 409);
   }
-  for (const requirement of qaValidationCapabilityRequirementSetV1.requirements.filter(
-    (r) => r.mode === "MANUAL",
-  ))
+  for (const requirement of requirements.filter((r) => r.mode === "MANUAL"))
     if (
       !entries.some(
         (e) =>
@@ -202,9 +207,10 @@ async function manualObservations(
     used: ExactRevisionRef[] = [],
     issues: string[] = [],
     expiries: number[] = [];
-  for (const requirement of qaValidationCapabilityRequirementSetV1.requirements.filter(
-    (r) => r.mode === "MANUAL",
-  )) {
+  const requirements = (await demoCreateOnlyActive(manager, current.workspaceId))
+    ? qaValidationCapabilityRequirementSetV3.requirements
+    : qaValidationCapabilityRequirementSetV1.requirements;
+  for (const requirement of requirements.filter((r) => r.mode === "MANUAL")) {
     const entry = entries.find(
       (e) =>
         e.logicalRole === requirement.logicalRole &&
@@ -402,7 +408,9 @@ export class DurableValidationHttpApplication {
           let probeRequestRef: ExactRevisionRef | undefined;
           if (report.status === "VALID" && probeKeys.length) {
             let requirementSet: ReturnType<typeof resolveQaCapabilityRequirementSet> =
-              qaValidationCapabilityRequirementSetV1;
+              (await demoCreateOnlyActive(manager, request.workspaceId))
+                ? qaValidationCapabilityRequirementSetV3
+                : qaValidationCapabilityRequirementSetV1;
             if (current.qaProjectContextRef) {
               const context = await contextFact(manager, current);
               const contexts = (await manager.query(

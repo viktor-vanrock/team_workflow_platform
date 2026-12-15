@@ -116,6 +116,14 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     return observation;
   }
 
+  get assertScope(): RequestCreatePort["assertScope"] {
+    if (!this.delegate.assertScope) return undefined;
+    return async (externalEntityId, sourceDraftId) => {
+      await this.effects.assertClaim(this.claim, new Date());
+      await this.delegate.assertScope!(externalEntityId, sourceDraftId);
+    };
+  }
+
   async applySubEffect(externalEntityId: string, effect: RequestSubEffect): Promise<string> {
     if (!this.delegate.applySubEffect) throw new Error("JIRA_SUB_EFFECT_PORT_REQUIRED");
     await this.effects.assertClaim(this.claim, new Date());

@@ -23,6 +23,7 @@ export interface RequestCreatePort {
     }>,
   ): Promise<Readonly<{ externalEntityId: string }>>;
   observe(externalEntityId: string): Promise<RequestCreateObservation>;
+  assertScope?: ((externalEntityId: string, sourceDraftId?: string) => Promise<void>) | undefined;
   applySubEffect?(externalEntityId: string, effect: RequestSubEffect): Promise<string>;
 }
 export type RequestCreateResult =
@@ -99,6 +100,7 @@ export class JiraRequestCreateService {
       ).externalEntityId;
     } else if (lookup.state === "FOUND") externalEntityId = lookup.externalEntityId;
     else throw new Error("REQUEST_CREATE_LOOKUP_STATE_UNREACHABLE");
+    await this.port.assertScope?.(externalEntityId, input.sourceDraftId);
     const subEffectReceipts = this.port.applySubEffect
       ? await reconcileRequestSubEffects(
           input.effectMarker,

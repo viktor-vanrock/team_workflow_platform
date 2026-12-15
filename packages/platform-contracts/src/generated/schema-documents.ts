@@ -23637,7 +23637,7 @@ export const schemaDocuments = [
     "contributionOrder": 300,
     "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/mapping.v1.schema.json",
     "id": "urn:awp:schemas:jira:mapping:v1",
-    "digest": "sha256:090ccbb3423308920ba25e0593b127e6eb671624c471cf0a92f524e81c8da2e2",
+    "digest": "sha256:cfa543b2cc051808a9f00d27cb9852b276e704aa2eead3fc5dc745f90e5c8a4e",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:jira:mapping:v1",
@@ -23655,6 +23655,50 @@ export const schemaDocuments = [
       "properties": {
         "schemaVersion": {
           "const": 1
+        },
+        "projectDiscriminatorStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "authorityScopeKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._:-]{1,100}$"
+        },
+        "requestCreateFieldIds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "summary"
+          ],
+          "properties": {
+            "summary": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "description": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "projectDiscriminator": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "acceptanceOutcome": {
+              "$ref": "#/$defs/JiraFieldId"
+            }
+          }
+        },
+        "projectDiscriminator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requestCreateFixedFields": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "$ref": "#/$defs/JiraFieldId"
+          },
+          "additionalProperties": true
         },
         "inputSchemaRef": {
           "$ref": "#/$defs/SchemaRef"
@@ -24784,7 +24828,7 @@ export const schemaDocuments = [
     "contributionOrder": 300,
     "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json",
     "id": "urn:awp:schemas:jira:qa-request-profile:v1",
-    "digest": "sha256:4abb428d4c38b387d7f9337e0c5da70681fb7bf972c80c966214bb80b96229c4",
+    "digest": "sha256:3cabb9d99b69ea7a593f036aae9bc9eccfe1e0ec8a4d8f4e2964ab25a9f1cbab",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:jira:qa-request-profile:v1",
@@ -24837,7 +24881,25 @@ export const schemaDocuments = [
           "$ref": "#/$defs/IdName"
         },
         "projectDiscriminatorFieldId": {
-          "$ref": "#/$defs/CustomField"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "projectDiscriminatorStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "serviceReporter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
         },
         "effectMarkerFieldId": {
           "anyOf": [
@@ -24900,7 +24962,8 @@ export const schemaDocuments = [
             "requesterMode": {
               "enum": [
                 "VERIFIED_REPORTER",
-                "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD"
+                "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD",
+                "SERVICE_REPORTER_AWP_DRAFT"
               ]
             },
             "requesterFieldId": {
@@ -24910,7 +24973,7 @@ export const schemaDocuments = [
         },
         "operations": {
           "type": "array",
-          "minItems": 2,
+          "minItems": 1,
           "uniqueItems": true,
           "items": {
             "enum": [
@@ -24921,25 +24984,15 @@ export const schemaDocuments = [
               "request.set-due-date"
             ]
           },
-          "allOf": [
-            {
-              "contains": {
-                "const": "request.create"
-              }
-            },
-            {
-              "contains": {
-                "const": "request.transition"
-              }
-            }
-          ]
+          "contains": {
+            "const": "request.create"
+          }
         },
         "transitionInputSchemaRef": {
           "$ref": "#/$defs/ContentRef"
         },
         "transitionMappings": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 128,
           "items": {
             "type": "object",
@@ -25005,24 +25058,40 @@ export const schemaDocuments = [
           }
         },
         "directImport": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "confirmationMode",
-            "requireVerifiedCreator",
-            "onUnverified"
-          ],
-          "properties": {
-            "confirmationMode": {
-              "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode",
+                "requireVerifiedCreator",
+                "onUnverified"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+                },
+                "requireVerifiedCreator": {
+                  "const": true
+                },
+                "onUnverified": {
+                  "const": "AWAITING_CONFIRMATION"
+                }
+              }
             },
-            "requireVerifiedCreator": {
-              "const": true
-            },
-            "onUnverified": {
-              "const": "AWAITING_CONFIRMATION"
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "DISABLED"
+                }
+              }
             }
-          }
+          ]
         },
         "webhook": {
           "$ref": "#/$defs/WebhookPolicy"
@@ -25127,6 +25196,77 @@ export const schemaDocuments = [
             "not": {
               "required": [
                 "markerProjectKey"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "projectDiscriminatorStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "serviceReporter",
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "const": "labels"
+              },
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              },
+              "identityPolicy": {
+                "properties": {
+                  "providerIdentityKind": {
+                    "const": "DC_STABLE_USER_ID"
+                  },
+                  "requesterMode": {
+                    "const": "SERVICE_REPORTER_AWP_DRAFT"
+                  }
+                }
+              },
+              "directImport": {
+                "properties": {
+                  "confirmationMode": {
+                    "const": "DISABLED"
+                  }
+                }
+              },
+              "operations": {
+                "maxItems": 1
+              },
+              "transitionMappings": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              },
+              "operations": {
+                "minItems": 2,
+                "contains": {
+                  "const": "request.transition"
+                }
+              },
+              "transitionMappings": {
+                "minItems": 1
+              }
+            },
+            "not": {
+              "required": [
+                "serviceReporter"
               ]
             }
           }

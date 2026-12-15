@@ -53,6 +53,7 @@ bootstrapPodAnnotations:
     {{ .Data.data.WORKSPACE_CONFIG }}
     {{- end -}}
 bootstrapSuperadmin:
+  AWP_ENVIRONMENT: NON_PROD
   AWP_BOOTSTRAP_SUPERADMIN_SUBJECT: "f:2tJemHfxRMOUO17xFbuElA:avivashkin"
   AWP_SUPERADMIN_ENVIRONMENT: "dev"
   AWP_WORKSPACE_CONFIG_PATH: /vault/secrets/workspace_config

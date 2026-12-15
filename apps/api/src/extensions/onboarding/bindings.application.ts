@@ -19,6 +19,7 @@ import {
   publicationFacts,
   sortedRefs,
 } from "./binding-facts.ts";
+import { assertDemoBindingStrategy } from "./demo-create-only.ts";
 import {
   type AdministrativeAuthority,
   appendOnboarding,
@@ -98,6 +99,7 @@ export class DurableBindingHttpApplication {
       revision = await bindingRevision(manager, current, target);
     const prerequisites = [operationRef(operation, target), bindingHeadRef(target.id, head)];
     if (operation === "publish") {
+      await assertDemoBindingStrategy(manager, current.workspaceId, revision.content);
       if (revision.status !== "DRAFT" && revision.status !== "VALIDATED")
         return reject("BINDING_DRAFT_REQUIRED", 409);
       prerequisites.push(...(await publicationFacts(manager, current, target, revision)));

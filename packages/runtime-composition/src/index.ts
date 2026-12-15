@@ -87,6 +87,7 @@ export * from "./jira/qa-command-materializer.ts";
 export * from "./jira/qa-corporate-worker-steps.ts";
 export * from "./jira/qa-defect-service.ts";
 export * from "./jira/qa-import-service.ts";
+export * from "./jira/qa-jira-dev-mapping.ts";
 export * from "./jira/qa-local-project-configuration.ts";
 export * from "./jira/qa-operational-broker.ts";
 export * from "./jira/qa-source-context.ts";

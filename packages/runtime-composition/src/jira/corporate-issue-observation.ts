@@ -17,14 +17,25 @@ const allowed = new Set<OperationalNormalizedAuthorityStatus>([
 ]);
 type RevisionRef = Readonly<{ id: string; version: number }>;
 
+export function jiraServerAssignee(value: unknown): { accountId: string } | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value))
+    throw new Error("CORPORATE_JIRA_ASSIGNEE_INVALID");
+  const assignee = value as Record<string, unknown>;
+  const id = assignee.name ?? assignee.key;
+  if (typeof id !== "string" || !id) throw new Error("CORPORATE_JIRA_ASSIGNEE_INVALID");
+  return { accountId: id };
+}
+
 /** Read mappings from the existing qa-request-profile@1 contract, rejecting duplicate provider ids. */
 export function corporateJiraObservationMappings(profile: Readonly<Record<string, unknown>>) {
   const collect = (
     value: unknown,
     idKey: string,
     valueKey: string,
+    allowEmpty = false,
   ): Readonly<Record<string, string>> => {
-    if (!Array.isArray(value) || value.length === 0 || value.length > 64)
+    if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > 64)
       throw new Error("CORPORATE_JIRA_PROFILE_MAPPING_REQUIRED");
     const entries: Array<[string, string]> = [];
     for (const item of value) {
@@ -54,7 +65,7 @@ export function corporateJiraObservationMappings(profile: Readonly<Record<string
     )
   )
     throw new Error("CORPORATE_JIRA_STATUS_MAPPING_INVALID");
-  const priorityMapping = collect(profile.priorityMappings, "priorityId", "normalizedKey");
+  const priorityMapping = collect(profile.priorityMappings, "priorityId", "normalizedKey", true);
   return Object.freeze({ statusMapping, priorityMapping });
 }
 

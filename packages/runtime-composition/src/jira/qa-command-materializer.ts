@@ -75,7 +75,7 @@ export interface QaJiraResolvedPins {
   readonly connectionRef: VersionedRef;
   readonly connectionContent: Readonly<Record<string, unknown>>;
   readonly connectionHeaderId: string;
-  readonly adapterFamily: "jira-cloud-v3";
+  readonly adapterFamily: "jira-cloud-v3" | "jira-dc-9-v2" | "jira-dc-10-v2" | "jira-dc-11-v2";
   readonly adapterContractVersion: "1.0.0";
 }
 
@@ -314,7 +314,12 @@ async function loadQaJiraRequestCreateConfiguration(
     assertQaJiraConfiguredEndpoint(environment, scope, configuredEndpoint);
     const adapterFamily = String(runtimeConnection.adapterFamily ?? "");
     const adapterContractVersion = String(runtimeConnection.adapterContractVersion ?? "");
-    if (adapterFamily !== "jira-cloud-v3" || adapterContractVersion !== "1.0.0") {
+    if (
+      !["jira-cloud-v3", "jira-dc-9-v2", "jira-dc-10-v2", "jira-dc-11-v2"].includes(
+        adapterFamily,
+      ) ||
+      adapterContractVersion !== "1.0.0"
+    ) {
       throw new Error("JIRA_ADAPTER_PIN_UNSUPPORTED");
     }
     const authorityNamespaceHash = sha256({
@@ -367,7 +372,7 @@ async function loadQaJiraRequestCreateConfiguration(
     connectionRef: primaryEntry.pin.connectionRef,
     connectionContent: primaryEntry.connectionContent,
     connectionHeaderId: primaryEntry.pin.connectionRef.id,
-    adapterFamily: "jira-cloud-v3",
+    adapterFamily: primaryEntry.pin.adapterFamily as QaJiraResolvedPins["adapterFamily"],
     adapterContractVersion: "1.0.0",
   });
 }

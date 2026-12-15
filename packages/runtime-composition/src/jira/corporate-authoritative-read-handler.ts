@@ -14,6 +14,7 @@ import type { CorporateConnectorFactories } from "../pilot/connector-factories.t
 import type { CorporateJiraAuthoritativeReadHandler } from "./corporate-authoritative-read-worker.ts";
 import {
   corporateJiraObservationMappings,
+  jiraServerAssignee,
   normalizeCorporateJiraObservation,
 } from "./corporate-issue-observation.ts";
 import { jiraMappingRuntimeContent } from "./qa-connection-content.ts";
@@ -83,9 +84,11 @@ export function createCorporateJiraAuthoritativeReadHandler(
     if (grants.length !== 1) throw new Error("CORPORATE_JIRA_READ_BINDING_REQUIRED");
     const grant = grants[0]!;
     const rows = (await query.query(
-      `SELECT b.*,p.authority_snapshot,pr.content AS profile_content,pr.content_hash AS profile_hash,
+      `SELECT b.*,w.source_draft_id,d.created_by AS draft_author_id,w.created_by AS work_author_id,w.requester_principal_id,p.authority_snapshot,pr.content AS profile_content,pr.content_hash AS profile_hash,
       mr.content AS mapping_content,mr.content_hash AS mapping_hash,br.content AS binding_content,cr.content AS connection_content
       FROM operational_bindings b
+      JOIN work_items w ON w.workspace_id=b.workspace_id AND w.project_id=b.project_id AND w.id=b.work_item_id
+      LEFT JOIN intake_drafts d ON d.workspace_id=w.workspace_id AND d.project_id=w.project_id AND d.id=w.source_draft_id
       LEFT JOIN operational_projection_revisions p ON p.id=b.current_projection_revision_id
       JOIN connector_profile_headers ph ON ph.workspace_id=b.workspace_id AND ph.id=$4 AND ph.current_published_version=$5
       JOIN connector_profile_revisions pr ON pr.workspace_id=ph.workspace_id AND pr.header_id=ph.id AND pr.version=ph.current_published_version AND pr.status='PUBLISHED'
@@ -149,16 +152,25 @@ export function createCorporateJiraAuthoritativeReadHandler(
       const maps = corporateJiraObservationMappings(profile);
       const project = object(profile.project),
         identityPolicy = object(profile.identityPolicy);
+      const labelStrategy = profile.projectDiscriminatorStrategy === "LABEL";
       if (
         typeof project.id !== "string" ||
         !project.id ||
-        identityPolicy.requesterMode !== "VERIFIED_REPORTER"
+        (!labelStrategy && identityPolicy.requesterMode !== "VERIFIED_REPORTER") ||
+        (labelStrategy &&
+          (before.row.adapter_family === "jira-cloud-v3" ||
+            profile.effectMarkerStrategy !== "LABEL" ||
+            profile.projectDiscriminatorFieldId !== "labels" ||
+            identityPolicy.requesterMode !== "SERVICE_REPORTER_AWP_DRAFT" ||
+            identityPolicy.providerIdentityKind !== "DC_STABLE_USER_ID" ||
+            typeof profile.serviceReporter !== "string" ||
+            !profile.serviceReporter))
       )
         throw new Error("CORPORATE_JIRA_READ_PROFILE_UNSUPPORTED");
       const client = input.factories.jira(before.grant.binding.ref.id);
       const response = await client.request({
         method: "GET",
-        path: `/rest/api/3/issue/${encodeURIComponent(String(before.job.externalEntityId))}`,
+        path: `/rest/api/${labelStrategy ? "2" : "3"}/issue/${encodeURIComponent(String(before.job.externalEntityId))}`,
         signal: AbortSignal.timeout(10_000),
       });
       const raw = object(await response.json()),
@@ -167,7 +179,24 @@ export function createCorporateJiraAuthoritativeReadHandler(
         reporter = object(fields.reporter);
       const discriminatorField = profile.projectDiscriminatorFieldId;
       const discriminator = before.mapping.projectDiscriminator;
-      if (
+      if (labelStrategy) {
+        const draftId = before.row.source_draft_id;
+        const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+        if (
+          !uuid.test(claim.projectId) ||
+          typeof draftId !== "string" ||
+          !uuid.test(draftId) ||
+          jiraProject.id !== project.id ||
+          !Array.isArray(fields.labels) ||
+          !fields.labels.includes(`awp-p-${claim.projectId}`) ||
+          !fields.labels.includes(`awp-${draftId}`) ||
+          (reporter.name ?? reporter.key) !== profile.serviceReporter ||
+          typeof before.row.draft_author_id !== "string" ||
+          before.row.draft_author_id !== before.row.work_author_id ||
+          before.row.draft_author_id !== before.row.requester_principal_id
+        )
+          throw new Error("CORPORATE_JIRA_READ_PROJECT_OR_REQUESTER_MISMATCH");
+      } else if (
         jiraProject.id !== project.id ||
         typeof reporter.accountId !== "string" ||
         !reporter.accountId ||
@@ -182,9 +211,15 @@ export function createCorporateJiraAuthoritativeReadHandler(
         id: raw.id,
         key: raw.key,
         updated: fields.updated,
-        fields: { ...fields, requester: { accountId: reporter.accountId } },
+        fields: {
+          ...fields,
+          ...(labelStrategy ? { assignee: jiraServerAssignee(fields.assignee) } : {}),
+          requester: {
+            accountId: labelStrategy ? `awp:${before.row.draft_author_id}` : reporter.accountId,
+          },
+        },
       } as unknown as JiraIssueRead;
-      const observation = normalizeCorporateJiraObservation({
+      const normalized = normalizeCorporateJiraObservation({
         issue,
         ...maps,
         expectedExternalEntityId: String(before.job.externalEntityId),
@@ -197,6 +232,15 @@ export function createCorporateJiraAuthoritativeReadHandler(
         adapterFamily: String(before.row.adapter_family),
         adapterContractVersion: String(before.row.adapter_contract_version),
       });
+      const observation = labelStrategy
+        ? Object.freeze({
+            ...normalized,
+            requester: {
+              ...normalized.requester,
+              canonicalPrincipalId: String(before.row.draft_author_id),
+            },
+          })
+        : normalized;
       return async (manager) => {
         const current = await load(manager, claim, true);
         if (current.row.id !== before.row.id || current.mappingHash !== before.mappingHash)

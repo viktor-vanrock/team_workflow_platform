@@ -102,6 +102,41 @@ const same = (a: unknown, b: unknown) =>
 const ref = (value: Ref) => ({ id: value.id, version: value.version });
 const stale = () => new Error("QA_COMPLETION_STALE");
 
+export async function assertJiraDemoTransitionConfigured(
+  manager: EntityManager,
+  scope: QaScope,
+  workItemId: string,
+): Promise<void> {
+  if (
+    process.env.AWP_ENVIRONMENT !== "NON_PROD" ||
+    process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev"
+  )
+    return;
+  const [row] = rows(
+    await manager.query(
+      `SELECT p.content,d.definition_version FROM workspace_work_types w JOIN work_type_definitions d ON d.id=w.active_definition_id
+     LEFT JOIN operational_bindings b ON b.workspace_id=w.workspace_id AND b.project_id=$2 AND b.work_item_id=$3
+     LEFT JOIN connector_profile_revisions p ON p.workspace_id=b.workspace_id AND p.header_id=(b.connector_profile_ref->>'id')::uuid
+       AND p.version=(b.connector_profile_ref->>'version')::int
+     WHERE w.workspace_id=$1 AND w.work_type_key='qa.validation'`,
+      [scope.workspaceId, scope.projectId, workItemId],
+    ),
+  );
+  if (!row) return;
+  if (!row.content && row.definition_version === "1.6.0")
+    throw new Error("JIRA_TRANSITION_NOT_CONFIGURED");
+  if (!row.content) return;
+  const content = json<Row>(row.content),
+    envelope = content.profileConfiguration as Row | undefined;
+  const profile = (envelope?.value ?? content) as Row;
+  if (
+    (row.definition_version === "1.6.0" && profile.projectDiscriminatorStrategy !== "LABEL") ||
+    (profile.projectDiscriminatorStrategy === "LABEL" &&
+      (!Array.isArray(profile.transitionMappings) || profile.transitionMappings.length === 0))
+  )
+    throw new Error("JIRA_TRANSITION_NOT_CONFIGURED");
+}
+
 /** Candidate, command, approval and outbox use one request lock and one transaction. */
 export class DurableQaCompletionRuntime implements QaCompletionRuntime {
   constructor(
@@ -179,6 +214,7 @@ export class DurableQaCompletionRuntime implements QaCompletionRuntime {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) throw stale();
     return this.source.transaction("READ COMMITTED", async (manager) => {
       await this.lock(manager, authority, workItemId);
+      await assertJiraDemoTransitionConfigured(manager, authority, workItemId);
       const candidate = await this.candidate(manager, authority, workItemId, candidateId);
       const authorization = await this.authorize(authority, true);
       if (!same(candidate.initiated_by, authorization.actor)) throw stale();

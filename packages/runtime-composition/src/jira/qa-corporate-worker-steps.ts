@@ -168,8 +168,9 @@ export function createQaJiraCorporateWorkerSteps(
           );
           const transport = input.factories.jiraTransport(grant.binding.ref.id);
           const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
+            awpProjectId: command.projectId,
             port: new PersistentJiraRequestCreatePort(
-              createQaJiraPinnedRequestCreatePort(pins, transport),
+              createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId),
               effects,
               claim,
             ),

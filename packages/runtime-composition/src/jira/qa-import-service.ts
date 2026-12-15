@@ -367,6 +367,12 @@ export class QaJiraLocalImportService {
     const row = rows[0];
     if (!row) throw new Error("JIRA_IMPORT_CONFIGURATION_NOT_PUBLISHED");
     const profile = json<RecordValue>(row.profile_content);
+    const envelope = profile.profileConfiguration;
+    const profileValue = envelope && typeof envelope === "object" && !Array.isArray(envelope)
+      ? record((envelope as RecordValue).value ?? envelope, "JIRA_IMPORT_PROFILE_INVALID")
+      : profile;
+    if (profileValue.projectDiscriminatorStrategy === "LABEL")
+      throw new Error("JIRA_LABEL_DIRECT_IMPORT_FORBIDDEN");
     const mapping = json<RecordValue>(row.mapping_content);
     const fieldIds = record(mapping.requestCreateFieldIds, "JIRA_IMPORT_MAPPING_FIELDS_REQUIRED");
     return Object.freeze({
