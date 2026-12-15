@@ -38,13 +38,13 @@ import {
   workspaceInstallationSessions,
 } from "@awp/runtime-composition";
 
-import { assertDevJiraBinding } from "./dev-jira-binding.ts";
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
 import type { CorporateQaStartupContext } from "./corporate-qa-startup-context.ts";
 import {
   reportCorporateStartupFailure,
   reportVaultFilesAtStartup,
 } from "./corporate-startup-diagnostics.ts";
+import { assertDevJiraBinding } from "./dev-jira-binding.ts";
 import { loadCorporateAgentConfig, parseCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";

@@ -60,6 +60,7 @@ import {
   type CorporateCommandAdmissionAuthority,
   QA_COMMAND_ADMISSION_AUTHORITY,
 } from "./corporate-command-admission.ts";
+import { assertDevJiraEvidenceExists } from "./dev-jira-evidence.ts";
 import {
   authorizeQaApi,
   QA_DATA_SOURCE,
@@ -67,7 +68,6 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "./qa-api-authorization.ts";
-import { assertDevJiraEvidenceExists } from "./dev-jira-evidence.ts";
 import { qaCreateReplayPayload } from "./qa-create-replay.ts";
 import { QA_INTAKE_CONFIGURATION, type QaIntakeConfiguration } from "./qa-intake-configuration.ts";
 

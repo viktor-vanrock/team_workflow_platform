@@ -3,10 +3,10 @@ import type { DataSource } from "typeorm";
 import { pilotContentHash } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 import {
+  type DeploymentPolicy,
   devQaProjectId,
   devQaWorkspaceId,
   integrationConfigurationHash,
-  type DeploymentPolicy,
 } from "@awp/runtime-composition";
 
 /** Only the fixed, published create-only demo binding may be selected for dev QA. */

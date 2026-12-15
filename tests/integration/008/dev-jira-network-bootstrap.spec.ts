@@ -1,20 +1,20 @@
-import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
-import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
   devJiraPublicationReady,
   publishDevJiraConfiguration,
 } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -89,7 +89,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-demo-artifact.bootstrap','jira-configuration.bootstrap') ORDER BY action,attributes::text",
               [workspaceId],
             );
-          const publicationAudits = await snapshot();
+          const publicationAudits = await snapshot() as { actor: { kind: string } }[];
           expect(publicationAudits).toHaveLength(7);
           expect(
             publicationAudits.every(
@@ -99,7 +99,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const artifacts = await fixture.source.query(
             "SELECT configuration_id,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id LIKE 'qa-jira-demo-%'",
             [workspaceId],
-          );
+          ) as { configuration_id: string; content_hash: string; semantic_body: { document: { template: string; schema: unknown } } }[];
           expect(artifacts).toHaveLength(4);
           const byId = Object.fromEntries(
             artifacts.map((row: { configuration_id: string }) => [row.configuration_id, row]),
@@ -184,7 +184,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const bindingAudits = await fixture.source.query(
             "SELECT actor, action FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-binding.bootstrap','jira-runtime-binding.bootstrap')",
             [workspaceId],
-          );
+          ) as { actor: { kind: string } }[];
           expect(bindingAudits).toHaveLength(2);
           expect(
             bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),
@@ -220,8 +220,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await expect(
             references.assertCurrent(deployment, new AbortController().signal),
           ).resolves.toEqual({
-            validUntil: JSON.parse(require("node:fs").readFileSync(path, "utf8")).network
-              .validUntil,
+            validUntil,
           });
 
           await fixture.source.query(
