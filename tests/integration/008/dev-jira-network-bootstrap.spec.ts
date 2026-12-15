@@ -1,3 +1,4 @@
+import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -195,6 +196,27 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             component: "api",
             env,
           });
+          const approved = await references.load(deployment, new AbortController().signal);
+          await expect(
+            assertDevJiraBinding(fixture.source, deployment, approved.publications),
+          ).resolves.toBeUndefined();
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              { ...deployment, connectorBindings: [] },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                connectorBindings: [{ ...deployment.connectorBindings[0]!, provider: "gitlab" }],
+              },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
           await expect(
             references.assertCurrent(deployment, new AbortController().signal),
           ).resolves.toEqual({

@@ -38,6 +38,7 @@ import {
   workspaceInstallationSessions,
 } from "@awp/runtime-composition";
 
+import { assertDevJiraBinding } from "./dev-jira-binding.ts";
 import { bootstrapCorporateQaApplication } from "./corporate-main.ts";
 import type { CorporateQaStartupContext } from "./corporate-qa-startup-context.ts";
 import {
@@ -112,7 +113,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       stage = "DATABASE_CONNECT";
       await source.initialize();
     }
-    if (devDatabase) {
+    if (devDatabase && !(process.env.AWP_ENVIRONMENT === "NON_PROD" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")) {
       const bindings = (await source.query(
         "SELECT h.id FROM project_integration_binding_headers h WHERE h.workspace_id=$1 AND h.project_id=$2 AND (h.current_published_version IS NOT NULL OR EXISTS (SELECT 1 FROM project_integration_binding_revisions r WHERE r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.status='PUBLISHED')) LIMIT 1",
         [devQaWorkspaceId, devQaProjectId],
@@ -130,6 +131,8 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       timeoutMs,
       policyValidation,
     ).load(environment.deployment, AbortSignal.timeout(timeoutMs));
+    if (devDatabase && process.env.AWP_ENVIRONMENT === "NON_PROD" && process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev")
+      await assertDevJiraBinding(source, environment.deployment, approved.publications);
     const networkPublication = approved.publications.find(
       (value) => value.kind === "NETWORK_POLICY",
     );
