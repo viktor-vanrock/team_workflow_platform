@@ -17,6 +17,9 @@ import {
   pilotContentHash,
 } from "../../../packages/platform-core/src/index.ts";
 import { TypeOrmScopedAccessRepository } from "../../../packages/platform-persistence-typeorm/src/index.ts";
+import { PilotRepository } from "../../../packages/platform-persistence-typeorm/src/pilot.repository.ts";
+import { RuntimeConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/runtime-configuration.repository.ts";
+import { TypeOrmIntegrationConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/integration-configuration.repository.ts";
 import {
   finalizeWorkspaceIdentityPolicy,
   workspaceIdentityPolicyDocument,
@@ -404,6 +407,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             vi.stubEnv("AWP_DEPLOYMENT_CONFIG", undefined);
             vi.stubEnv("WORKER_HEALTH_PORT", "0");
             const resolveSecret = vi.spyOn(VaultSecretResolver.prototype, "resolve");
+            const pilotPublish = vi.spyOn(PilotRepository.prototype, "publish");
+            const configurationPublish = vi.spyOn(RuntimeConfigurationRepository.prototype, "publish");
+            const integrationPublish = vi.spyOn(TypeOrmIntegrationConfigurationRepository.prototype, "publish");
             const worker = await startCorporateWorkerHost();
             let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
             try {
@@ -416,10 +422,16 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               expect(resolveSecret.mock.calls.every(([ref]) =>
                 ref === "secretref://dev/jira" || ref === "secretref://dev/jira-write",
               )).toBe(true);
+              expect(pilotPublish).not.toHaveBeenCalled();
+              expect(configurationPublish).not.toHaveBeenCalled();
+              expect(integrationPublish).not.toHaveBeenCalled();
             } finally {
               await secondWorker?.close();
               await worker.close();
               resolveSecret.mockRestore();
+              pilotPublish.mockRestore();
+              configurationPublish.mockRestore();
+              integrationPublish.mockRestore();
               vi.stubEnv("AWP_IDENTITY_ISSUER", workspace.tokens.issuer);
               vi.stubEnv("AWP_IDENTITY_AUDIENCE", workspace.tokens.audience);
             }

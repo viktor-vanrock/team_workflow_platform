@@ -307,6 +307,23 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             ),
           ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
           await expect(
+            assertDevJiraBinding(fixture.source, {
+              ...deployment,
+              connectorBindings: [deployment.connectorBindings[0]!, deployment.connectorBindings[0]!],
+            }, approved.publications),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            assertDevJiraBinding(fixture.source, {
+              ...deployment, projectIds: ["20000000-0000-4000-8000-000000000001"],
+            }, approved.publications),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          const wrongEndpoint = approved.publications.map((item) => item.kind !== "CONNECTOR_BINDING" ? item : {
+            ...item, document: { ...item.document, projects: (item.document.projects as Record<string, unknown>[]).map((project) => ({ ...project, endpoint: "https://other.example" })) },
+          });
+          await expect(assertDevJiraBinding(fixture.source, deployment, wrongEndpoint)).rejects.toThrow(
+            "CORPORATE_QA_DEV_JIRA_BINDING_INVALID",
+          );
+          await expect(
             references.assertCurrent(deployment, new AbortController().signal),
           ).resolves.toEqual({
             validUntil,

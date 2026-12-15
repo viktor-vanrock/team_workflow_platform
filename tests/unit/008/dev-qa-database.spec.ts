@@ -83,6 +83,9 @@ describe("dev QA database boundary", () => {
     const scope = { workspaceId, projectId };
     expect(await loadDevQaDeployment({ query } as never, scope, digest, workerEnv, "worker")).toMatchObject({ imageDigest: digest });
     await expect(loadDevQaDeployment({ query } as never, scope, digest, { ...workerEnv, AWP_SUPERADMIN_ENVIRONMENT: "prod" }, "worker")).rejects.toThrow("CORPORATE_QA_DATABASE_MODE_DENIED");
+    const tampered = { ...selected, current_hash: `sha256:${"b".repeat(64)}`, content_hash: hash };
+    await expect(loadDevQaDeployment({ query: vi.fn().mockResolvedValue([tampered]) } as never, scope, digest, workerEnv, "worker")).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH");
+    await expect(loadDevQaDeployment({ query } as never, scope, "invalid", workerEnv, "worker")).rejects.toThrow("CORPORATE_QA_IMAGE_DIGEST_INVALID");
   });
 
   it.each([

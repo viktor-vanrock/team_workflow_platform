@@ -59,6 +59,16 @@ describe("dev Vault configuration", () => {
       expect(entry.approvedMappingHash).toBe(pilotContentHash(entry.credential.mapping));
     }
   });
+  it("gives the dev worker only Jira token mappings", async () => {
+    const query = vi.fn().mockResolvedValueOnce([{ id: "service", kind: "SERVICE" }]).mockResolvedValueOnce([
+      { semantic_body: { validUntil: new Date(Date.now() + 60000).toISOString() } },
+    ]);
+    const config = await generateDevCorporateVaultConfig({ query } as never, deployment, env, "worker");
+    expect(config.connectors).toHaveLength(1);
+    expect(config.connectors[0]!.credentials.map((item) => item.credential.mapping.field)).toEqual([
+      "JIRA_TOKEN", "JIRA_TOKEN",
+    ]);
+  });
   it("generates a configuration accepted by the normal parser and rejects tampering", async () => {
     const source = {
       query: vi

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import * as originalHost from "../../../apps/worker/src/corporate-host-original.ts";
 import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 
@@ -21,6 +22,26 @@ describe("corporate worker host", () => {
     expect(source).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
+  it.each([
+    { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: undefined },
+  ])("does not enter DB worker mode when either dev flag is absent: %j", async (flags) => {
+    vi.stubEnv("AWP_ENVIRONMENT", flags.AWP_ENVIRONMENT);
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", flags.AWP_SUPERADMIN_ENVIRONMENT);
+    vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+    const original = vi.spyOn(originalHost, "startCorporateWorkerHostOriginal").mockResolvedValue({} as never);
+    const prepare = vi.spyOn(runtime, "prepareDevQaDatabase");
+    const load = vi.spyOn(runtime, "loadDevQaDeployment");
+    try {
+      await startCorporateWorkerHost();
+      expect(original).toHaveBeenCalledOnce();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
   it("fails closed with a safe code when no dev deployment is published", async () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
@@ -34,6 +55,27 @@ describe("corporate worker host", () => {
       await expect(startCorporateWorkerHost()).rejects.toThrow("CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND");
       expect(log).toHaveBeenCalledWith("CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND");
       expect(destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+  it.each([
+    ["CORPORATE_QA_IMAGE_DIGEST_INVALID", "CORPORATE_WORKER_DEV_DIGEST_INVALID"],
+    ["CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH", "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID"],
+    ["CORPORATE_QA_DEPLOYMENT_SCOPE_MISMATCH", "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID"],
+    ["CORPORATE_QA_DEPLOYMENT_AMBIGUOUS", "CORPORATE_WORKER_DEV_DEPLOYMENT_AMBIGUOUS"],
+  ])("reports safe worker startup code for %s", async (cause, code) => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+    const source = { isInitialized: true, initialize: async () => undefined, destroy: async () => undefined };
+    vi.spyOn(runtime, "prepareDevQaDatabase").mockReturnValue({ source, assertUnchanged: () => undefined } as never);
+    vi.spyOn(runtime, "loadDevQaDeployment").mockRejectedValue(new Error(cause));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(startCorporateWorkerHost()).rejects.toThrow(code);
+      expect(log).toHaveBeenCalledWith(code);
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
