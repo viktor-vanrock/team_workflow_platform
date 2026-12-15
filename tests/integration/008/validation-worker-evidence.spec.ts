@@ -4,10 +4,14 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { appendOnboarding } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
+import {
+  appendOnboarding,
+  currentAuthority,
+} from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
+import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
-import { authorizeLocalQaApi } from "../../../apps/api/src/local/local-qa-authorization.ts";
+import { qaValidationCapabilityRequirementSetV1 } from "../../../packages/competency-qa/src/node.ts";
 import { createOnboardingRevision } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
@@ -25,7 +29,6 @@ import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-netw
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
-import { localQaTestRequest } from "../../support/008-qa-request.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -38,6 +41,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
       async (image) => {
         const fixture = await startBindingHttpFixture(image);
         try {
+          await fixture.source.query(
+            "UPDATE qa_project_context_revisions_v2 SET policy_refs=jsonb_set(policy_refs, '{capabilityRequirementSetRef}', $2::jsonb) WHERE context_id=$1",
+            [fixture.contextId, JSON.stringify(qaValidationCapabilityRequirementSetV1.ref)],
+          );
           const binding = await fixture.coreDraft();
           const response = await fixture.send(
             `bindings/${binding.id}/validate`,
@@ -247,24 +254,29 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             );
             await appendOnboarding(manager, initial);
           });
-          const request = {
-            workspaceId,
-            projectId,
-            authorize: async (permission: string) => ({
-              ...(await authorizeLocalQaApi(
-                source,
-                { headers: {}, localPersonaKey: "integration-admin.alpha" },
-                workspaceId,
-                projectId,
-                permission,
-              )),
+          const authorize = async (principalId: string, permission: string) => {
+            const scope = { kind: "PROJECT" as const, workspaceId, projectId };
+            const result = await source.transaction((manager) =>
+              currentAuthority(manager, scope, principalId, permission),
+            );
+            return {
+              actor: result.actor,
+              basis: result.basis,
+              classificationCeiling: result.classificationCeiling,
+              scope,
               authentication: {
                 contextRef: "verified:demo-test",
                 verifiedAt: new Date().toISOString(),
               },
-            }),
+            };
+          };
+          const request = {
+            workspaceId,
+            projectId,
+            authorize: (permission: string) =>
+              authorize(localPersonaIds["integration-admin.alpha"], permission),
             session: async () => ({
-              principalId: localPersonaIds["integration-admin.alpha"]!,
+              principalId: localPersonaIds["integration-admin.alpha"],
               binding: "demo-test-session",
             }),
           };
@@ -273,7 +285,16 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               throw new Error("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
             },
           } as never);
-          const requester = await localQaTestRequest(source, "requester.alpha");
+          const requester = { headers: {}, method: "POST" };
+          const guard = new QaSessionGuard({
+            authenticate:
+              async () =>
+              async ({ permission }) =>
+                authorize(localPersonaIds["requester.alpha"], permission),
+          });
+          await guard.canActivate({
+            switchToHttp: () => ({ getRequest: () => requester }),
+          } as never);
           const response = { setHeader: () => {}, status: () => response };
           const draft = await controller.createDraft(
             requester,

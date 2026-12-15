@@ -160,9 +160,16 @@ export function createPilotNonLocalComposition(
       binding.mode !== "CORPORATE" ||
       !required.delete(key) ||
       !environment.deployment.projectIds.includes(binding.projectId) ||
-      environment.deployment.endpoints.find(
-        (endpoint) => endpoint.purpose === binding.provider.toLowerCase(),
-      )?.url !== binding.endpoint
+      (qaApiWithoutProvidersDev({
+        ...options.startup.policyValidation,
+        component: options.component,
+      })
+        ? environment.deployment.endpoints.find(
+            (endpoint) => endpoint.purpose === binding.provider.toLowerCase(),
+          )?.allowedOrigin
+        : environment.deployment.endpoints.find(
+            (endpoint) => endpoint.purpose === binding.provider.toLowerCase(),
+          )?.url) !== binding.endpoint
     )
       throw new Error("PILOT_NON_LOCAL_ADAPTER_BINDING_INVALID");
   }

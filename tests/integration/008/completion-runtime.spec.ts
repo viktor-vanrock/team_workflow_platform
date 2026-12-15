@@ -159,20 +159,20 @@ describe.each(POSTGRES_TEST_IMAGES)("completion publication/approval %s", (postg
     ).actor;
     for (const table of ["role_assignments", "project_entitlements"])
       await f.source.query(
-        `UPDATE ${table} SET permissions=permissions || '["approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3`,
+        `UPDATE ${table} SET permissions=permissions || '["approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3`,
         [f.workspaceId, f.projectId, actor.principalId],
       );
     const approver = currentQaCommandAuthority(f.source, f, actor, "INTERNAL");
     await expect(approval.approve(authority, f.workItemId, command.approvalId!)).rejects.toThrow();
     await f.source.query(
-      "UPDATE role_assignments SET role_key='qa-executor',row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3",
+      "UPDATE role_assignments SET role_key='qa-executor',row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3",
       [f.workspaceId, f.projectId, actor.principalId],
     );
     await expect(approval.approve(approver, f.workItemId, command.approvalId!)).rejects.toThrow(
       "QA_COMPLETION_APPROVAL_DENIED",
     );
     await f.source.query(
-      "UPDATE role_assignments SET role_key='qa-lead',row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3",
+      "UPDATE role_assignments SET role_key='qa-lead',row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3",
       [f.workspaceId, f.projectId, actor.principalId],
     );
     await f.source.query("UPDATE operational_bindings SET freshness_state='STALE' WHERE id=$1", [
@@ -432,7 +432,7 @@ describe.each(POSTGRES_TEST_IMAGES)("completion publication/approval %s", (postg
     ).actor;
     for (const table of ["role_assignments", "project_entitlements"])
       await f.source.query(
-        `UPDATE ${table} SET permissions=permissions || '["approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3`,
+        `UPDATE ${table} SET permissions=permissions || '["approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3`,
         [f.workspaceId, f.projectId, actor.principalId],
       );
     await approval.approve(

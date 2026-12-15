@@ -8,9 +8,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { startCorporateQaHost } from "../../../apps/api/src/corporate-host.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
-import { finalizeWorkspaceIdentityPolicy, workspaceIdentityPolicyDocument } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import {
+  finalizeWorkspaceIdentityPolicy,
+  workspaceIdentityPolicyDocument,
+} from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { runtimePersistence } from "../../../packages/runtime-composition/src/pilot/composition.ts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
+import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
@@ -22,7 +28,11 @@ vi.mock("node:dns/promises", async (importOriginal) => {
     lookup: async (hostname: string, options: { all: true; verbatim: true }) =>
       hostname === "sso.sberdevices.ru"
         ? [{ address: "192.0.2.1", family: 4 }]
-        : await original.lookup(hostname, options),
+        : hostname === "tasks.sberdevices.ru"
+          ? [{ address: "10.135.255.197", family: 4 }]
+          : hostname === "vault.dev.sberdevices.ru"
+            ? [{ address: "172.18.0.143", family: 4 }]
+            : await original.lookup(hostname, options),
   };
 });
 
@@ -44,10 +54,18 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         });
         const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
         const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
-        await fixture.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')", [workspaceId]);
-        await fixture.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
+        await fixture.source.query(
+          "INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')",
+          [workspaceId],
+        );
+        await fixture.source.query(
+          "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')",
+          [projectId, workspaceId],
+        );
 
-        const original = loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+        const original = loadWorkspaceInstallationConfig({
+          AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+        });
         const issuer = "https://sso.sberdevices.ru/realms/sberdevices";
         const browser = "https://workflow-platform.dev.sberdevices.ru";
         const validUntil = new Date(Date.now() + 3_600_000).toISOString();
@@ -57,18 +75,34 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           deadlineMs: original.network.deadlineMs,
           maximumRequestBytes: original.network.maximumRequestBytes,
           maximumResponseBytes: original.network.maximumResponseBytes,
-          endpoints: [{
-            origin: "https://sso.sberdevices.ru",
-            addressRanges: ["192.0.2.1/32"],
-            routes: [
-              { path: "/realms/sberdevices/protocol/openid-connect/certs", match: "EXACT" as const, methods: ["GET"], queryKeys: [] },
-              { path: "/realms/sberdevices/protocol/openid-connect/token", match: "EXACT" as const, methods: ["POST"], queryKeys: [] },
-            ],
-          }],
+          endpoints: [
+            {
+              origin: "https://sso.sberdevices.ru",
+              addressRanges: ["192.0.2.1/32"],
+              routes: [
+                {
+                  path: "/realms/sberdevices/protocol/openid-connect/certs",
+                  match: "EXACT" as const,
+                  methods: ["GET"],
+                  queryKeys: [],
+                },
+                {
+                  path: "/realms/sberdevices/protocol/openid-connect/token",
+                  match: "EXACT" as const,
+                  methods: ["POST"],
+                  queryKeys: [],
+                },
+              ],
+            },
+          ],
         };
         const workspace = finalizeWorkspaceIdentityPolicy({
           ...original,
-          tokens: { ...original.tokens, issuer, jwksUri: `${issuer}/protocol/openid-connect/certs` },
+          tokens: {
+            ...original.tokens,
+            issuer,
+            jwksUri: `${issuer}/protocol/openid-connect/certs`,
+          },
           session: {
             ...original.session,
             browserOrigin: browser,
@@ -76,7 +110,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             authorizationEndpoint: `${issuer}/protocol/openid-connect/auth`,
             tokenEndpoint: `${issuer}/protocol/openid-connect/token`,
           },
-          network: { ...networkDocument, ref: { id: "qa-workspace-network", version: 1, contentHash: pilotContentHash(networkDocument) as `sha256:${string}` } },
+          network: {
+            ...networkDocument,
+            ref: {
+              id: "qa-workspace-network",
+              version: 1,
+              contentHash: pilotContentHash(networkDocument) as `sha256:${string}`,
+            },
+          },
         });
         const write = (name: string, value: string) => {
           const path = join(directory, name);
@@ -90,9 +131,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
           AWP_WORKSPACE_CONFIG_PATH: workspacePath,
           AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+          AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
           AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
         };
-        const deployment = await publishGeneratedDevRuntime(fixture.source, bootstrapEnv);
+        await publishDevJiraNetworkPolicy(fixture.source, bootstrapEnv);
+        const published = await publishDevJiraConfiguration(fixture.source, bootstrapEnv);
+        const jira = await publishDevJiraProjectBinding(fixture.source, bootstrapEnv, published);
+        const deployment = await publishGeneratedDevRuntime(fixture.source, bootstrapEnv, jira);
         const lines = log.mock.calls.map(([value]) => String(value));
         const output = (name: string) => {
           const prefix = `${name}=`;
@@ -103,7 +148,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         const deploymentOutput = output("AWP_DEPLOYMENT_CONFIG");
         expect(JSON.parse(deploymentOutput) as unknown).toEqual(deployment);
         expect(output("deploymentPolicyHash")).toBe(pilotContentHash(deployment));
-        expect(lines.some((line) => line.startsWith(`DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${validUntil} remainingSeconds=`))).toBe(true);
+        expect(
+          lines.some((line) =>
+            line.startsWith(
+              `DEV_RUNTIME_BOOTSTRAP_VALIDITY validUntil=${validUntil} remainingSeconds=`,
+            ),
+          ),
+        ).toBe(true);
         const environment: Record<string, string | undefined> = {
           ...bootstrapEnv,
           NODE_ENV: "test",
@@ -121,7 +172,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           AWP_IDENTITY_ISSUER: workspace.tokens.issuer,
           AWP_IDENTITY_AUDIENCE: workspace.tokens.audience,
           AWP_RUNTIME_IMAGE_DIGEST: deployment.imageDigest,
-          AWP_SESSION_KEYS_PATH: write("keys.json", JSON.stringify({ [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") })),
+          AWP_SESSION_KEYS_PATH: write(
+            "keys.json",
+            JSON.stringify({ [workspace.encryptionKeyId]: Buffer.alloc(32, 1).toString("base64") }),
+          ),
           AWP_CORPORATE_VAULT_CONFIG_PATH: join(directory, "absent-vault.json"),
           AWP_CORPORATE_SIGNING_CONFIG_PATH: join(directory, "absent-signing.json"),
           AWP_CORPORATE_QA_CONFIG_PATH: write("qa.json", output("CORPORATE_QA_CONFIG")),
@@ -138,8 +192,17 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         app = await startCorporateQaHost();
         const response = await fetch(`${await app.getUrl()}/health/ready`);
         expect(response.status).toBe(200);
-        expect(await response.json()).toMatchObject({ providers: { jira: "NOT_CONFIGURED", mattermost: "NOT_CONFIGURED", gitlab: "NOT_CONFIGURED", signing: "NOT_CONFIGURED" } });
-        expect(log).toHaveBeenCalledWith("AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=NOT_CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED");
+        expect(await response.json()).toMatchObject({
+          providers: {
+            jira: "CONFIGURED",
+            mattermost: "NOT_CONFIGURED",
+            gitlab: "NOT_CONFIGURED",
+            signing: "NOT_CONFIGURED",
+          },
+        });
+        expect(log).toHaveBeenCalledWith(
+          "AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED",
+        );
         expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
         await app.close();
         app = undefined;
@@ -148,34 +211,51 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         vi.stubEnv("AWP_CORPORATE_QA_CONFIG_PATH", undefined);
         vi.stubEnv("AWP_CORPORATE_AGENT_CONFIG_PATH", undefined);
         const source = fixture.source;
-        const policies = async () => await source.query(
-          "SELECT kind,configuration_id,version,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 ORDER BY kind,configuration_id,version",
-          [workspaceId],
-        ) as { kind: string; configuration_id: string; version: number; content_hash: string; semantic_body: unknown }[];
+        const policies = async () =>
+          (await source.query(
+            "SELECT kind,configuration_id,version,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 ORDER BY kind,configuration_id,version",
+            [workspaceId],
+          )) as {
+            kind: string;
+            configuration_id: string;
+            version: number;
+            content_hash: string;
+            semantic_body: unknown;
+          }[];
         const originalPolicies = await policies();
-        expect(originalPolicies).toHaveLength(9);
+        expect(originalPolicies).toHaveLength(17);
         const digestB = `sha256:${"b".repeat(64)}`;
         for (const [digest, version] of [
           [bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST, 1],
           [bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST, 1],
           [digestB, 2],
         ] as const) {
-          const current = await publishGeneratedDevRuntime(source, { ...bootstrapEnv, AWP_RUNTIME_IMAGE_DIGEST: digest });
+          const current = await publishGeneratedDevRuntime(
+            source,
+            { ...bootstrapEnv, AWP_RUNTIME_IMAGE_DIGEST: digest },
+            jira,
+          );
           expect(current.version).toBe(version);
           expect(current.imageDigest).toBe(digest);
           expect(current.identityPolicyRef).toEqual(workspace.session.policyRef);
-          expect(current.identityPolicyRef.contentHash).toBe(pilotContentHash(workspaceIdentityPolicyDocument(workspace)));
+          expect(current.identityPolicyRef.contentHash).toBe(
+            pilotContentHash(workspaceIdentityPolicyDocument(workspace)),
+          );
           expect(await policies()).toEqual(originalPolicies);
-          const revisions = await source.query(
+          const revisions = (await source.query(
             "SELECT version FROM pilot_record_revisions WHERE workspace_id=$1 AND project_id=$2 AND kind='DEPLOYMENT' ORDER BY version",
             [workspaceId, projectId],
-          ) as { version: number }[];
-          expect(revisions.map((revision) => revision.version)).toEqual(version === 1 ? [1] : [1, 2]);
+          )) as { version: number }[];
+          expect(revisions.map((revision) => revision.version)).toEqual(
+            version === 1 ? [1] : [1, 2],
+          );
           vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", digest);
           log.mockClear();
           app = await startCorporateQaHost();
           expect((await fetch(`${await app.getUrl()}/health/ready`)).status).toBe(200);
-          expect(log).toHaveBeenCalledWith(`source=DB digest=${digest} deploymentId=${deployment.deploymentId} version=${version}`);
+          expect(log).toHaveBeenCalledWith(
+            `source=DB digest=${digest} deploymentId=${deployment.deploymentId} version=${version}`,
+          );
           await app.close();
           app = undefined;
         }

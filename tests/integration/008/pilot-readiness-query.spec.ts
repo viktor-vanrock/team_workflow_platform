@@ -85,7 +85,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         try {
           for (const table of ["role_assignments", "project_entitlements"])
             await f.source.query(
-              `UPDATE ${table} SET permissions=permissions || '["pilot.health.read","pilot.readiness.read"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3`,
+              `UPDATE ${table} SET permissions=permissions || '["pilot.health.read","pilot.readiness.read"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3`,
               [f.workspaceId, f.projectId, us3Actor.principalId],
             );
           await f.source.query(
@@ -235,7 +235,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             await f.source.query("SELECT gate_result_id FROM project_onboarding_gate_results"),
           ).toHaveLength(4);
           await f.source.query(
-            "UPDATE role_assignments SET revoked_at=now(),row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3",
+            "UPDATE role_assignments SET revoked_at=now(),row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3",
             [f.workspaceId, f.projectId, us3Actor.principalId],
           );
           await expect(query.readiness(authority, deploymentId)).rejects.toThrow(
