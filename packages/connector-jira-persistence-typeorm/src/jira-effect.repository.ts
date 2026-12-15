@@ -457,6 +457,20 @@ export class JiraEffectRepository {
     return effectRecord(rows[0]);
   }
 
+  async markCreateOutcomeUnknown(claim: JiraEffectClaim, now: Date): Promise<void> {
+    assertClaimInput(claim, now);
+    const rows = mutationRows(await this.source.query(
+      `UPDATE jira_effect_reconciliations SET state='AMBIGUOUS',updated_at=$2
+       WHERE effect_id=$1 AND state='EFFECT_IN_PROGRESS' AND invocation_started_at IS NOT NULL
+         AND lease_owner=$3 AND lease_token=$4::bigint AND lease_until>$2 RETURNING effect_id`,
+      [claim.effectId, now, claim.owner, claim.token],
+    ));
+    if (!rows[0]) {
+      await this.assertClaim(claim, now);
+      throw new Error("JIRA_EFFECT_STATE_CONFLICT");
+    }
+  }
+
   async recordCreated(
     claim: JiraEffectClaim,
     externalEntityId: string,

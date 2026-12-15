@@ -36,6 +36,7 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     private readonly delegate: RequestCreatePort,
     private readonly effects: JiraEffectRepository,
     private readonly claim: JiraEffectClaim,
+    private readonly options: Readonly<{ ambiguousOnCreateFailure?: boolean }> = {},
   ) {}
 
   async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
@@ -96,7 +97,14 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     ) {
       throw new Error("JIRA_DRAFT_CREATE_AMBIGUOUS");
     }
-    const created = await this.delegate.create(input);
+    let created: Readonly<{ externalEntityId: string }>;
+    try {
+      created = await this.delegate.create(input);
+    } catch (error) {
+      if (this.options.ambiguousOnCreateFailure)
+        await this.effects.markCreateOutcomeUnknown(this.claim, new Date());
+      throw error;
+    }
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
     return created;
   }
