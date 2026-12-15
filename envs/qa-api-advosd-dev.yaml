@@ -79,6 +79,7 @@ podAnnotations:
     {{- with secret "rndml/team-workflow-platform/workspace" -}}
     {{ .Data.data.QA_ACCOUNT_INVENTORY }}
     {{- end -}}
+qaApiBootstrapVaultCidrs: "172.18.0.143/32"
 qaApiBootstrapPodAnnotations:
   vault.hashicorp.com/agent-inject: "true"
   vault.hashicorp.com/agent-pre-populate-only: "true"

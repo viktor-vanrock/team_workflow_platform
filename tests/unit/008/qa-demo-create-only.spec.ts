@@ -4,6 +4,7 @@ import {
   assertDemoBindingStrategy,
   demoCreateOnlyActive,
 } from "../../../apps/api/src/extensions/onboarding/demo-create-only.ts";
+import { isCurrentPublishedDemoBinding } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import {
   qaValidationCapabilityRequirementSetV2,
   qaValidationCapabilityRequirementSetV3,
@@ -31,6 +32,12 @@ const binding = {
 };
 
 describe("dev create-only QA", () => {
+  it("only revalidates the current published demo binding", () => {
+    expect(isCurrentPublishedDemoBinding("PUBLISHED", 2, 2, true)).toBe(true);
+    expect(isCurrentPublishedDemoBinding("PUBLISHED", 2, 2, false)).toBe(false);
+    expect(isCurrentPublishedDemoBinding("PUBLISHED", 1, 2, true)).toBe(false);
+    expect(isCurrentPublishedDemoBinding("RETIRED", 2, 2, true)).toBe(false);
+  });
   it("keeps the old definition unchanged and enables only create in the new one", () => {
     const operations = (
       definition:

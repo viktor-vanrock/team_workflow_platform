@@ -81,6 +81,9 @@ describe("corporate provider probes", () => {
     if (mismatched) await expect(result).rejects.toThrow("CORPORATE_PROBE_PROJECT_MISMATCH");
     else {
       await expect(result).resolves.toEqual({ status: "AVAILABLE", safeIssueCodes: [] });
+      await expect(
+        observe({ ...target, operation: "request.read" } as never, new AbortController().signal),
+      ).resolves.toEqual({ status: "AVAILABLE", safeIssueCodes: [] });
       for (const operation of ["request.transition", "defect.create"])
         await expect(
           observe({ ...target, operation } as never, new AbortController().signal),
@@ -94,9 +97,26 @@ describe("corporate provider probes", () => {
           .filter((path) => path.includes("mypermissions")),
       ).toEqual([
         expect.stringContaining("BROWSE_PROJECTS%2CCREATE_ISSUES"),
+        expect.stringMatching(/permissions=BROWSE_PROJECTS$/u),
         expect.stringContaining("BROWSE_PROJECTS%2CTRANSITION_ISSUES"),
         expect.stringContaining("BROWSE_PROJECTS%2CCREATE_ISSUES%2CADD_COMMENTS"),
       ]);
+      request.mockImplementation(async (input) => ({
+        json: async () =>
+          input.path.includes("mypermissions")
+            ? {
+                permissions: {
+                  BROWSE_PROJECTS: { havePermission: false },
+                  CREATE_ISSUES: { havePermission: true },
+                  TRANSITION_ISSUES: { havePermission: false },
+                  ADD_COMMENTS: { havePermission: false },
+                },
+              }
+            : providerProject,
+      }));
+      await expect(
+        observe({ ...target, operation: "request.read" } as never, new AbortController().signal),
+      ).resolves.toEqual({ status: "UNAVAILABLE", safeIssueCodes: ["PROVIDER_PERMISSION_DENIED"] });
     }
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({ method: "GET", path: "/rest/api/2/project/RNDB2C" }),

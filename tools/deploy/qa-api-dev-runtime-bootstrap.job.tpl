@@ -44,6 +44,8 @@ spec:
               value: dev
             - name: AWP_QA_WITHOUT_PROVIDERS_DEV
               value: "true"
+            - name: AWP_DEV_BOOTSTRAP_VAULT_CIDRS
+              value: {{ required "qaApiBootstrapVaultCidrs" .Values.qaApiBootstrapVaultCidrs | quote }}
             - name: AWP_WORKSPACE_CONFIG_PATH
               value: /vault/secrets/workspace_config
             - name: AWP_WORKSPACE_DATABASE_URL_FILE

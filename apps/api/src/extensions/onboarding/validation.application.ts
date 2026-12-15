@@ -21,6 +21,8 @@ import { ProjectBindingRepository } from "@awp/platform-persistence-typeorm";
 import {
   acceptBindingFunctionally,
   type CapabilityProbeRequest,
+  devQaProjectId,
+  devQaWorkspaceId,
   type RequestedProbeTarget,
 } from "@awp/runtime-composition";
 
@@ -55,6 +57,14 @@ import {
 } from "./durable-http.ts";
 
 export const VALIDATION_HTTP_APPLICATION = "VALIDATION_HTTP_APPLICATION";
+export function isCurrentPublishedDemoBinding(
+  status: string,
+  currentVersion: number | null,
+  targetVersion: number,
+  demoActive: boolean,
+): boolean {
+  return status === "PUBLISHED" && currentVersion === targetVersion && demoActive;
+}
 type Document = Record<string, unknown>;
 const document = (v: unknown): Document => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -353,8 +363,19 @@ export class DurableValidationHttpApplication {
           if (Number(head.row_version) !== expectedVersion)
             return reject("BINDING_VERSION_CONFLICT", 409);
           const binding = await bindingRevision(manager, request, target);
-          if (!["DRAFT", "VALIDATED"].includes(binding.status))
+          const publishedDemo = isCurrentPublishedDemoBinding(
+            binding.status,
+            head.current_published_version,
+            target.version,
+            binding.status === "PUBLISHED" &&
+              request.workspaceId === devQaWorkspaceId &&
+              request.projectId === devQaProjectId &&
+              (await demoCreateOnlyActive(manager, request.workspaceId)),
+          );
+          if (!["DRAFT", "VALIDATED"].includes(binding.status) && !publishedDemo)
             return reject("BINDING_DRAFT_REQUIRED", 409);
+          if (publishedDemo)
+            await assertDemoBindingStrategy(manager, request.workspaceId, binding.content);
           const issues: ValidationIssue[] = [];
           try {
             await configurationChecks(manager, request, binding);
@@ -396,7 +417,7 @@ export class DurableValidationHttpApplication {
               report.createdAt,
             ],
           );
-          if (report.status === "VALID")
+          if (report.status === "VALID" && !publishedDemo)
             await manager.query(
               "UPDATE project_integration_binding_revisions SET status='VALIDATED' WHERE workspace_id=$1 AND project_id=$2 AND header_id=$3 AND version=$4",
               [request.workspaceId, request.projectId, id, target.version],
@@ -517,7 +538,7 @@ export class DurableValidationHttpApplication {
             validationReportRef,
             ...(probeRequestRef ? { probeRequestRef } : {}),
             outcome: report.status,
-            bindingState: report.status === "VALID" ? "VALIDATED" : binding.status,
+            bindingState: report.status === "VALID" && !publishedDemo ? "VALIDATED" : binding.status,
             resourceVersion: expectedVersion + 1,
             onboardingVersion,
             safeIssueCodes: issues.map((i) => i.code),

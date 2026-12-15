@@ -8,12 +8,39 @@ import { describe, expect, it } from "vitest";
 import { pilotContentHash, validateInputPackage008 } from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
-import { readDevBootstrapSsoCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
+import { devBootstrapVaultEndpoint, readDevBootstrapSsoCidrs, readDevBootstrapVaultCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("requires explicitly configured and valid Vault CIDRs", () => {
+    expect(() => readDevBootstrapVaultCidrs({})).toThrow(
+      "DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED",
+    );
+    for (const value of ["invalid", "10.1.2.3/33", "10.1.2.3/32,10.1.2.3/32"])
+      expect(() => readDevBootstrapVaultCidrs({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: value })).toThrow(
+        "DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_INVALID",
+      );
+    expect(readDevBootstrapVaultCidrs({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "10.1.2.3/32" })).toEqual([
+      "10.1.2.3/32",
+    ]);
+    expect(devBootstrapVaultEndpoint({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" })).toEqual(
+      {
+        origin: "https://vault.dev.sberdevices.ru",
+        addressRanges: ["172.18.0.143/32"],
+        routes: [
+          { path: "/v1/auth/advosd/login", match: "EXACT", methods: ["POST"], queryKeys: [] },
+          {
+            path: "/v1/rndml/data/team-workflow-platform/workspace",
+            match: "EXACT",
+            methods: ["GET"],
+            queryKeys: ["version"],
+          },
+        ],
+      },
+    );
+  });
   it("requires an explicit valid runtime image digest", () => {
     for (const value of [undefined, "", "  "])
       expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");

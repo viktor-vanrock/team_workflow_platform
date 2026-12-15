@@ -117,6 +117,7 @@ export function createCorporateProbeObserver(
         throw new Error("CORPORATE_PROBE_PROJECT_MISMATCH");
       if (labelMarker) {
         const requiredPermissions: Readonly<Record<string, readonly string[]>> = {
+          "request.read": ["BROWSE_PROJECTS"],
           "request.create": ["BROWSE_PROJECTS", "CREATE_ISSUES"],
           "request.transition": ["BROWSE_PROJECTS", "TRANSITION_ISSUES"],
           "defect.create": ["BROWSE_PROJECTS", "CREATE_ISSUES", "ADD_COMMENTS"],

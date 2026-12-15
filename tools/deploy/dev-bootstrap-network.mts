@@ -1,8 +1,31 @@
 import { isIP } from "node:net";
 
 export function readDevBootstrapSsoCidrs(env: NodeJS.ProcessEnv): readonly string[] {
-  const raw = env.AWP_DEV_BOOTSTRAP_SSO_CIDRS;
-  if (!raw?.trim()) throw new Error("DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED");
+  return readCidrs(env.AWP_DEV_BOOTSTRAP_SSO_CIDRS, "SSO");
+}
+
+export function readDevBootstrapVaultCidrs(env: NodeJS.ProcessEnv): readonly string[] {
+  return readCidrs(env.AWP_DEV_BOOTSTRAP_VAULT_CIDRS, "VAULT");
+}
+
+export function devBootstrapVaultEndpoint(env: NodeJS.ProcessEnv) {
+  return {
+    origin: "https://vault.dev.sberdevices.ru",
+    addressRanges: [...readDevBootstrapVaultCidrs(env)].sort(),
+    routes: [
+      { path: "/v1/auth/advosd/login", match: "EXACT" as const, methods: ["POST"], queryKeys: [] },
+      {
+        path: "/v1/rndml/data/team-workflow-platform/workspace",
+        match: "EXACT" as const,
+        methods: ["GET"],
+        queryKeys: ["version"],
+      },
+    ],
+  };
+}
+
+function readCidrs(raw: string | undefined, target: "SSO" | "VAULT"): readonly string[] {
+  if (!raw?.trim()) throw new Error(`DEV_RUNTIME_BOOTSTRAP_${target}_CIDRS_REQUIRED`);
   const cidrs = raw.split(",").map((value) => value.trim());
   if (
     cidrs.length > 64 ||
@@ -20,6 +43,6 @@ export function readDevBootstrapSsoCidrs(env: NodeJS.ProcessEnv): readonly strin
       );
     })
   )
-    throw new Error("DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_INVALID");
+    throw new Error(`DEV_RUNTIME_BOOTSTRAP_${target}_CIDRS_INVALID`);
   return cidrs;
 }
