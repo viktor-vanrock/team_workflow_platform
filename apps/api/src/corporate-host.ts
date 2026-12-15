@@ -248,7 +248,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       )) as { id: string; kind: string }[];
       if (agents.length !== 1 || agents[0]?.kind !== "SERVICE")
         throw new Error("CORPORATE_QA_DEV_SERVICE_IDENTITY_INVALID");
-      generatedConfigs = buildDevQaConfigs(environment.deployment, agents[0].id);
+      generatedConfigs = buildDevQaConfigs(environment.deployment, agents[0].id, process.env);
     }
     const agentConfig = generatedConfigs
       ? parseCorporateAgentConfig(generatedConfigs.agentConfig, environment)
