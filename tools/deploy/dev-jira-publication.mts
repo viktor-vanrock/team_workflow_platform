@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
+import { designContractRegistry } from "../../packages/platform-contracts/src/index.ts";
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
-import { designContractRegistry } from "../../packages/platform-contracts/src/index.ts";
 import { integrationConfigurationHash } from "../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 import {

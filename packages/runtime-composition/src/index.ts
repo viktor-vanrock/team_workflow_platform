@@ -179,8 +179,10 @@ export * from "./pilot/defect-command-authority.ts";
 export * from "./pilot/defect-publication-configuration.ts";
 export * from "./pilot/defect-publication-runtime.ts";
 export * from "./pilot/deployment-config.ts";
+export * from "./pilot/dev-corporate-vault-config.ts";
 export * from "./pilot/dev-qa-config.ts";
 export * from "./pilot/dev-qa-database.ts";
+export * from "./pilot/dev-qa-jira-refs.ts";
 export * from "./pilot/development-probes.ts";
 export * from "./pilot/development-seed.ts";
 export * from "./pilot/dod-policy.ts";
@@ -279,7 +281,3 @@ export * from "./seed/qa-local-seed.ts";
 export * from "./seed/qa-project-onboarding-local-seed.ts";
 export * from "./worker/contributions.ts";
 export { pilotContentHash, samePilotRef } from "@awp/platform-core";
-
-export * from "./pilot/dev-qa-jira-refs.ts";
-
-export * from "./pilot/dev-corporate-vault-config.ts";

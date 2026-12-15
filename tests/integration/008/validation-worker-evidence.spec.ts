@@ -4,14 +4,15 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { appendOnboarding } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
+import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
 import { authorizeLocalQaApi } from "../../../apps/api/src/local/local-qa-authorization.ts";
 import { createOnboardingRevision } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { createRequestedCapabilityProbeWorker } from "../../../packages/runtime-composition/src/onboarding/requested-probe-worker.ts";
 import { TypeOrmCorporateConnectorAuthority } from "../../../packages/runtime-composition/src/pilot/connector-authority.ts";
 import { createCorporateProbeAuthorization } from "../../../packages/runtime-composition/src/pilot/corporate-probe-authority.ts";
 import { createCorporateProbeObserver } from "../../../packages/runtime-composition/src/pilot/corporate-probe-observer.ts";
@@ -19,17 +20,15 @@ import { PublishedDeploymentReferences } from "../../../packages/runtime-composi
 import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/local-seed.ts";
 import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
-import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
+import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
 import { localQaTestRequest } from "../../support/008-qa-request.ts";
+import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 afterEach(() => vi.unstubAllEnvs());
-
-import { createRequestedCapabilityProbeWorker } from "../../../packages/runtime-composition/src/onboarding/requested-probe-worker.ts";
-import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
-import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "validation to worker evidence",

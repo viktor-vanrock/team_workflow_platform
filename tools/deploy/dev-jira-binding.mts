@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+
 import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
@@ -52,7 +53,7 @@ export async function publishDevJiraProjectBinding(
       const rows = (await manager.query(
         `SELECT r.content FROM ${table}_headers h JOIN ${table}_revisions r ON r.workspace_id=h.workspace_id AND r.header_id=h.id AND r.version=h.current_published_version WHERE h.workspace_id=$1 AND h.id=$2 AND r.version=$3 AND r.content_hash=$4 AND r.status='PUBLISHED' FOR SHARE OF h`,
         [devBootstrapWorkspaceId, ref.id, ref.version, ref.contentHash],
-      )) as { content: Record<string, any> }[];
+      )) as { content: Record<string, unknown> & { createdBy?: string; endpoint?: string; connectionRef?: { id?: string; version?: number }; mappingRef?: unknown; profileConfiguration?: { value?: { projectDiscriminatorStrategy?: string } }; capabilityConfigurations?: { capabilityKey: string; exactContractVersion: string; operations?: { operation: string }[]; externalScope: unknown }[] } }[];
       if (
         rows.length !== 1 ||
         rows[0]!.content.createdBy !== actor ||
@@ -72,17 +73,17 @@ export async function publishDevJiraProjectBinding(
       connection.endpoint !== "https://tasks.sberdevices.ru"
     )
       throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
-    const capabilities = profile.capabilityConfigurations as Record<string, any>[];
+    const capabilities = profile.capabilityConfigurations;
     const capability = capabilities?.find(
       (item) =>
         item.capabilityKey === "operational-work-item" && item.exactContractVersion === "1.0.0",
     );
     if (
       !capability ||
-      capabilities.length !== 1 ||
+      capabilities?.length !== 1 ||
       capability.operations?.length !== 2 ||
       !["request.create", "request.read"].every((operation) =>
-        capability.operations.some((item: { operation: string }) => item.operation === operation),
+        capability.operations?.some((item: { operation: string }) => item.operation === operation) === true,
       )
     )
       throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
@@ -107,7 +108,7 @@ export async function publishDevJiraProjectBinding(
     const rows = (await manager.query(
       "SELECT h.id,h.key,h.project_id,h.current_published_version,r.status,r.content,r.content_hash FROM project_integration_binding_headers h LEFT JOIN project_integration_binding_revisions r ON r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.version=1 WHERE h.workspace_id=$1 AND (h.id=$2 OR (h.project_id=$3 AND h.key=$4)) FOR UPDATE OF h",
       [devBootstrapWorkspaceId, bindingId, devBootstrapProjectId, bindingKey],
-    )) as Record<string, any>[];
+    )) as { id: string; key: string; project_id: string; current_published_version: number; status: string; content_hash: string; content: Record<string, unknown> & { createdBy?: string } }[];
     if (rows.length) {
       const row = rows[0]!;
       if (
@@ -213,7 +214,7 @@ export async function publishDevJiraProjectBinding(
     const heads = (await manager.query(
       "SELECT current_version,current_hash,state,kind FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
       [devBootstrapWorkspaceId, runtimeRef.id],
-    )) as Record<string, any>[];
+    )) as { current_version: number; current_hash: string; state: string; kind: string }[];
     if (heads.length) {
       const head = heads[0]!;
       if (

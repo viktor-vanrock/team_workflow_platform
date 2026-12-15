@@ -7,17 +7,17 @@ import { describe, expect, it } from "vitest";
 import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
-import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
 import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
-import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
-import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
-import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
+import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
 import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
+import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
   devJiraPublicationReady,
   publishDevJiraConfiguration,
 } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
@@ -146,18 +146,19 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             properties: {},
             additionalProperties: false,
           });
-          const [profile] = await fixture.source.query(
+          const [profile] = (await fixture.source.query(
             "SELECT version,content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2",
             [workspaceId, published.profile.id],
-          );
+          )) as { version: number; content: { profileConfiguration: { schemaRef: unknown; value: { transitionMappings: unknown; createJqlScope: { contentHash: string }; transitionInputSchemaRef: unknown; concurrency: { safetyEvidenceRef: unknown; riskAcceptanceRef: unknown } } }; capabilityConfigurations: { operations: { operation: string }[] }[] } }[];
           expect(published.profile.version).toBe(1);
+          if (!profile) throw new Error("DEMO_PROFILE_REQUIRED");
           expect(profile.version).toBe(1);
           expect(profile.content.profileConfiguration.schemaRef).toMatchObject({
             id: "urn:awp:schemas:jira:qa-request-profile:v2",
             version: 2,
           });
           expect(
-            profile.content.capabilityConfigurations[0].operations.map(
+            profile.content.capabilityConfigurations[0]!.operations.map(
               (operation: { operation: string }) => operation.operation,
             ),
           ).toEqual(["request.create", "request.read"]);

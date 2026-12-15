@@ -1,8 +1,9 @@
 import type { DataSource } from "typeorm";
 
-import { pilotContentHash } from "../../../platform-core/src/index.ts";
-import { devBootstrapJiraEndpoint } from "./dev-jira-network.ts";
+import { pilotContentHash } from "@awp/platform-core";
+
 import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devBootstrapJiraEndpoint } from "./dev-jira-network.ts";
 import { loadDevQaJiraRefs } from "./dev-qa-jira-refs.ts";
 
 export const devVaultFields = Object.freeze({

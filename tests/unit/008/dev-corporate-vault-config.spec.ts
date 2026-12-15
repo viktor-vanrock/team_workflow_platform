@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
 import {
-  generateDevCorporateVaultConfig,
   devVaultFields,
+  generateDevCorporateVaultConfig,
 } from "../../../tools/deploy/dev-corporate-vault-config.mts";
 
 const ref = (id: string) => ({ id, version: 1, contentHash: `sha256:${"a".repeat(64)}` as const });

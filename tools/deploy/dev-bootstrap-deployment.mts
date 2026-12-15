@@ -7,8 +7,8 @@ import {
   generateDevBootstrapPolicies,
 } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
-import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
+import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();

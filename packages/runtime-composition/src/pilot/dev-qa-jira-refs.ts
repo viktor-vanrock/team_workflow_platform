@@ -1,5 +1,6 @@
 import type { DataSource } from "typeorm";
 
+import { qaAggregateSnapshotHash } from "@awp/competency-qa/node";
 import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
@@ -96,7 +97,6 @@ export async function loadDevQaPublishedPins(
   const refs = await loadDevQaJiraRefs(source, deployment, env);
   const { resolvePublishedQaProjectConfiguration } =
     await import("../jira/qa-local-project-configuration.ts");
-  const { qaAggregateSnapshotHash } = await import("@awp/competency-qa/node");
   const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
   const selected = await resolvePublishedQaProjectConfiguration(source, scope);
   if (

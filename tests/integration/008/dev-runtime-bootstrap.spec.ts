@@ -23,10 +23,10 @@ import {
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { loadDevQaDeployment } from "../../../packages/runtime-composition/src/pilot/dev-qa-database.ts";
+import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
-import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
-import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import {
   publishDevRuntimeBundle,
   publishGeneratedDevRuntime,

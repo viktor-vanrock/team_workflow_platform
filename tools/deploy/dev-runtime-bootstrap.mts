@@ -21,16 +21,16 @@ import {
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
-import { ensureDevJiraConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
-import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
+import { ensureDevJiraConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
+import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
+import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
+import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
-import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
-import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+
 import type { DataSource } from "typeorm";
 
 import {
@@ -8,9 +9,9 @@ import {
   qaAggregateSnapshotHash,
   type QaHumanActor,
 } from "../../packages/competency-qa/src/node.ts";
-import { compiledQaDodPolicyRefs } from "../../packages/runtime-composition/src/pilot/dod-policy.ts";
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { compiledQaDodPolicyRefs } from "../../packages/runtime-composition/src/pilot/dod-policy.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 
 const workspaceId = devBootstrapWorkspaceId;
