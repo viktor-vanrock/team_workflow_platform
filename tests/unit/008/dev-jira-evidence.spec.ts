@@ -25,6 +25,7 @@ describe("dev Jira probe pending", () => {
     });
     const sql = source.query.mock.calls[0]![0] as string;
     expect(sql).toContain("ORDER BY created_at DESC,id DESC LIMIT 1");
+    expect(sql).toContain("binding_ref->>'id'=$3::text");
     expect(sql).toContain("validation_report_ref->>'id'=report.id::text");
     expect(sql).toContain("binding_ref->>'contentHash'=report.content_hash");
     expect(sql).toContain("probe.status='AVAILABLE'");

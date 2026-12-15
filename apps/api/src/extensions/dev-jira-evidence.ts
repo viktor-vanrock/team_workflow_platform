@@ -23,7 +23,7 @@ export async function assertDevJiraEvidenceExists(
        ORDER BY created_at DESC,id DESC LIMIT 1
      ) report JOIN LATERAL (
        SELECT status,valid_until FROM capability_probe_results
-       WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3
+       WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3::text
          AND logical_role='QA_REQUEST_AUTHORITY' AND capability_key='operational-work-item'
          AND operation='request.create' AND validation_report_ref->>'id'=report.id::text
          AND binding_ref->>'contentHash'=report.content_hash
