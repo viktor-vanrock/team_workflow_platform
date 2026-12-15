@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createCorporateJiraCreateObservationAuthority } from "../../../packages/runtime-composition/src/jira/corporate-create-observation.ts";
 import {
@@ -11,10 +11,12 @@ const draftId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const principalId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const ref = { id: "ref", version: 1 };
 
-function fixture() {
+function fixture(demo = false) {
+  const actualWorkspaceId = demo ? "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" : "workspace";
+  const actualProjectId = demo ? "014a1180-bd9d-4904-9b77-91e917967aaa" : projectId;
   const command = {
-    workspaceId: "workspace",
-    projectId,
+    workspaceId: actualWorkspaceId,
+    projectId: actualProjectId,
     actor: { kind: "HUMAN", principalId },
     source: { intakeDraftId: draftId },
   };
@@ -41,7 +43,7 @@ function fixture() {
   };
   const fields = {
     project: { id: "20803" },
-    labels: [`awp-p-${projectId}`, `awp-${draftId}`],
+    labels: [`awp-p-${actualProjectId}`, `awp-${draftId}`],
     reporter: { name: "tuz_rndml_awp" },
     status: { id: "1", name: "Открыт" },
     updated: "2026-01-01T00:00:00Z",
@@ -56,8 +58,9 @@ function fixture() {
       {
         binding: {
           provider: "JIRA",
-          workspaceId: "workspace",
-          projectId,
+          workspaceId: actualWorkspaceId,
+          projectId: actualProjectId,
+          endpoint: "https://tasks.sberdevices.ru",
           ref,
           profileRef: ref,
           connectionRef: ref,
@@ -72,7 +75,24 @@ function fixture() {
   return { fields, read, request, source, pins };
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe("Jira DC create read-back", () => {
+  it.each([
+    ["NON_PROD", "dev", true],
+    ["PROD", "dev", false],
+    ["NON_PROD", "prod", false],
+  ])(
+    "exposes the demo issue URL only with both flags (%s, %s)",
+    async (environment, superadmin, expected) => {
+      vi.stubEnv("AWP_ENVIRONMENT", environment);
+      vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", superadmin);
+      const result = await fixture(true).read();
+      expect(result.externalWebUrl).toBe(
+        expected ? "https://tasks.sberdevices.ru/browse/RNDB2C-1" : undefined,
+      );
+    },
+  );
   it("checks all labels, reporter and stored draft author", async () => {
     const { read, request } = fixture();
     const result = await read();

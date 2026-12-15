@@ -775,6 +775,27 @@ export class QaPackController {
         throw new NotFoundException("QA_DRAFT_NOT_FOUND");
       }
     }
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      workspaceId === "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" &&
+      projectId === "014a1180-bd9d-4904-9b77-91e917967aaa" &&
+      typeof status.work_item_id === "string"
+    ) {
+      const links = (await this.source.query(
+        `SELECT p.external_web_url FROM operational_bindings b
+         JOIN operational_projection_revisions p ON p.id=b.current_projection_revision_id
+           AND p.workspace_id=b.workspace_id AND p.project_id=b.project_id AND p.binding_id=b.id
+         WHERE b.workspace_id=$1 AND b.project_id=$2 AND b.work_item_id=$3`,
+        [workspaceId, projectId, status.work_item_id],
+      )) as readonly { external_web_url: string | null }[];
+      const url = links.length === 1 ? links[0]!.external_web_url : null;
+      if (
+        typeof url === "string" &&
+        /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(url)
+      )
+        return { ...status, external_web_url: url };
+    }
     return status;
   }
 

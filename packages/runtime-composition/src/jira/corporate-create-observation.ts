@@ -4,6 +4,8 @@ import type { DataSource } from "typeorm";
 
 import type { JiraIssueRead } from "@awp/connector-jira";
 
+import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
+import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import {
@@ -139,9 +141,20 @@ export function createCorporateJiraCreateObservationAuthority(
       });
       if (observation.normalizedStatus !== "NEW")
         throw new Error("CORPORATE_JIRA_CREATE_STATUS_MISMATCH");
+      const demoIssueUrl =
+        labelStrategy &&
+        devJiraOnlyWorker({ component: "worker", env: process.env }) &&
+        command.workspaceId === devQaWorkspaceId &&
+        command.projectId === devQaProjectId &&
+        grants[0]!.binding.endpoint === "https://tasks.sberdevices.ru" &&
+        typeof raw.key === "string" &&
+        /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(raw.key)
+          ? `https://tasks.sberdevices.ru/browse/${raw.key}`
+          : undefined;
       return labelStrategy
         ? Object.freeze({
             ...observation,
+            ...(demoIssueUrl ? { externalWebUrl: demoIssueUrl } : {}),
             requester: {
               ...observation.requester,
               canonicalPrincipalId: command.actor.principalId,
