@@ -11,7 +11,6 @@ import {
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
-import { qaValidationCapabilityRequirementSetV1 } from "../../../packages/competency-qa/src/node.ts";
 import { createOnboardingRevision } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
@@ -39,12 +38,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
     it.each(POSTGRES_TEST_IMAGES)(
       "persists create evidence only after the worker processes validation on %s",
       async (image) => {
-        const fixture = await startBindingHttpFixture(image);
+        const fixture = await startBindingHttpFixture(image, "SHADOW", {
+          validationCapability: true,
+        });
         try {
-          await fixture.source.query(
-            "UPDATE qa_project_context_revisions_v2 SET policy_refs=jsonb_set(policy_refs, '{capabilityRequirementSetRef}', $2::jsonb) WHERE context_id=$1",
-            [fixture.contextId, JSON.stringify(qaValidationCapabilityRequirementSetV1.ref)],
-          );
           const binding = await fixture.coreDraft();
           const response = await fixture.send(
             `bindings/${binding.id}/validate`,

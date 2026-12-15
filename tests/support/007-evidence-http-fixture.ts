@@ -12,6 +12,7 @@ import {
   evidenceContentHash,
   type QaEvidenceManifestRevisionV2,
 } from "../../packages/competency-qa/src/index.ts";
+import { qaValidationCapabilityRequirementSetV1 } from "../../packages/competency-qa/src/node.ts";
 import { OfflineSchemaRegistry } from "../../packages/platform-contracts/src/index.ts";
 import { createPlatformDataSource } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { startPostgres } from "../../packages/platform-testkit/src/postgres.ts";
@@ -27,7 +28,7 @@ import { runQaLocalSeed } from "../../packages/runtime-composition/src/seed/qa-l
 
 export async function startEvidenceHttpFixture(
   image: string,
-  options: Readonly<{ tamperSignature?: boolean }> = {},
+  options: Readonly<{ tamperSignature?: boolean; validationCapability?: boolean }> = {},
 ) {
   Object.assign(process.env, {
     AWP_RUNTIME_PROFILE: "test",
@@ -77,6 +78,7 @@ export async function seedEvidenceHttpProject(
   classification: "INTERNAL" | "RESTRICTED",
   options: Readonly<{
     tamperSignature?: boolean;
+    validationCapability?: boolean;
     principalId?: string;
     workTypeId?: string;
     crypto?: (scope: { workspaceId: string; projectId: string }) => EvidenceCrypto;
@@ -271,12 +273,17 @@ export async function seedEvidenceHttpProject(
     "SELECT context_id FROM qa_project_context_headers_v2 WHERE workspace_id=$1 AND project_id=$2",
     [scope.workspaceId, scope.projectId],
   )) as { context_id: string }[];
-  const evidencePolicies = options.crypto
-    ? {
-        redactionPolicyRef: crypto(scope).redactionPolicyRef,
-        exportPolicyRef: crypto(scope).exportPolicyRef,
-      }
-    : localEvidencePolicies;
+  const evidencePolicies = {
+    ...(options.validationCapability
+      ? { capabilityRequirementSetRef: qaValidationCapabilityRequirementSetV1.ref }
+      : {}),
+    ...(options.crypto
+      ? {
+          redactionPolicyRef: crypto(scope).redactionPolicyRef,
+          exportPolicyRef: crypto(scope).exportPolicyRef,
+        }
+      : localEvidencePolicies),
+  };
   const contextId = existingContexts[0]?.context_id ?? randomUUID(),
     context = {
       ...scope,

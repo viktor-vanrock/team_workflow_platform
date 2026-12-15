@@ -424,7 +424,12 @@ async function fixture(
       maximumResponseBytes: 4096,
       endpoints: [
         ...endpoints
-          .filter((value) => !["browser", "callback", "jira", "vault"].includes(value.purpose))
+          .filter(
+            (value) =>
+              !["browser", "callback", ...(withJira ? ["jira", "vault"] : [])].includes(
+                value.purpose,
+              ),
+          )
           .map((value) => ({
             origin: value.allowedOrigin,
             addressRanges: ["10.42.0.0/24"],
@@ -473,7 +478,11 @@ async function fixture(
       withoutProviders
         ? {
             component: "api",
-            env: { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+            env: {
+              AWP_ENVIRONMENT: "NON_PROD",
+              AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+              AWP_SUPERADMIN_ENVIRONMENT: "dev",
+            },
           }
         : {},
     );

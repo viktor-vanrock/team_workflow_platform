@@ -79,9 +79,12 @@ class BindingJourneyModule {}
 export async function startBindingHttpFixture(
   image: string,
   stage: "SHADOW" | "PILOT_ACTIVE" = "SHADOW",
-  options: { globalProblemFilter?: boolean } = {},
+  options: { globalProblemFilter?: boolean; validationCapability?: boolean } = {},
 ) {
-  const f = await startProjectOperationsFixture(image, { stage });
+  const f = await startProjectOperationsFixture(image, {
+    stage,
+    validationCapability: options.validationCapability ?? false,
+  });
   let app: NestExpressApplication | undefined,
     origin = "";
   const errors: string[] = [];

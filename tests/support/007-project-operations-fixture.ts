@@ -17,9 +17,11 @@ import { startEvidenceHttpFixture } from "./007-evidence-http-fixture.ts";
 
 export async function startProjectOperationsFixture(
   image: string,
-  options: { stage?: "SHADOW" | "PILOT_ACTIVE" } = {},
+  options: { stage?: "SHADOW" | "PILOT_ACTIVE"; validationCapability?: boolean } = {},
 ) {
-  const f = await startEvidenceHttpFixture(image);
+  const f = await startEvidenceHttpFixture(image, {
+    validationCapability: options.validationCapability ?? false,
+  });
   try {
     const scope = f.scope,
       now = new Date().toISOString(),
