@@ -70,6 +70,8 @@ export async function loadDevQaJiraRefs(
   } catch {
     return fail();
   }
+  if (mappingRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149102" || mappingRef.version !== 1)
+    return fail();
   const mappings = (await source.query(
     `SELECT r.content FROM connector_mapping_headers h JOIN connector_mapping_revisions r
        ON r.workspace_id=h.workspace_id AND r.header_id=h.id AND r.version=h.current_published_version
@@ -83,4 +85,89 @@ export async function loadDevQaJiraRefs(
   )
     return fail();
   return { bindingRef, profileRef, mappingRef, connectionRef };
+}
+
+/** Resolve QA context and policy heads as well as the deployment's connector revisions. */
+export async function loadDevQaPublishedPins(
+  source: DataSource,
+  deployment: DeploymentPolicy,
+  env: NodeJS.ProcessEnv,
+) {
+  const refs = await loadDevQaJiraRefs(source, deployment, env);
+  const { resolvePublishedQaProjectConfiguration } =
+    await import("../jira/qa-local-project-configuration.ts");
+  const { qaAggregateSnapshotHash } = await import("@awp/competency-qa/node");
+  const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
+  const selected = await resolvePublishedQaProjectConfiguration(source, scope);
+  if (
+    selected.bindingRef.id !== refs.bindingRef.id ||
+    selected.bindingRef.version !== refs.bindingRef.version ||
+    selected.profileRef.id !== refs.profileRef.id ||
+    selected.profileRef.version !== refs.profileRef.version ||
+    selected.authorityScopeKey !== "qa.demo"
+  )
+    throw new Error("CORPORATE_QA_DEV_PINS_INVALID");
+  const contexts = (await source.query(
+    `SELECT v.version,v.content_hash,v.content FROM qa_project_contexts h
+     JOIN qa_project_context_versions v ON v.id=h.current_published_version_id AND v.workspace_id=h.workspace_id AND v.project_id=h.project_id
+     WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3`,
+    [scope.workspaceId, scope.projectId, selected.projectContextId],
+  )) as { version: number; content_hash: `sha256:${string}`; content: Record<string, unknown> }[];
+  if (contexts.length !== 1) throw new Error("CORPORATE_QA_DEV_CONTEXT_REQUIRED");
+  const context = contexts[0]!;
+  const riskPolicyRef = context.content.riskReviewPolicyRef as ExactRevisionRef;
+  assertExactRevisionRef(riskPolicyRef);
+  const policies = (await source.query(
+    `SELECT v.content,v.content_hash FROM qa_risk_review_policies h
+     JOIN qa_risk_review_policy_versions v ON v.id=h.current_published_version_id AND v.workspace_id=h.workspace_id AND v.project_id=h.project_id
+     WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3 AND v.version=$4 AND v.content_hash=$5`,
+    [
+      scope.workspaceId,
+      scope.projectId,
+      riskPolicyRef.id,
+      riskPolicyRef.version,
+      riskPolicyRef.contentHash,
+    ],
+  )) as { content: Record<string, unknown>; content_hash: string }[];
+  if (policies.length !== 1) throw new Error("CORPORATE_QA_DEV_RISK_POLICY_REQUIRED");
+  const { contentHash, ...body } = policies[0]!.content;
+  if (
+    contentHash !== riskPolicyRef.contentHash ||
+    qaAggregateSnapshotHash(body as never) !== contentHash ||
+    body.workspaceId !== scope.workspaceId ||
+    body.projectId !== scope.projectId ||
+    body.policyId !== riskPolicyRef.id
+  )
+    throw new Error("CORPORATE_QA_DEV_RISK_POLICY_INVALID");
+  const profiles = (await source.query(
+    `SELECT r.content FROM connector_profile_headers h JOIN connector_profile_revisions r
+     ON r.workspace_id=h.workspace_id AND r.header_id=h.id AND r.version=h.current_published_version
+     WHERE h.workspace_id=$1 AND h.id=$2 AND r.version=$3 AND r.content_hash=$4 AND r.status='PUBLISHED'`,
+    [scope.workspaceId, refs.profileRef.id, refs.profileRef.version, refs.profileRef.contentHash],
+  )) as {
+    content: {
+      profileConfiguration: {
+        value: {
+          project: { id: string };
+          issueType: { id: string };
+          reconciliation: { freshnessTargetSeconds: number };
+        };
+      };
+    };
+  }[];
+  const config = profiles[0]?.content.profileConfiguration?.value;
+  if (!config || profiles.length !== 1) throw new Error("CORPORATE_QA_DEV_PINS_INVALID");
+  return {
+    ...refs,
+    contextRef: {
+      id: selected.projectContextId,
+      version: context.version,
+      contentHash: context.content_hash,
+    },
+    riskPolicyRef,
+    authorityScopeKey: selected.authorityScopeKey,
+    externalProjectId: config.project?.id,
+    externalIssueTypeId: config.issueType?.id,
+    maximumProjectionAgeMs: config.reconciliation?.freshnessTargetSeconds * 1000,
+  };
 }

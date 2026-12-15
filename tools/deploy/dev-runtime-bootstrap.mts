@@ -19,6 +19,7 @@ import {
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
+import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
@@ -469,6 +470,7 @@ export async function publishGeneratedDevRuntime(
     deployment,
     agentPrincipalId,
     env,
+    deployment.connectorBindings.length ? await loadDevQaPublishedPins(source, deployment, env) : undefined,
   );
   console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
   console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);

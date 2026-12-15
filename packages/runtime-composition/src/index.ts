@@ -279,3 +279,5 @@ export * from "./seed/qa-local-seed.ts";
 export * from "./seed/qa-project-onboarding-local-seed.ts";
 export * from "./worker/contributions.ts";
 export { pilotContentHash, samePilotRef } from "@awp/platform-core";
+
+export * from "./pilot/dev-qa-jira-refs.ts";
