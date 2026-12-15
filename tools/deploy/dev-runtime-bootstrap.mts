@@ -19,6 +19,7 @@ import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
+import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -419,6 +420,10 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     source = createWorkspaceInstallationDataSource();
     stage = "DATABASE_CONNECT";
     await source.initialize();
+    if (generate) {
+      stage = "PUBLISH_JIRA_NETWORK";
+      await publishDevJiraNetworkPolicy(source, process.env);
+    }
     stage = "PUBLISH";
     if (generate) await publishGeneratedDevRuntime(source, process.env);
     else await publishDevRuntimeBundle(source, bundle, process.env);
@@ -426,7 +431,7 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
   } catch (error) {
     const message =
       error instanceof Error &&
-      /^(DEV_RUNTIME_BOOTSTRAP_[A-Z_]+|RUNTIME_CONFIGURATION_CONFLICT|PILOT_(VERSION|IMMUTABLE)_CONFLICT)$/u.test(
+      /^(DEV_RUNTIME_BOOTSTRAP_[A-Z_]+|DEV_JIRA_[A-Z_]+|RUNTIME_CONFIGURATION_CONFLICT|PILOT_(VERSION|IMMUTABLE)_CONFLICT)$/u.test(
         error.message,
       )
         ? error.message

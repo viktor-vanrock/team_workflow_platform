@@ -1,0 +1,124 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
+  "dev Jira network publication",
+  () => {
+    it.each(POSTGRES_TEST_IMAGES)(
+      "publishes once with service audit and rejects drift on %s",
+      async (image) => {
+        const fixture = await startUs3DatabaseFixture({ postgresImage: image });
+        const directory = mkdtempSync(join(tmpdir(), "awp-jira-network-"));
+        const path = join(directory, "workspace.json");
+        const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+        const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+        try {
+          await fixture.source.query(
+            "INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')",
+            [workspaceId],
+          );
+          await fixture.source.query(
+            "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')",
+            [projectId, workspaceId],
+          );
+          const original = loadWorkspaceInstallationConfig({
+            AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+          });
+          writeFileSync(
+            path,
+            JSON.stringify(finalizeWorkspaceIdentityPolicy({
+              ...original,
+              network: {
+                ...original.network,
+                validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+              },
+            })),
+          );
+          const env = {
+            AWP_ENVIRONMENT: "NON_PROD",
+            AWP_SUPERADMIN_ENVIRONMENT: "dev",
+            AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+            AWP_WORKSPACE_CONFIG_PATH: path,
+            AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+            AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+          };
+          const ref = await publishDevJiraNetworkPolicy(fixture.source, env);
+          const records = async () =>
+            await fixture.source.query(
+              "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2",
+              [workspaceId, ref.id],
+            );
+          const before = await records();
+          expect(before).toHaveLength(1);
+          expect(before[0].semantic_body.document.endpoints).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                origin: "https://tasks.sberdevices.ru",
+                addressRanges: ["10.135.255.197/32"],
+              }),
+              expect.objectContaining({
+                origin: "https://vault.dev.sberdevices.ru",
+                addressRanges: ["172.18.0.143/32"],
+              }),
+            ]),
+          );
+          expect(await publishDevJiraNetworkPolicy(fixture.source, env)).toEqual(ref);
+          expect(await records()).toEqual(before);
+          const audits = await fixture.source.query(
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap'",
+            [workspaceId],
+          );
+          expect(audits).toHaveLength(1);
+          expect(audits[0]).toMatchObject({
+            actor: { kind: "SERVICE", serviceKey: "dev-runtime-bootstrap" },
+            attributes: { kind: "NETWORK_POLICY", ref },
+          });
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32",
+            }),
+          ).rejects.toThrow("DEV_JIRA_NETWORK_POLICY_CONFLICT");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_SUPERADMIN_ENVIRONMENT: "prod",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_ENVIRONMENT: "PROD",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "192.0.2.3/32",
+            }),
+          ).rejects.toThrow("DEV_JIRA_VAULT_CIDR_INVALID");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED");
+          expect(await records()).toEqual(before);
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+          await stopUs3DatabaseFixture(fixture);
+        }
+      },
+      120_000,
+    );
+  },
+);
