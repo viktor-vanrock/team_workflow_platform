@@ -36,6 +36,21 @@ describe("Jira QA request description", () => {
     });
   });
 
+  it("uses the configured dev browser origin in the Jira request link", () => {
+    const draft = {
+      id: "914a1180-bd9d-4904-9b77-91e917967aaa",
+      authoritativeClassificationKey: "INTERNAL",
+      payload: { schemaVersion: 1 as const, title: "Demo", requestKind: "smoke" as const, requestedClassificationKey: "INTERNAL" },
+    };
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const origin = "https://workflow-platform.dev.sberdevices.ru";
+    const request = qaCreateInputFromDraft(draft, { author: "requester", browserOrigin: origin, projectId });
+    expect(request.awpRequestUrl).toBe(`${origin}/qa/new?project=${projectId}&draft=${draft.id}`);
+    const description = qaJiraRequestDescription(request);
+    expect(description).toContain(`[Открыть запрос|${request.awpRequestUrl}]`);
+    expect(description).not.toContain("localhost");
+  });
+
   it("escapes injected wiki syntax and emits the agreed sections", () => {
     const description = qaJiraRequestDescription(input);
     expect(description).toContain(

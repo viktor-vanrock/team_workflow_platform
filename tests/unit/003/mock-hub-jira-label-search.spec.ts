@@ -5,6 +5,15 @@ import { InMemoryJiraRepository, JiraMockService } from "../../../apps/mock-hub/
 import { JiraScenarioController } from "../../../apps/mock-hub/src/jira/jira-scenarios.ts";
 
 describe("Mock Hub Jira LABEL search", () => {
+  it("exposes the demo project and only the requested probe permissions", async () => {
+    const controller = new JiraController(new JiraMockService(new InMemoryJiraRepository()), new JiraScenarioController());
+    expect(await controller.demoProject()).toEqual({ id: "20803", key: "RNDB2C" });
+    expect(await controller.demoPermissions("RNDB2C", "BROWSE_PROJECTS,CREATE_ISSUES")).toEqual({ permissions: {
+      BROWSE_PROJECTS: { havePermission: true }, CREATE_ISSUES: { havePermission: true },
+    } });
+    await expect(controller.demoPermissions("OTHER", "BROWSE_PROJECTS")).rejects.toThrow();
+    await expect(controller.demoPermissions("RNDB2C", "ADMINISTER")).rejects.toThrow();
+  });
   it("matches both labels and project regardless of label clause order", async () => {
     const controller = new JiraController(new JiraMockService(new InMemoryJiraRepository()), new JiraScenarioController());
     const create = async (project: string, labels: string[]) => await controller.create({

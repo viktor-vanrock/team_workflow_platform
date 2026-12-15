@@ -166,6 +166,23 @@ describe("Feature 003 persistent Mock Hub Jira fault scenarios", () => {
     ).toEqual([{ scenario: "NORMAL" }]);
   }, 120_000);
 
+  it("persists scoped LABEL lookup and counts actual create calls across restart", async () => {
+    const postgres = await startPostgres();
+    postgresInstances.push(postgres);
+    let runtime = await startRuntime(postgres.url);
+    const fields = (project: string, labels: string[]) => ({
+      project: { id: project }, issuetype: { id: "10000" }, summary: "demo", labels,
+    });
+    const created = await runtime.controller.create({ fields: fields("20803", ["awp-draft", "awp-p-project"]) });
+    await runtime.controller.create({ fields: fields("20803", ["awp-draft", "awp-p-other"]) });
+    await runtime.controller.create({ fields: fields("other", ["awp-draft", "awp-p-project"]) });
+    await stopRuntime(runtime);
+    runtime = await startRuntime(postgres.url);
+    const result = await runtime.controller.search(undefined, 'project = "RNDB2C" AND labels = "awp-draft" AND labels = "awp-p-project"');
+    expect(result).toMatchObject({ total: 1, issues: [{ id: created.id }] });
+    expect(await runtime.source.query("SELECT count(*)::int AS count FROM jira_mock_effect_calls WHERE operation='CREATE'")).toEqual([{ count: 3 }]);
+  }, 120_000);
+
   it("consumes eventual-search and read faults exactly once and permits real duplicate marker candidates", async () => {
     const postgres = await startPostgres();
     postgresInstances.push(postgres);

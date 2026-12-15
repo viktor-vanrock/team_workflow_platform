@@ -142,6 +142,21 @@ export class JiraController {
       metadata: this.service.metadata(),
     };
   }
+  @Get("rest/api/2/project/RNDB2C")
+  async demoProject() {
+    beforeRequest(await this.scenarios.consume("READ"));
+    return { id: "20803", key: "RNDB2C" };
+  }
+  @Get("rest/api/2/mypermissions")
+  async demoPermissions(@Query("projectKey") projectKey: string, @Query("permissions") permissions: string) {
+    beforeRequest(await this.scenarios.consume("READ"));
+    if (projectKey !== "RNDB2C" || typeof permissions !== "string")
+      throw new BadRequestException({ code: "JIRA_MOCK_PERMISSION_QUERY_INVALID" });
+    const requested = permissions.split(",");
+    if (requested.some((permission) => !["BROWSE_PROJECTS", "CREATE_ISSUES"].includes(permission)))
+      throw new BadRequestException({ code: "JIRA_MOCK_PERMISSION_QUERY_INVALID" });
+    return { permissions: Object.fromEntries(requested.map((permission) => [permission, { havePermission: true }])) };
+  }
   @Get(["rest/api/3/issue/:id", "rest/api/2/issue/:id"])
   async issue(@Param("id") id: string) {
     const scenario = await this.scenarios.consume("READ");
