@@ -11,12 +11,13 @@ import {
   PilotRepository,
   TypeOrmCorporateScopedAccessRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,
 } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 
-export const demoCohortPrincipalId = "816449ad-e01d-44da-a2db-2df4622fd45a";
+export type DemoPilotSet = Readonly<{ memberPrincipalId: string }>;
 export const demoCohortId = "78470b6e-e7fa-4daa-9bdd-6a15f89a5d30";
 export const demoServiceProofSchema = "urn:awp:demo:pilot-service-confirmation:v1";
 
@@ -29,6 +30,7 @@ export async function publishDevPilotCohort(
     projectId: string;
     actorId: string;
     env: NodeJS.ProcessEnv;
+    demoSet?: DemoPilotSet;
   }>,
 ): Promise<void> {
   if (
@@ -40,6 +42,7 @@ export async function publishDevPilotCohort(
   )
     throw new Error("DEV_PILOT_COHORT_SCOPE_DENIED");
   const scope = { workspaceId: input.workspaceId, projectId: input.projectId };
+  const demoCohortPrincipalId = input.demoSet?.memberPrincipalId ?? devPilotPrincipalId;
   await manager.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
     `dev-pilot-cohort:${input.workspaceId}:${input.projectId}`,
   ]);

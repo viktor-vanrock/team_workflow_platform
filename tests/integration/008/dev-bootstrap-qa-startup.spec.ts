@@ -22,6 +22,17 @@ import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/0
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
+// Select an existing seeded HUMAN for the test demo set; production has a fixed member.
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
+
 vi.mock("node:dns/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:dns/promises")>();
   return {

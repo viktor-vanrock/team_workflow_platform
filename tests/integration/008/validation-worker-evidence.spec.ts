@@ -4,9 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  currentAuthority,
-} from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
+import { currentAuthority } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
@@ -28,6 +26,17 @@ import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bo
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+// Select an existing seeded HUMAN for the test demo set; production has a fixed member.
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
 
 afterEach(() => vi.unstubAllEnvs());
 

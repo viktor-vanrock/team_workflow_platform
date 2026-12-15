@@ -21,6 +21,8 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /^DEV_PILOT_COHORT_MEMBER_DENIED$/)) {
+        print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"reasonCode"[[:space:]]*:[[:space:]]*"[A-Z0-9_]+"/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"status"[[:space:]]*:[[:space:]]*"(STARTED|UP|READY|FAILED)"/)) {

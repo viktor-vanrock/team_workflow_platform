@@ -28,6 +28,30 @@ describe("demo cohort publication", () => {
     ).rejects.toThrow("DEV_PILOT_COHORT_SCOPE_DENIED");
     expect(query).not.toHaveBeenCalled();
   });
+  it("rejects a missing configured member without publishing", async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: input.actorId,
+          kind: "SERVICE",
+          issuer: "urn:awp:bootstrap",
+          subject: "dev-runtime-configuration",
+        },
+      ]);
+    await expect(
+      publishDevPilotCohort(
+        {} as never,
+        { queryRunner: { isTransactionActive: true }, query } as never,
+        { ...input, demoSet: { memberPrincipalId: "30000000-0000-4000-8000-000000000003" } },
+      ),
+    ).rejects.toThrow("DEV_PILOT_COHORT_MEMBER_DENIED");
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]?.[1]).toEqual([
+      [input.actorId, "30000000-0000-4000-8000-000000000003"],
+    ]);
+  });
   it("rejects a non-human cohort member before publication", async () => {
     const query = vi
       .fn()

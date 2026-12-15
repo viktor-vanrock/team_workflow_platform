@@ -40,11 +40,6 @@ import {
 import { PilotReadinessQuery } from "../../../packages/runtime-composition/src/pilot/readiness-query.ts";
 import type { DeploymentStartup } from "../../../packages/runtime-composition/src/pilot/startup.ts";
 import {
-  startUs3DatabaseFixture,
-  stopUs3DatabaseFixture,
-  us3Actor,
-} from "../../support/002-us3-database.ts";
-import {
   devBootstrapJiraEndpoint,
   devBootstrapVaultEndpoint,
 } from "../../../tools/deploy/dev-bootstrap-network.mts";
@@ -52,7 +47,24 @@ import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-bin
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
+import {
+  startUs3DatabaseFixture,
+  stopUs3DatabaseFixture,
+  us3Actor,
+} from "../../support/002-us3-database.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+// Select an existing seeded HUMAN for the test demo set; production has a fixed member.
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:dns/promises")>();
@@ -223,6 +235,7 @@ async function fixture(
         await publishDevJiraNetworkPolicy(f.source, bootstrapEnv);
         const published = await publishDevJiraConfiguration(f.source, bootstrapEnv);
         const jira = await publishDevJiraProjectBinding(f.source, bootstrapEnv, published);
+        await seedDevPilotFixture(f.source, bootstrapEnv, jira.integrationBindingRef);
         await publishGeneratedDevRuntime(f.source, bootstrapEnv, jira);
         connectorBindings.push({ provider: "jira", ref: jira.ref });
         endpoints.push(

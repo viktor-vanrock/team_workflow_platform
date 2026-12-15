@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { DataSource } from "typeorm";
 
 import { appendOnboarding } from "../../apps/api/src/extensions/onboarding/durable-http.ts";
+import { localEvidencePolicies } from "../../apps/api/src/local/local-evidence-integrity.ts";
+import { evidenceContentHash } from "../../packages/competency-qa/src/index.ts";
 import {
   createOnboardingRevision,
   createProjectRegistryRevision,
@@ -45,10 +47,6 @@ export async function seedDevPilotFixture(
     if (!grants.some((row) => row.permissions.includes("qa.request.confirm")))
       throw new Error("TEST_SEED_CONFIRM_PERMISSION_REQUIRED");
     await manager.query(
-      "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:demo-test',$2,'HUMAN',$3)",
-      [devPilotPrincipalId, originals[0]!.subject, originals[0]!.display_name],
-    );
-    await manager.query(
       "INSERT INTO workspace_memberships(id,workspace_id,principal_id,state,valid_from) VALUES($1,$2,$3,'ACTIVE',clock_timestamp()-interval '1 minute')",
       [randomUUID(), scope.workspaceId, devPilotPrincipalId],
     );
@@ -80,6 +78,40 @@ export async function seedDevPilotFixture(
         seed,
       ],
     );
+    const existingContexts = (await manager.query(
+      "SELECT context_id FROM qa_project_context_headers_v2 WHERE workspace_id=$1 AND project_id=$2",
+      [scope.workspaceId, scope.projectId],
+    )) as { context_id: string }[];
+    if (existingContexts.length > 1) throw new Error("TEST_DEMO_CONTEXT_REQUIRED");
+    if (existingContexts.length === 0) {
+      const contextId = randomUUID();
+      const human = {
+        kind: "HUMAN",
+        principalId: seed,
+        roleKey: "requester",
+        authorizationBasisHash: evidenceContentHash("fixture-grant"),
+        authenticationContextRef: "verified-fixture-session",
+      };
+      const context = { ...scope, ...localEvidencePolicies, checklistPolicyRefs: [] };
+      await manager.query(
+        "INSERT INTO qa_project_context_headers_v2(context_id,workspace_id,project_id,current_version,current_published_version) VALUES($1,$2,$3,1,1)",
+        [contextId, scope.workspaceId, scope.projectId],
+      );
+      await manager.query(
+        "INSERT INTO qa_project_context_revisions_v2(revision_id,context_id,workspace_id,project_id,version,state,environment_refs,test_data_catalog_refs,account_pool_refs,policy_refs,maximum_classification_key,resource_version,published_at,created_by,published_by,semantic_body,content_hash) VALUES($1,$2,$3,$4,1,'PUBLISHED','[]','[]','[]',$5,'INTERNAL',1,$6,$7,$7,$8,$9)",
+        [
+          randomUUID(),
+          contextId,
+          scope.workspaceId,
+          scope.projectId,
+          localEvidencePolicies,
+          new Date().toISOString(),
+          human,
+          context,
+          evidenceContentHash(context),
+        ],
+      );
+    }
     const contexts = (await manager.query(
       `SELECT r.context_id,r.version,r.content_hash FROM qa_project_context_headers_v2 h
        JOIN qa_project_context_revisions_v2 r ON (r.workspace_id,r.project_id,r.context_id,r.version)=(h.workspace_id,h.project_id,h.context_id,h.current_published_version)

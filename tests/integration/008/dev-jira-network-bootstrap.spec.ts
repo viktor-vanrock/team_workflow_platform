@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
@@ -22,6 +22,17 @@ import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bo
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+// Select an existing seeded HUMAN for the test demo set; production has a fixed member.
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
 
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "dev Jira network publication",
@@ -150,7 +161,21 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const [profile] = (await fixture.source.query(
             "SELECT version,content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2",
             [workspaceId, published.profile.id],
-          )) as { version: number; content: { profileConfiguration: { schemaRef: unknown; value: { transitionMappings: unknown; createJqlScope: { contentHash: string }; transitionInputSchemaRef: unknown; concurrency: { safetyEvidenceRef: unknown; riskAcceptanceRef: unknown } } }; capabilityConfigurations: { operations: { operation: string }[] }[] } }[];
+          )) as {
+            version: number;
+            content: {
+              profileConfiguration: {
+                schemaRef: unknown;
+                value: {
+                  transitionMappings: unknown;
+                  createJqlScope: { contentHash: string };
+                  transitionInputSchemaRef: unknown;
+                  concurrency: { safetyEvidenceRef: unknown; riskAcceptanceRef: unknown };
+                };
+              };
+              capabilityConfigurations: { operations: { operation: string }[] }[];
+            };
+          }[];
           expect(published.profile.version).toBe(1);
           if (!profile) throw new Error("DEMO_PROFILE_REQUIRED");
           expect(profile.version).toBe(1);
@@ -309,22 +334,44 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             ),
           ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
           await expect(
-            assertDevJiraBinding(fixture.source, {
-              ...deployment,
-              connectorBindings: [deployment.connectorBindings[0]!, deployment.connectorBindings[0]!],
-            }, approved.publications),
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                connectorBindings: [
+                  deployment.connectorBindings[0]!,
+                  deployment.connectorBindings[0]!,
+                ],
+              },
+              approved.publications,
+            ),
           ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
           await expect(
-            assertDevJiraBinding(fixture.source, {
-              ...deployment, projectIds: ["20000000-0000-4000-8000-000000000001"],
-            }, approved.publications),
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                projectIds: ["20000000-0000-4000-8000-000000000001"],
+              },
+              approved.publications,
+            ),
           ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
-          const wrongEndpoint = approved.publications.map((item) => item.kind !== "CONNECTOR_BINDING" ? item : {
-            ...item, document: { ...item.document, projects: (item.document.projects as Record<string, unknown>[]).map((project) => ({ ...project, endpoint: "https://other.example" })) },
-          });
-          await expect(assertDevJiraBinding(fixture.source, deployment, wrongEndpoint)).rejects.toThrow(
-            "CORPORATE_QA_DEV_JIRA_BINDING_INVALID",
+          const wrongEndpoint = approved.publications.map((item) =>
+            item.kind !== "CONNECTOR_BINDING"
+              ? item
+              : {
+                  ...item,
+                  document: {
+                    ...item.document,
+                    projects: (item.document.projects as Record<string, unknown>[]).map(
+                      (project) => ({ ...project, endpoint: "https://other.example" }),
+                    ),
+                  },
+                },
           );
+          await expect(
+            assertDevJiraBinding(fixture.source, deployment, wrongEndpoint),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
           await expect(
             references.assertCurrent(deployment, new AbortController().signal),
           ).resolves.toEqual({
