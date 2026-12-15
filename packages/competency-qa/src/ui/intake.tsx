@@ -230,6 +230,7 @@ export function QaRequesterIntake({
       if (!live.current) return;
       setStatus(current);
       if (
+        current.jira_command_incomplete !== true &&
         (current.command_state === "CONFIRMED" || current.state === "CONFIRMED") &&
         current.work_item_id
       ) {

@@ -19,9 +19,10 @@ describe("dev QA issue link", () => {
   ])("exposes only the approved link (%s, %s)", async (environment, superadmin, stored, expected) => {
     vi.stubEnv("AWP_ENVIRONMENT", environment);
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", superadmin);
+    let commandState = "CONFIRMED";
     const query = vi.fn(async (sql: string) => sql.includes("SELECT p.external_web_url")
       ? [{ external_web_url: stored }]
-      : [{ state: "CONFIRMED", work_type_key: "qa.validation", work_item_id: "work", command_state: "CONFIRMED" }]);
+      : [{ state: "CONFIRMED", work_type_key: "qa.validation", work_item_id: "work", command_id: "command", command_state: commandState }]);
     const request = { headers: {}, method: "GET" };
     await new QaSessionGuard({ authenticate: async () => async (input) => ({
       actor: { kind: "HUMAN" as const, principalId: "human", issuer: "issuer", subject: "subject" },
@@ -33,5 +34,9 @@ describe("dev QA issue link", () => {
     const result = await controller.status(request, workspaceId, projectId, "draft");
     expect(result.external_web_url).toBe(expected);
     expect(query).toHaveBeenCalledTimes(environment === "NON_PROD" && superadmin === "dev" ? 2 : 1);
+    if (environment === "NON_PROD" && superadmin === "dev" && stored !== valid) {
+      commandState = "QUEUED";
+      expect(await controller.status(request, workspaceId, projectId, "draft")).toMatchObject({ jira_command_incomplete: true });
+    }
   });
 });

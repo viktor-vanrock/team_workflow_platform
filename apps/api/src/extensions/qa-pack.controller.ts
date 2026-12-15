@@ -795,6 +795,11 @@ export class QaPackController {
         /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(url)
       )
         return { ...status, external_web_url: url };
+      if (
+        typeof status.command_id === "string" &&
+        status.command_state !== "CONFIRMED"
+      )
+        return { ...status, jira_command_incomplete: true };
     }
     return status;
   }
