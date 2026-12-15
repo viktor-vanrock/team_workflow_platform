@@ -53,6 +53,19 @@ describe("dev runtime bootstrap template", () => {
       },
     );
   });
+  it("enforces the Vault address, routes and TLS through network policy", async () => {
+    const endpoint = devBootstrapVaultEndpoint({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" });
+    const policy = { ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] } as const;
+    const allowed = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.143"] });
+    const denied = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.144"] });
+    const login = `${endpoint.origin}/v1/auth/advosd/login`;
+    expect(await allowed.authorizeEndpoint(login, "POST")).toBe(true);
+    expect(await denied.authorizeEndpoint(login, "POST")).toBe(false);
+    expect(await allowed.authorizeEndpoint(login, "GET")).toBe(false);
+    expect(await allowed.authorizeEndpoint(`${endpoint.origin}/v1/other`, "GET")).toBe(false);
+    expect(allowed.agentOptionsForOrigin(endpoint.origin).rejectUnauthorized).toBe(true);
+    expect(allowed.agentOptionsForOrigin(endpoint.origin).checkServerIdentity).toBeTypeOf("function");
+  });
   it("requires an explicit valid runtime image digest", () => {
     for (const value of [undefined, "", "  "])
       expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");
