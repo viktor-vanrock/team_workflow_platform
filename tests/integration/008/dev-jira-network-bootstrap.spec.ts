@@ -8,6 +8,7 @@ import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts"
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
+import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
@@ -199,6 +200,21 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             env,
           });
           const approved = await references.load(deployment, new AbortController().signal);
+          await expect(loadDevQaJiraRefs(fixture.source, deployment, env)).resolves.toEqual({
+            bindingRef: binding.integrationBindingRef,
+            profileRef: published.profile,
+            mappingRef: published.mapping,
+            connectionRef: published.connection,
+          });
+          for (const deniedEnv of [
+            { ...env, AWP_ENVIRONMENT: "PROD" },
+            { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+          ]) {
+            await expect(loadDevQaJiraRefs(fixture.source, deployment, deniedEnv)).rejects.toThrow(
+              "CORPORATE_QA_DEV_JIRA_REFS_INVALID",
+            );
+          }
+
           await expect(
             assertDevJiraBinding(fixture.source, deployment, approved.publications),
           ).resolves.toBeUndefined();
