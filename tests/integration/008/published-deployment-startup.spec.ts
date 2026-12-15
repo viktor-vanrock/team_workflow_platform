@@ -973,6 +973,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             ).toBe(true);
             const strictPolicy = {
               ...f.policy,
+              endpoints: f.policy.endpoints.filter((endpoint) => endpoint.purpose !== "vault"),
               connectorBindings: ["jira", "gitlab", "mattermost"].map((provider) => ({
                 provider,
                 ref: {
