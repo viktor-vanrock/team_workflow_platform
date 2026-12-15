@@ -15,6 +15,12 @@ import {
 import { TypeOrmCorporateScopedAccessRepository } from "@awp/platform-persistence-typeorm";
 
 import {
+  devPilotCohortId,
+  devPilotPrincipalId,
+  devPilotScope,
+  verifyDevPilotServiceProof,
+} from "./dev-pilot-proof.ts";
+import {
   assertPilotFenceActionDetails,
   type PilotFenceAction,
   pilotFenceCohortRecord,
@@ -189,32 +195,57 @@ export class PublishedPilotFence implements PilotFencePort {
       decision_state: string;
       effect_authorization_state: string;
     }[];
-    if (proofs.length !== 1) return undefined;
-    const proof = proofs[0]!;
-    try {
-      assertPilotFenceActionDetails(proof.candidate_ref);
-    } catch {
-      return undefined;
+    const demoProof =
+      proofs.length === 0 &&
+      devPilotScope(scope, process.env) &&
+      cohorts[0]!.record_id === devPilotCohortId &&
+      (cohort as unknown as { schema?: string }).schema === "urn:awp:demo:pilot-cohort:v1" &&
+      cohort.userIds.length === 1 &&
+      cohort.userIds[0] === devPilotPrincipalId &&
+      (await verifyDevPilotServiceProof(
+        this.source,
+        {
+          ...record,
+          contentHash: records[0]!.content_hash,
+        } as unknown as import("@awp/platform-core").PilotRecord,
+        process.env,
+      )) &&
+      (await verifyDevPilotServiceProof(
+        this.source,
+        {
+          ...cohortRecord,
+          contentHash: cohorts[0]!.content_hash,
+        } as unknown as import("@awp/platform-core").PilotRecord,
+        process.env,
+      ));
+    if (!demoProof) {
+      if (proofs.length !== 1) return undefined;
+      const proof = proofs[0]!;
+      try {
+        assertPilotFenceActionDetails(proof.candidate_ref);
+      } catch {
+        return undefined;
+      }
+      const candidate = proof.candidate_ref,
+        approval = proof.subject;
+      if (
+        proof.content_hash !== candidate.contentHash ||
+        proof.subject_hash !== candidate.contentHash ||
+        approval.actionKind !== "PILOT_FENCE_PUBLISH" ||
+        approval.actionId !== candidate.actionId ||
+        approval.targetHash !== candidate.contentHash ||
+        approval.initiatorPrincipalId !== candidate.initiator.principalId ||
+        !approval.approver?.principalId ||
+        approval.approver.principalId === approval.initiatorPrincipalId ||
+        !approval.stepUpAt ||
+        !Number.isFinite(Date.parse(approval.stepUpAt)) ||
+        record.actorRef !== candidate.initiator.principalId ||
+        pilotContentHash(candidate.pilotFence.fence) !== pilotContentHash(body) ||
+        pilotFenceCohortRecord(candidate, candidate.pilotFence).contentHash !==
+          cohorts[0]!.content_hash
+      )
+        return undefined;
     }
-    const candidate = proof.candidate_ref,
-      approval = proof.subject;
-    if (
-      proof.content_hash !== candidate.contentHash ||
-      proof.subject_hash !== candidate.contentHash ||
-      approval.actionKind !== "PILOT_FENCE_PUBLISH" ||
-      approval.actionId !== candidate.actionId ||
-      approval.targetHash !== candidate.contentHash ||
-      approval.initiatorPrincipalId !== candidate.initiator.principalId ||
-      !approval.approver?.principalId ||
-      approval.approver.principalId === approval.initiatorPrincipalId ||
-      !approval.stepUpAt ||
-      !Number.isFinite(Date.parse(approval.stepUpAt)) ||
-      record.actorRef !== candidate.initiator.principalId ||
-      pilotContentHash(candidate.pilotFence.fence) !== pilotContentHash(body) ||
-      pilotFenceCohortRecord(candidate, candidate.pilotFence).contentHash !==
-        cohorts[0]!.content_hash
-    )
-      return undefined;
     const project = (cohort.projects as Cohort["projects"]).find(
       (value) => value.projectId === scope.projectId,
     )!;

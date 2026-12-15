@@ -14,10 +14,11 @@ import {
   type CorporateConnectorFactories,
   createPilotDevelopmentComposition,
   createPilotNonLocalComposition,
-  devJiraOnlyWorker,
   type DeploymentStartup,
+  devJiraOnlyWorker,
   loadEnvironment,
   type PilotNonLocalCompositionOptions,
+  publishDevWorkerFence,
   type RuntimeEnvironment,
   selectRuntimeComposition,
 } from "@awp/runtime-composition";
@@ -85,7 +86,11 @@ export async function bootstrapWorker(
       QaJiraMattermostLocalWorkerAppModule,
       QaLocalWorkerAppModule,
     } = await import("./app.module.ts");
-    if (corporate) await corporate.deployment.start();
+    if (corporate) {
+      await corporate.deployment.start();
+      if (devJiraOnlyWorker({ component: "worker", env: process.env }))
+        await publishDevWorkerFence(nonLocal!.source, corporate.deployment);
+    }
     const module = corporate
       ? PilotNonLocalWorkerAppModule.register(
           nonLocal!.source,

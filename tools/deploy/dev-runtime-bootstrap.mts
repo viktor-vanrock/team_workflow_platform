@@ -547,7 +547,7 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
   } catch (error) {
     const message =
       error instanceof Error &&
-      /^(DEV_RUNTIME_BOOTSTRAP_[A-Z_]+|DEV_JIRA_[A-Z_]+|RUNTIME_CONFIGURATION_CONFLICT|PILOT_(VERSION|IMMUTABLE)_CONFLICT)$/u.test(
+      /^(DEV_RUNTIME_BOOTSTRAP_[A-Z_]+|DEV_JIRA_[A-Z_]+|DEV_PILOT_COHORT_[A-Z_]+|RUNTIME_CONFIGURATION_CONFLICT|PILOT_(VERSION|IMMUTABLE)_CONFLICT)$/u.test(
         error.message,
       )
         ? error.message

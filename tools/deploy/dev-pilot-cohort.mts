@@ -102,12 +102,7 @@ export async function publishDevPilotCohort(
     content_hash: string;
   }[];
   const current = onboarding[0];
-  if (
-    !current ||
-    onboarding.length !== 1 ||
-    current.current_stage !== "PILOT_ACTIVE" ||
-    current.current_operational_state !== "ACTIVE"
-  )
+  if (!current || onboarding.length !== 1)
     throw new Error("DEV_PILOT_COHORT_ONBOARDING_UNAVAILABLE");
   const { contentHash, ...onboardingBody } = current.semantic_body;
   if (
@@ -118,8 +113,8 @@ export async function publishDevPilotCohort(
     onboardingBody.onboardingId !== current.onboarding_id ||
     onboardingBody.revisionId !== current.revision_id ||
     onboardingBody.version !== current.current_version ||
-    onboardingBody.stage !== "PILOT_ACTIVE" ||
-    onboardingBody.operationalState !== "ACTIVE"
+    onboardingBody.stage !== current.current_stage ||
+    onboardingBody.operationalState !== current.current_operational_state
   )
     throw new Error("DEV_PILOT_COHORT_ONBOARDING_UNAVAILABLE");
   const cohortBody = {
