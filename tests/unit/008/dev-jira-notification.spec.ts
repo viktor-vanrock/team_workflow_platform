@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { prepareDevJiraNotification } from "../../../packages/runtime-composition/src/mattermost/dev-jira-notification.ts";
+import {
+  devJiraNotificationVariablesSchemaRef,
+  prepareDevJiraNotification,
+  validateDevJiraNotificationVariables,
+} from "../../../packages/runtime-composition/src/mattermost/dev-jira-notification.ts";
 
 const input = {
   env: {
@@ -58,5 +62,22 @@ describe("dev Jira notification", () => {
       expect(() => prepareDevJiraNotification({ ...input, ...changes })).toThrow(
         "DEV_MATTERMOST_JIRA_REFERENCE_INVALID",
       );
+  });
+
+  it("pins a strict variables schema without title, description or arbitrary URLs", () => {
+    const schemaRef = devJiraNotificationVariablesSchemaRef();
+    const value = {
+      schemaVersion: 1,
+      jiraIssueId: input.jiraIssueId,
+      jiraKey: input.jiraKey,
+      jiraUrl: input.jiraUrl,
+    };
+    expect(schemaRef.digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(validateDevJiraNotificationVariables(value)).toEqual(value);
+    for (const extra of [{ title: "title" }, { description: "description" }, { email: "a@b.c" }])
+      expect(() => validateDevJiraNotificationVariables({ ...value, ...extra })).toThrow();
+    expect(() =>
+      validateDevJiraNotificationVariables({ ...value, jiraUrl: "https://other/" }),
+    ).toThrow();
   });
 });
