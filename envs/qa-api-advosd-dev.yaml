@@ -7,8 +7,6 @@ image:
     - -ec
     - |
       export AWP_DATABASE_URL="$(cat /vault/secrets/database_url)"
-      export AWP_IDENTITY_ISSUER="$(cat /vault/secrets/identity_issuer)"
-      export AWP_IDENTITY_AUDIENCE="$(cat /vault/secrets/identity_audience)"
       exec node /workspace/node_modules/tsx/dist/cli.mjs --tsconfig /workspace/tsconfig.base.json /workspace/apps/api/src/corporate-main.ts
 imagePullSecrets:
   - name: gitlab-registry-secret-rndbtoc
@@ -29,16 +27,6 @@ podAnnotations:
   vault.hashicorp.com/agent-inject-template-workspace_config: |
     {{- with secret "rndml/team-workflow-platform/workspace" -}}
     {{ .Data.data.WORKSPACE_CONFIG }}
-    {{- end -}}
-  vault.hashicorp.com/agent-inject-secret-identity_issuer: rndml/team-workflow-platform/workspace
-  vault.hashicorp.com/agent-inject-template-identity_issuer: |
-    {{- with secret "rndml/team-workflow-platform/workspace" -}}
-    {{ .Data.data.AWP_IDENTITY_ISSUER }}
-    {{- end -}}
-  vault.hashicorp.com/agent-inject-secret-identity_audience: rndml/team-workflow-platform/workspace
-  vault.hashicorp.com/agent-inject-template-identity_audience: |
-    {{- with secret "rndml/team-workflow-platform/workspace" -}}
-    {{ .Data.data.AWP_IDENTITY_AUDIENCE }}
     {{- end -}}
   vault.hashicorp.com/agent-inject-secret-corporate_vault_config: rndml/team-workflow-platform/workspace
   vault.hashicorp.com/agent-inject-template-corporate_vault_config: |
@@ -126,6 +114,9 @@ configMap:
     AWP_RUNTIME_PROFILE: non-local
     AWP_COMPOSITION: qa-jira-gitlab-mattermost-test
     AWP_EXTERNAL_NETWORK_MODE: allowlisted
+    AWP_IDENTITY_ISSUER: https://sso.sberdevices.ru/realms/sberdevices
+    AWP_IDENTITY_AUDIENCE: d-rndml-infra
+    AWP_DEV_BOOTSTRAP_SSO_CIDRS: "172.24.211.36/32,172.24.211.55/32,172.16.208.133/32,172.16.208.134/32"
     AWP_WORKSPACE_CONFIG_PATH: /vault/secrets/workspace_config
     AWP_WORKSPACE_DATABASE_URL_FILE: /vault/secrets/database_url
     AWP_WORKSPACE_DATABASE_TLS: disable
