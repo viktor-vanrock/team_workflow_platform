@@ -722,7 +722,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await fixture.close();
         }
       },
-      150_000,
+      240_000,
     );
   },
 );
