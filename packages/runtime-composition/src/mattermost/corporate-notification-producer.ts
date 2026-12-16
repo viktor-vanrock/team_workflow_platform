@@ -22,6 +22,8 @@ import { integrationConfigurationHash } from "../onboarding/configuration-hash.t
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { PilotCommandEffectGuard } from "../pilot/effect-guard.ts";
 import { buildCorporateQaConfirmationNotification } from "./corporate-confirmation-notification.ts";
+import { buildDevJiraNotificationIntent } from "./dev-jira-notification-intent.ts";
+import { devMattermostEnabled, devMattermostNotificationLimits } from "./dev-mattermost-policy.ts";
 
 const uuid = (value: string) => {
   const h = createHash("sha256").update(value).digest("hex").slice(0, 32).split("");
@@ -43,6 +45,7 @@ export function createCorporateQaNotificationProducer(
     environment: RuntimeEnvironment;
     grants: readonly CorporateConnectorGrant[];
     guard: PilotCommandEffectGuard;
+    env?: Readonly<Record<string, string | undefined>>;
   }>,
 ) {
   const deployment = input.environment.deployment;
@@ -162,23 +165,93 @@ export function createCorporateQaNotificationProducer(
         const profile = config.value ? object(config.value) : config;
         if (profile.reconciliationMode !== "NONE_AMBIGUOUS")
           throw new Error("MATTERMOST_CORPORATE_RECONCILIATION_NOT_IMPLEMENTED");
-        const commandId = uuid(`qa-notification:${workspaceId}:${projectId}:${event.id}`);
-        const expiresAt = new Date(new Date(String(event.created_at)).getTime() + 86_400_000);
+        const devDemo = devMattermostEnabled(input.env ?? {}, { workspaceId, projectId });
+        let issue: { external_entity_id: string; initial_external_display_key: string } | undefined;
+        if (devDemo) {
+          const jiraGrants = input.grants.filter(
+            ({ binding }) =>
+              binding.provider === "JIRA" &&
+              binding.workspaceId === workspaceId &&
+              binding.projectId === projectId,
+          );
+          if (jiraGrants.length !== 1) throw new Error("DEV_MATTERMOST_JIRA_BINDING_REQUIRED");
+          const rows = (await manager.query(
+            `SELECT external_entity_id,initial_external_display_key FROM operational_bindings
+             WHERE workspace_id=$1 AND project_id=$2 AND work_item_id=$3
+               AND connection_header_id=$4 AND external_entity_type='REQUEST'
+               AND acceptance_source='CREATE_READ_BACK'
+               AND project_integration_binding_ref->>'id'=$5
+               AND project_integration_binding_ref->>'version'=$6 FOR SHARE`,
+            [
+              workspaceId,
+              projectId,
+              payload.workItemId,
+              jiraGrants[0]!.binding.connectionRef.id,
+              parent.bindingRef.id,
+              String(parent.bindingRef.version),
+            ],
+          )) as { external_entity_id: string; initial_external_display_key: string }[];
+          if (rows.length !== 1) throw new Error("DEV_MATTERMOST_JIRA_ISSUE_REQUIRED");
+          issue = rows[0]!;
+        }
+        const identity = devDemo ? `issue:${issue!.external_entity_id}` : String(event.id);
+        const commandId = uuid(`qa-notification:${workspaceId}:${projectId}:${identity}`);
+        const expiresAt = new Date(
+          new Date(String(event.created_at)).getTime() +
+            (devDemo ? devMattermostNotificationLimits.messageExpirySeconds * 1000 : 86_400_000),
+        );
         if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now)
           throw new Error("CORPORATE_NOTIFICATION_EVENT_EXPIRED");
-        const prepared = buildCorporateQaConfirmationNotification({
+        const common = {
           workspaceId,
           projectId,
           draftId: parent.source.intakeDraftId,
           confirmationVersion: parent.source.confirmationVersion!,
-          notificationId: `notification:${sha256(String(event.id)).slice(7, 39)}`,
+          notificationId: `notification:${sha256(identity).slice(7, 39)}`,
           commandId,
-          eventId: String(event.id),
-          title: String(fact.title),
           classificationKey: String(fact.classification_key),
           profile,
           expiresAt,
-        });
+        };
+        const prepared = devDemo
+          ? buildDevJiraNotificationIntent({
+              ...common,
+              env: input.env ?? {},
+              jiraIssueId: issue!.external_entity_id,
+              jiraKey: issue!.initial_external_display_key,
+              jiraUrl: `https://tasks.sberdevices.ru/browse/${issue!.initial_external_display_key}`,
+            })
+          : buildCorporateQaConfirmationNotification({
+              ...common,
+              eventId: String(event.id),
+              title: String(fact.title),
+            });
+        if (devDemo) {
+          const existing = await new TypeOrmNotificationIntentRepository(input.source).get(
+            workspaceId,
+            projectId,
+            undefined,
+            prepared.intent.dedupeKey,
+            manager,
+          );
+          if (existing) {
+            if (
+              existing.commandId !== commandId ||
+              existing.payloadHash !== prepared.intent.payloadHash ||
+              existing.targetHash !== prepared.intent.targetHash ||
+              existing.renderHash !== prepared.intent.renderHash ||
+              sha256(existing.templateEvidence as unknown as JsonValue) !==
+                sha256(prepared.intent.templateEvidence as unknown as JsonValue)
+            )
+              throw new Error("CORPORATE_NOTIFICATION_DEDUPE_CONFLICT");
+            await input.guard.assertCommandAllowed(parent);
+            await manager.query(
+              "INSERT INTO consumer_inbox(consumer_key,message_id,message_hash,processed_at) VALUES('corporate-qa-confirmation-notify',$1,$2,clock_timestamp()) ON CONFLICT DO NOTHING",
+              [event.id, event.envelope_hash],
+            );
+            return 1;
+          }
+        }
         const base = new TypeOrmUnitOfWork(input.source, manager);
         const unit = {
           find: base.find.bind(base),
@@ -217,7 +290,7 @@ export function createCorporateQaNotificationProducer(
             authorizationBasis: decision.basis,
           },
           {
-            clientRequestKey: `qa-confirmed:${String(event.id)}`,
+            clientRequestKey: `qa-confirmed:${identity}`,
             commandType: "qa.notification.send",
             capability: {
               key: "messaging.notify",

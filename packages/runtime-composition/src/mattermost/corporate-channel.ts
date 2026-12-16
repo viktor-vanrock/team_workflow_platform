@@ -45,7 +45,11 @@ export function resolveCorporateMattermostChannel(
     !/^[A-Za-z0-9_-]{1,128}$/u.test(binding.channelId) ||
     !["PUBLIC", "PRIVATE"].includes(String(binding.channelKind)) ||
     !["QA_PROJECT_MEMBERS", "QA_LEADS"].includes(String(binding.audience)) ||
-    (devDemo && binding.channelId !== devMattermostChannelId)
+    (devDemo &&
+      (binding.channelId !== devMattermostChannelId ||
+        binding.channelKind !== "PRIVATE" ||
+        binding.audience !== "QA_PROJECT_MEMBERS" ||
+        binding.classificationCeiling !== "INTERNAL"))
   )
     throw new Error("MATTERMOST_CORPORATE_CHANNEL_INVALID");
   if (

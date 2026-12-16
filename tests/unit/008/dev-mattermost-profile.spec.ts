@@ -102,14 +102,20 @@ describe("dev Mattermost profile generation", () => {
       expect(() =>
         resolveCorporateMattermostChannel({ ...request, env: { ...env, [flag]: undefined } }),
       ).toThrow("MATTERMOST_CORPORATE_TEMPLATE_REQUIRED");
-    expect(() =>
-      resolveCorporateMattermostChannel({
-        ...request,
-        profile: {
-          ...profile,
-          channelBindings: [{ ...profile.channelBindings[0]!, channelId: "other" }],
-        },
-      }),
-    ).toThrow("MATTERMOST_CORPORATE_CHANNEL_INVALID");
+    for (const change of [
+      { channelId: "other" },
+      { channelKind: "PUBLIC" },
+      { audience: "QA_LEADS" },
+      { classificationCeiling: "CONFIDENTIAL" },
+    ])
+      expect(() =>
+        resolveCorporateMattermostChannel({
+          ...request,
+          profile: {
+            ...profile,
+            channelBindings: [{ ...profile.channelBindings[0]!, ...change }],
+          },
+        }),
+      ).toThrow("MATTERMOST_CORPORATE_CHANNEL_INVALID");
   });
 });
