@@ -4,7 +4,7 @@ import { qaAggregateSnapshotHash } from "@awp/competency-qa/node";
 import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { devJiraOnlyWorker, type DeploymentPolicy } from "./deployment-config.ts";
+import { type DeploymentPolicy, devJiraOnlyWorker } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 

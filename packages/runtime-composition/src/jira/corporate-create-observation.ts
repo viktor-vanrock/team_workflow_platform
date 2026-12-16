@@ -4,10 +4,10 @@ import type { DataSource } from "typeorm";
 
 import type { JiraIssueRead } from "@awp/connector-jira";
 
-import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
-import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
+import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
+import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import {
   corporateJiraObservationMappings,
   jiraServerAssignee,

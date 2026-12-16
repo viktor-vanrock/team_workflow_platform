@@ -17,6 +17,8 @@ import { OfflineSchemaRegistry } from "../../packages/platform-contracts/src/ind
 import { createPlatformDataSource } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { startPostgres } from "../../packages/platform-testkit/src/postgres.ts";
 import {
+  qaJiraLocalEntities,
+  qaJiraLocalMigrations,
   qaLocalEntities,
   qaLocalMigrations,
 } from "../../packages/runtime-composition/src/qa/composition.ts";
@@ -28,7 +30,11 @@ import { runQaLocalSeed } from "../../packages/runtime-composition/src/seed/qa-l
 
 export async function startEvidenceHttpFixture(
   image: string,
-  options: Readonly<{ tamperSignature?: boolean; validationCapability?: boolean }> = {},
+  options: Readonly<{
+    tamperSignature?: boolean;
+    validationCapability?: boolean;
+    jira?: boolean;
+  }> = {},
 ) {
   Object.assign(process.env, {
     AWP_RUNTIME_PROFILE: "test",
@@ -41,8 +47,8 @@ export async function startEvidenceHttpFixture(
     directory = await mkdtemp(join(tmpdir(), "awp-evidence-http-"));
   const source = createPlatformDataSource({
     url: postgres.url,
-    entities: qaLocalEntities,
-    migrations: qaLocalMigrations,
+    entities: options.jira ? qaJiraLocalEntities : qaLocalEntities,
+    migrations: options.jira ? qaJiraLocalMigrations : qaLocalMigrations,
   });
   const close = async () => {
     if (source.isInitialized) await source.destroy();

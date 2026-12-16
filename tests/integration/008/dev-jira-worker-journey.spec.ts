@@ -133,7 +133,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           lostResponse || crashAfterResponse
             ? vi.spyOn(console, "error").mockImplementation(() => {})
             : undefined;
-        const fixture = await startBindingHttpFixture(image);
+        const fixture = await startBindingHttpFixture(image, "SHADOW", { jira: true });
         let qa: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         let worker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
         let jira: Awaited<ReturnType<typeof startJiraHttpFixture008>> | undefined;
@@ -402,10 +402,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await vi.waitFor(
             async () => {
               const rows = await source.query(
-                "SELECT operation FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 AND semantic_body->>'status'='AVAILABLE'",
+                "SELECT operation,semantic_body->>'status' AS status,semantic_body->'safeIssueCodes' AS issue_codes FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 ORDER BY operation",
                 [workspaceId, projectId, binding.integrationBindingRef.id],
               );
-              expect(rows).toHaveLength(2);
+              expect(rows).toEqual([
+                { operation: "request.create", status: "AVAILABLE", issue_codes: [] },
+                { operation: "request.read", status: "AVAILABLE", issue_codes: [] },
+              ]);
             },
             { timeout: 30_000, interval: 500 },
           );
@@ -498,7 +501,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   {
                     state: "EFFECT_IN_PROGRESS",
                     external_entity_id: null,
-                    command_state: "DISPATCHED",
+                    command_state: "QUEUED",
                     result: null,
                   },
                 ]);

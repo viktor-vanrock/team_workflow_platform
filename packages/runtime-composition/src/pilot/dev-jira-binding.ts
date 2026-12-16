@@ -2,6 +2,7 @@ import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
+
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";

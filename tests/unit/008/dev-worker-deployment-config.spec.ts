@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
-import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const worker = readFileSync("envs/worker-advosd-dev.yaml", "utf8");
 const ci = readFileSync(".deploy.yml", "utf8");
@@ -32,7 +32,7 @@ describe("dev worker deployment configuration", () => {
     const section = ci.split("deploy_dev_worker:")[1]?.split("deploy_dev_qa_api:")[0];
     expect(section).toBeDefined();
     expect(section).toContain("deploy_dev_qa_api");
-    expect(section).toContain("AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST}");
+    expect(section).toContain(`AWP_RUNTIME_IMAGE_DIGEST=\${IMAGE_DIGEST}`);
     expect(section).not.toContain("dev-runtime-bootstrap.job.tpl");
   });
 });

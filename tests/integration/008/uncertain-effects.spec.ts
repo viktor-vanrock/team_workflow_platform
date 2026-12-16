@@ -19,19 +19,19 @@ import {
   createPlatformDataSource,
   TypeOrmCommandDeliveryStore,
 } from "../../../packages/platform-persistence-typeorm/src/index.ts";
-import { createQaJiraCorporateWorkerSteps } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
-import * as materializer from "../../../packages/runtime-composition/src/jira/qa-command-materializer.ts";
-import * as effectGate from "../../../packages/runtime-composition/src/jira/qa-worker-effect-gate.ts";
-import * as operationalBroker from "../../../packages/runtime-composition/src/jira/qa-operational-broker.ts";
-import { qaUs1OperationalRoute } from "../../../packages/runtime-composition/src/qa/operational-composition.ts";
 import {
   type RunningPostgres,
   startPostgres,
 } from "../../../packages/platform-testkit/src/postgres.ts";
+import * as materializer from "../../../packages/runtime-composition/src/jira/qa-command-materializer.ts";
+import { createQaJiraCorporateWorkerSteps } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
+import * as operationalBroker from "../../../packages/runtime-composition/src/jira/qa-operational-broker.ts";
+import * as effectGate from "../../../packages/runtime-composition/src/jira/qa-worker-effect-gate.ts";
 import {
   qaJiraLocalEntities,
   qaJiraLocalMigrations,
 } from "../../../packages/runtime-composition/src/qa/composition.ts";
+import { qaUs1OperationalRoute } from "../../../packages/runtime-composition/src/qa/operational-composition.ts";
 import { uncertainGitLabFixture } from "../../support/008-uncertain-gitlab.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 

@@ -1,8 +1,7 @@
 import { Module } from "../../apps/api/node_modules/@nestjs/common/index.js";
 import { NestFactory } from "../../apps/api/node_modules/@nestjs/core/index.js";
-
 import { JiraModule } from "../../apps/mock-hub/src/jira/jira.module.ts";
-import { JiraScenarioController, type JiraScenario } from "../../apps/mock-hub/src/jira/jira-scenarios.ts";
+import { type JiraScenario, JiraScenarioController } from "../../apps/mock-hub/src/jira/jira-scenarios.ts";
 import { createMockHubDataSource } from "../../apps/mock-hub/src/persistence/data-source.ts";
 import { migrateMockHub } from "../../apps/mock-hub/src/persistence/migration-runner.ts";
 

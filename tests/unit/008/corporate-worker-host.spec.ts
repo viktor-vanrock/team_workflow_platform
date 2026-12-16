@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import * as standardHost from "../../../apps/worker/src/corporate-host-standard.ts";
 import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
+import * as standardHost from "../../../apps/worker/src/corporate-host-standard.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 
 describe("corporate worker host", () => {
