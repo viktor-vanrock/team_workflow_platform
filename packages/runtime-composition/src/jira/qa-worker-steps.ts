@@ -234,8 +234,9 @@ class QaJiraLocalWorkerRuntime {
         dispatched.executionLeaseExpiresAt,
       );
       const broker = createQaJiraPinnedOperationalBrokerMap(pins, fetch, {
+        awpProjectId: dispatched.projectId,
         port: new PersistentJiraRequestCreatePort(
-          createQaJiraPinnedRequestCreatePort(pins),
+          createQaJiraPinnedRequestCreatePort(pins, fetch, dispatched.projectId),
           this.#effects,
           effectClaim,
         ),

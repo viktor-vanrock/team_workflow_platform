@@ -75,7 +75,7 @@ export interface QaJiraResolvedPins {
   readonly connectionRef: VersionedRef;
   readonly connectionContent: Readonly<Record<string, unknown>>;
   readonly connectionHeaderId: string;
-  readonly adapterFamily: "jira-cloud-v3";
+  readonly adapterFamily: "jira-cloud-v3" | "jira-dc-9-v2" | "jira-dc-10-v2" | "jira-dc-11-v2";
   readonly adapterContractVersion: "1.0.0";
 }
 
@@ -84,6 +84,32 @@ export interface QaJiraResolvedPinEntry {
   readonly profileContent: Readonly<Record<string, unknown>>;
   readonly mappingContent: Readonly<Record<string, unknown>>;
   readonly connectionContent: Readonly<Record<string, unknown>>;
+}
+
+export function assertDemoJiraSourceConnection(
+  entries: readonly QaJiraResolvedPinEntry[],
+  environment: Readonly<{ AWP_ENVIRONMENT?: string; AWP_SUPERADMIN_ENVIRONMENT?: string }>,
+): void {
+  const primaryProfileEnvelope = entries[0]?.profileContent.profileConfiguration;
+  const primaryProfile =
+    primaryProfileEnvelope &&
+    typeof primaryProfileEnvelope === "object" &&
+    !Array.isArray(primaryProfileEnvelope)
+      ? (primaryProfileEnvelope as Record<string, unknown>).value
+      : entries[0]?.profileContent;
+  if (
+    environment.AWP_ENVIRONMENT === "NON_PROD" &&
+    environment.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+    primaryProfile &&
+    typeof primaryProfile === "object" &&
+    !Array.isArray(primaryProfile) &&
+    (primaryProfile as Record<string, unknown>).projectDiscriminatorStrategy === "LABEL" &&
+    (!entries[0] ||
+      !entries[1] ||
+      entries[0].pin.connectionRef.id !== entries[1].pin.connectionRef.id ||
+      entries[0].pin.connectionRef.version !== entries[1].pin.connectionRef.version)
+  )
+    throw new Error("JIRA_DEMO_SOURCE_SAME_CONNECTION_REQUIRED");
 }
 
 export interface QaJiraRequestCreateCommandIdentity {
@@ -314,7 +340,12 @@ async function loadQaJiraRequestCreateConfiguration(
     assertQaJiraConfiguredEndpoint(environment, scope, configuredEndpoint);
     const adapterFamily = String(runtimeConnection.adapterFamily ?? "");
     const adapterContractVersion = String(runtimeConnection.adapterContractVersion ?? "");
-    if (adapterFamily !== "jira-cloud-v3" || adapterContractVersion !== "1.0.0") {
+    if (
+      !["jira-cloud-v3", "jira-dc-9-v2", "jira-dc-10-v2", "jira-dc-11-v2"].includes(
+        adapterFamily,
+      ) ||
+      adapterContractVersion !== "1.0.0"
+    ) {
       throw new Error("JIRA_ADAPTER_PIN_UNSUPPORTED");
     }
     const authorityNamespaceHash = sha256({
@@ -353,6 +384,7 @@ async function loadQaJiraRequestCreateConfiguration(
       }),
     );
   }
+  assertDemoJiraSourceConnection(entries, process.env);
   const pinSet = ConfigurationPinSet.create(entries.map(({ pin }) => pin));
   const primaryEntry = entries[0]!;
   return Object.freeze({
@@ -367,7 +399,7 @@ async function loadQaJiraRequestCreateConfiguration(
     connectionRef: primaryEntry.pin.connectionRef,
     connectionContent: primaryEntry.connectionContent,
     connectionHeaderId: primaryEntry.pin.connectionRef.id,
-    adapterFamily: "jira-cloud-v3",
+    adapterFamily: primaryEntry.pin.adapterFamily as QaJiraResolvedPins["adapterFamily"],
     adapterContractVersion: "1.0.0",
   });
 }

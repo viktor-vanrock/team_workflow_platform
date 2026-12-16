@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  assertCurrentDevQaCreateConfiguration,
+  assertCurrentQaOperationalConfiguration,
   PublishedQaSessionRuntime,
   type QaSessionRuntimeAuthority,
 } from "../../../packages/runtime-composition/src/pilot/manual-session-runtime.ts";
@@ -93,6 +95,41 @@ describe("008 manual session runtime configuration", () => {
     expect(permissions).toEqual(["queue.work-admit"]);
     expect(queries).toBe(0);
     expect(effects).toBe(0);
+  });
+
+  it("checks create and read only for the fixed dev demo while preserving the session transition requirement", async () => {
+    const query = vi.fn().mockResolvedValue([{ header_id: "profile", version: 1 }]);
+    const source = { query };
+    const demoPins = {
+      ...pins,
+      workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+      projectId: "014a1180-bd9d-4904-9b77-91e917967aaa",
+    };
+    const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    await assertCurrentDevQaCreateConfiguration(source as never, demoPins, env);
+    expect(JSON.parse(query.mock.calls[0]![1][13])).toEqual([
+      { operation: "request.create", effect: "WRITE" },
+      { operation: "request.read", effect: "READ" },
+    ]);
+    await assertCurrentQaOperationalConfiguration(source as never, demoPins);
+    expect(JSON.parse(query.mock.calls[1]![1][13])).toEqual([
+      { operation: "request.transition", effect: "WRITE" },
+    ]);
+    for (const [flags, target] of [
+      [{ ...env, AWP_ENVIRONMENT: "PROD" }, demoPins],
+      [{ ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" }, demoPins],
+      [env, { ...demoPins, workspaceId: "other" }],
+      [env, { ...demoPins, projectId: "other" }],
+    ] as const) {
+      await expect(
+        assertCurrentDevQaCreateConfiguration(source as never, target, flags),
+      ).rejects.toThrow("QA_SESSION_CONFIGURATION_DENIED");
+    }
+    expect(query).toHaveBeenCalledTimes(2);
+    query.mockResolvedValueOnce([]);
+    await expect(
+      assertCurrentDevQaCreateConfiguration(source as never, demoPins, env),
+    ).rejects.toThrow("QA_SESSION_CONFIGURATION_DENIED");
   });
 
   it("binds effect admission to the verified session actor", async () => {

@@ -4,6 +4,7 @@ import type { CorporateAgentGrantConfiguration } from "./extensions/corporate-ag
 import type { CorporateQaHostConfig } from "./extensions/corporate-qa-config.ts";
 
 export interface CorporateQaStartupContext {
+  readonly browserOrigin?: string;
   readonly environment: RuntimeEnvironment;
   readonly qaConfig: CorporateQaHostConfig;
   readonly agentConfig: readonly CorporateAgentGrantConfiguration[];

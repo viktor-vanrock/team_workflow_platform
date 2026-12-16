@@ -2,7 +2,7 @@ replicaCount: 1
 image:
   repository: registry.sberdevices.ru/rndbtoc/team-workflow-platform/workspace
   pullPolicy: IfNotPresent
-  command: [pnpm, --filter, "@awp/api", "start:workspace"]
+  command: [node, --import, tsx, /workspace/apps/api/src/workspace-main.ts]
 imagePullSecrets:
   - name: gitlab-registry-secret-rndbtoc
 serviceAccount:
@@ -12,7 +12,7 @@ serviceAccount:
 podAnnotations:
   vault.hashicorp.com/agent-inject: "true"
   vault.hashicorp.com/agent-pre-populate-only: "true"
-  vault.hashicorp.com/role: p-rndml
+  vault.hashicorp.com/role: d-rndml
   vault.hashicorp.com/agent-inject-secret-hermes_token: rndml/team-workflow-platform/hermes
   vault.hashicorp.com/agent-inject-template-hermes_token: |
     {{- with secret "rndml/team-workflow-platform/hermes" -}}
@@ -41,12 +41,22 @@ podAnnotations:
 bootstrapPodAnnotations:
   vault.hashicorp.com/agent-inject: "true"
   vault.hashicorp.com/agent-pre-populate-only: "true"
-  vault.hashicorp.com/role: p-rndml
+  vault.hashicorp.com/role: d-rndml
   vault.hashicorp.com/agent-inject-secret-database_url: rndml/team-workflow-platform/migrator
   vault.hashicorp.com/agent-inject-template-database_url: |
     {{- with secret "rndml/team-workflow-platform/migrator" -}}
     {{ .Data.data.DATABASE_URL }}
     {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-workspace_config: rndml/team-workflow-platform/workspace
+  vault.hashicorp.com/agent-inject-template-workspace_config: |
+    {{- with secret "rndml/team-workflow-platform/workspace" -}}
+    {{ .Data.data.WORKSPACE_CONFIG }}
+    {{- end -}}
+bootstrapSuperadmin:
+  AWP_ENVIRONMENT: NON_PROD
+  AWP_BOOTSTRAP_SUPERADMIN_SUBJECT: "f:2tJemHfxRMOUO17xFbuElA:avivashkin"
+  AWP_SUPERADMIN_ENVIRONMENT: "dev"
+  AWP_WORKSPACE_CONFIG_PATH: /vault/secrets/workspace_config
 securityContext:
   runAsNonRoot: true
   allowPrivilegeEscalation: false
@@ -73,8 +83,14 @@ configMap:
   enabled: true
   config:
     PORT: "3000"
+    AWP_ENVIRONMENT: NON_PROD
+    AWP_AUTH_CALLBACK_DIAGNOSTICS: dev
+    AWP_SUPERADMIN_ENVIRONMENT: dev
+    AWP_STEPUP_RELAXED_DEV: "true"
+    TSX_TSCONFIG_PATH: /workspace/tsconfig.base.json
     npm_config_verify_deps_before_run: "false"
     AWP_HERMES_URL: http://hermes:3020
+    AWP_QA_API_ORIGIN: http://qa-api:3000
     AWP_HERMES_TOKEN_PATH: /vault/secrets/hermes_token
     AWP_WORKSPACE_CONFIG_PATH: /vault/secrets/workspace_config
     AWP_WORKSPACE_DATABASE_URL_FILE: /vault/secrets/database_url
@@ -105,5 +121,5 @@ resources:
     cpu: 250m
     memory: 512Mi
   limits:
-    cpu: "2"
-    memory: 2Gi
+    cpu: "1"
+    memory: 1Gi

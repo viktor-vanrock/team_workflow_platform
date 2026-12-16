@@ -8204,7 +8204,7 @@ export const schemaDocuments = [
     "contributionOrder": 200,
     "sourcePath": "specs/002-qa-manual-walking-skeleton/contracts/schemas/operational-work-item/request-create.v1.schema.json",
     "id": "urn:awp:schemas:operational-work-item:request-create:v1",
-    "digest": "sha256:39b2ad100affd526647f81ebfd8ba5dee53d9725ba43b1dbd4ce117e9be290de",
+    "digest": "sha256:1b6a05524732451d2c59b3a536cebcaf693ef65e07d4a42fce5c6fdf093ad47d",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:operational-work-item:request-create:v1",
@@ -8221,6 +8221,9 @@ export const schemaDocuments = [
         "dataClassificationKey"
       ],
       "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
         "sourceDraftId": {
           "type": "string",
           "format": "uuid"
@@ -8252,6 +8255,26 @@ export const schemaDocuments = [
           "minLength": 1,
           "maxLength": 20000
         },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "businessImpact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "awpRequestUrl": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 4096
+        },
         "acceptanceOutcome": {
           "description": "Optional exact human acceptance outcome; omitted rather than invented when absent.",
           "type": "string",
@@ -8272,7 +8295,57 @@ export const schemaDocuments = [
         "dataClassificationKey": {
           "$ref": "urn:awp:schemas:qa:common:v1#/$defs/ClassificationKey"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "schemaVersion"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "author"
+            ],
+            "properties": {
+              "summary": {
+                "maxLength": 255
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                {
+                  "required": [
+                    "businessImpact"
+                  ]
+                },
+                {
+                  "required": [
+                    "author"
+                  ]
+                },
+                {
+                  "required": [
+                    "awpRequestUrl"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   },
   {
@@ -23564,7 +23637,7 @@ export const schemaDocuments = [
     "contributionOrder": 300,
     "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/mapping.v1.schema.json",
     "id": "urn:awp:schemas:jira:mapping:v1",
-    "digest": "sha256:090ccbb3423308920ba25e0593b127e6eb671624c471cf0a92f524e81c8da2e2",
+    "digest": "sha256:cfa543b2cc051808a9f00d27cb9852b276e704aa2eead3fc5dc745f90e5c8a4e",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:jira:mapping:v1",
@@ -23582,6 +23655,50 @@ export const schemaDocuments = [
       "properties": {
         "schemaVersion": {
           "const": 1
+        },
+        "projectDiscriminatorStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "authorityScopeKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._:-]{1,100}$"
+        },
+        "requestCreateFieldIds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "summary"
+          ],
+          "properties": {
+            "summary": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "description": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "projectDiscriminator": {
+              "$ref": "#/$defs/JiraFieldId"
+            },
+            "acceptanceOutcome": {
+              "$ref": "#/$defs/JiraFieldId"
+            }
+          }
+        },
+        "projectDiscriminator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requestCreateFixedFields": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "$ref": "#/$defs/JiraFieldId"
+          },
+          "additionalProperties": true
         },
         "inputSchemaRef": {
           "$ref": "#/$defs/SchemaRef"
@@ -24711,7 +24828,7 @@ export const schemaDocuments = [
     "contributionOrder": 300,
     "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json",
     "id": "urn:awp:schemas:jira:qa-request-profile:v1",
-    "digest": "sha256:24daaef37b9998a3f83cb1dee6bedb12a7ef550889ac7e52d11bd4a4ec0398ae",
+    "digest": "sha256:3cabb9d99b69ea7a593f036aae9bc9eccfe1e0ec8a4d8f4e2964ab25a9f1cbab",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:awp:schemas:jira:qa-request-profile:v1",
@@ -24764,10 +24881,45 @@ export const schemaDocuments = [
           "$ref": "#/$defs/IdName"
         },
         "projectDiscriminatorFieldId": {
-          "$ref": "#/$defs/CustomField"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "projectDiscriminatorStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "serviceReporter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
         },
         "effectMarkerFieldId": {
-          "$ref": "#/$defs/CustomField"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "effectMarkerStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "markerProjectKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
         },
         "createJqlScope": {
           "$ref": "#/$defs/FixedJql"
@@ -24810,7 +24962,8 @@ export const schemaDocuments = [
             "requesterMode": {
               "enum": [
                 "VERIFIED_REPORTER",
-                "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD"
+                "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD",
+                "SERVICE_REPORTER_AWP_DRAFT"
               ]
             },
             "requesterFieldId": {
@@ -24820,7 +24973,7 @@ export const schemaDocuments = [
         },
         "operations": {
           "type": "array",
-          "minItems": 2,
+          "minItems": 1,
           "uniqueItems": true,
           "items": {
             "enum": [
@@ -24831,25 +24984,15 @@ export const schemaDocuments = [
               "request.set-due-date"
             ]
           },
-          "allOf": [
-            {
-              "contains": {
-                "const": "request.create"
-              }
-            },
-            {
-              "contains": {
-                "const": "request.transition"
-              }
-            }
-          ]
+          "contains": {
+            "const": "request.create"
+          }
         },
         "transitionInputSchemaRef": {
           "$ref": "#/$defs/ContentRef"
         },
         "transitionMappings": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 128,
           "items": {
             "type": "object",
@@ -24915,24 +25058,40 @@ export const schemaDocuments = [
           }
         },
         "directImport": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "confirmationMode",
-            "requireVerifiedCreator",
-            "onUnverified"
-          ],
-          "properties": {
-            "confirmationMode": {
-              "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode",
+                "requireVerifiedCreator",
+                "onUnverified"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+                },
+                "requireVerifiedCreator": {
+                  "const": true
+                },
+                "onUnverified": {
+                  "const": "AWAITING_CONFIRMATION"
+                }
+              }
             },
-            "requireVerifiedCreator": {
-              "const": true
-            },
-            "onUnverified": {
-              "const": "AWAITING_CONFIRMATION"
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "DISABLED"
+                }
+              }
             }
-          }
+          ]
         },
         "webhook": {
           "$ref": "#/$defs/WebhookPolicy"
@@ -25005,6 +25164,875 @@ export const schemaDocuments = [
           ]
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "markerProjectKey"
+            ],
+            "properties": {
+              "effectMarkerFieldId": {
+                "const": "labels"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "effectMarkerFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              }
+            },
+            "not": {
+              "required": [
+                "markerProjectKey"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "projectDiscriminatorStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "serviceReporter",
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "const": "labels"
+              },
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              },
+              "identityPolicy": {
+                "properties": {
+                  "providerIdentityKind": {
+                    "const": "DC_STABLE_USER_ID"
+                  },
+                  "requesterMode": {
+                    "const": "SERVICE_REPORTER_AWP_DRAFT"
+                  }
+                }
+              },
+              "directImport": {
+                "properties": {
+                  "confirmationMode": {
+                    "const": "DISABLED"
+                  }
+                }
+              },
+              "operations": {
+                "maxItems": 1
+              },
+              "transitionMappings": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              },
+              "operations": {
+                "minItems": 2,
+                "contains": {
+                  "const": "request.transition"
+                }
+              },
+              "transitionMappings": {
+                "minItems": 1
+              }
+            },
+            "not": {
+              "required": [
+                "serviceReporter"
+              ]
+            }
+          }
+        }
+      ],
+      "$defs": {
+        "Digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "ContentRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version",
+            "contentHash"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "contentHash": {
+              "$ref": "#/$defs/Digest"
+            }
+          }
+        },
+        "IdName": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "CustomField": {
+          "type": "string",
+          "pattern": "^customfield_[0-9]+$"
+        },
+        "FixedJql": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "templateKey",
+            "contentHash"
+          ],
+          "properties": {
+            "templateKey": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$"
+            },
+            "contentHash": {
+              "$ref": "#/$defs/Digest"
+            }
+          }
+        },
+        "NormalizedStatus": {
+          "enum": [
+            "NEW",
+            "NEEDS_INFO",
+            "READY",
+            "PLANNED",
+            "IN_PROGRESS",
+            "REVIEW",
+            "BLOCKED",
+            "DONE",
+            "CANCELLED"
+          ]
+        },
+        "StatusMapping": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rawStatusId",
+            "rawStatusName",
+            "normalizedStatus"
+          ],
+          "properties": {
+            "rawStatusId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rawStatusName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "normalizedStatus": {
+              "$ref": "#/$defs/NormalizedStatus"
+            }
+          }
+        },
+        "PriorityMapping": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "priorityId",
+            "priorityName",
+            "normalizedKey"
+          ],
+          "properties": {
+            "priorityId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "priorityName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "normalizedKey": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$"
+            }
+          }
+        },
+        "WebhookPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "registrationKind",
+            "verificationMode",
+            "deliveryIdentityMode",
+            "retryHorizonSeconds",
+            "dedupeHorizonSeconds"
+          ],
+          "properties": {
+            "registrationKind": {
+              "enum": [
+                "ADMIN_STATIC",
+                "DYNAMIC_REFRESHED",
+                "LOCAL_FAKE"
+              ]
+            },
+            "verificationMode": {
+              "enum": [
+                "HMAC",
+                "OPAQUE_PATH_SECRET_AND_DEDUPE",
+                "LOCAL_HMAC"
+              ]
+            },
+            "deliveryIdentityMode": {
+              "enum": [
+                "CLOUD_HEADER",
+                "CHANGELOG_TUPLE",
+                "CANONICAL_PAYLOAD_HASH"
+              ]
+            },
+            "secretRotationPolicyRef": {
+              "$ref": "#/$defs/ContentRef"
+            },
+            "retryHorizonSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 1209600
+            },
+            "dedupeHorizonSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 2592000
+            },
+            "expirySeconds": {
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 2592000
+            },
+            "renewalLeadSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 604800
+            },
+            "bootstrapCredentialRef": {
+              "$ref": "#/$defs/ContentRef"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "registrationKind": {
+                    "const": "DYNAMIC_REFRESHED"
+                  }
+                },
+                "required": [
+                  "registrationKind"
+                ]
+              },
+              "then": {
+                "required": [
+                  "expirySeconds",
+                  "renewalLeadSeconds",
+                  "bootstrapCredentialRef"
+                ]
+              }
+            }
+          ]
+        },
+        "ReconciliationPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "freshnessTargetSeconds",
+            "webhookGraceSeconds",
+            "pollIntervalSeconds",
+            "fullSweepIntervalSeconds",
+            "overlapSeconds",
+            "pageSize",
+            "maxConcurrency"
+          ],
+          "properties": {
+            "freshnessTargetSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 86400
+            },
+            "webhookGraceSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400
+            },
+            "pollIntervalSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 86400
+            },
+            "fullSweepIntervalSeconds": {
+              "type": "integer",
+              "minimum": 300,
+              "maximum": 604800
+            },
+            "overlapSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            },
+            "pageSize": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "maxConcurrency": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          }
+        },
+        "RateBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "windowSeconds",
+            "maxRequests",
+            "burst",
+            "maxInFlight",
+            "maxRetryAfterSeconds"
+          ],
+          "properties": {
+            "windowSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "maxRequests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000
+            },
+            "burst": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "maxInFlight": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "maxRetryAfterSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "contributionKey": "003-jira-operational-authority",
+    "contributionOrder": 300,
+    "sourcePath": "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v2.schema.json",
+    "id": "urn:awp:schemas:jira:qa-request-profile:v2",
+    "digest": "sha256:26942c13b532840808434d1355a2ffb1a76e1e79a354a22c3101c1008e0f8c4f",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:awp:schemas:jira:qa-request-profile:v2",
+      "title": "Central Jira QA Request Profile",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "logicalRole",
+        "adapterFamily",
+        "project",
+        "issueType",
+        "projectDiscriminatorFieldId",
+        "effectMarkerFieldId",
+        "createJqlScope",
+        "importJqlScope",
+        "mappingRef",
+        "statusMappings",
+        "priorityMappings",
+        "identityPolicy",
+        "operations",
+        "transitionInputSchemaRef",
+        "transitionMappings",
+        "sourceLinkPolicy",
+        "directImport",
+        "webhook",
+        "reconciliation",
+        "rateBudget",
+        "concurrency"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "logicalRole": {
+          "const": "QA_REQUEST_AUTHORITY"
+        },
+        "adapterFamily": {
+          "enum": [
+            "jira-cloud-v3",
+            "jira-dc-9-v2",
+            "jira-dc-10-v2",
+            "jira-dc-11-v2"
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/IdName"
+        },
+        "issueType": {
+          "$ref": "#/$defs/IdName"
+        },
+        "projectDiscriminatorFieldId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "projectDiscriminatorStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "serviceReporter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "effectMarkerFieldId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomField"
+            },
+            {
+              "const": "labels"
+            }
+          ]
+        },
+        "effectMarkerStrategy": {
+          "enum": [
+            "CUSTOM_FIELD",
+            "LABEL"
+          ]
+        },
+        "markerProjectKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+        },
+        "createJqlScope": {
+          "$ref": "#/$defs/FixedJql"
+        },
+        "importJqlScope": {
+          "$ref": "#/$defs/FixedJql"
+        },
+        "mappingRef": {
+          "$ref": "#/$defs/ContentRef"
+        },
+        "statusMappings": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/StatusMapping"
+          }
+        },
+        "priorityMappings": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/PriorityMapping"
+          }
+        },
+        "identityPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "providerIdentityKind",
+            "requesterMode"
+          ],
+          "properties": {
+            "providerIdentityKind": {
+              "enum": [
+                "CLOUD_ACCOUNT_ID",
+                "DC_STABLE_USER_ID"
+              ]
+            },
+            "requesterMode": {
+              "enum": [
+                "VERIFIED_REPORTER",
+                "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD",
+                "SERVICE_REPORTER_AWP_DRAFT"
+              ]
+            },
+            "requesterFieldId": {
+              "$ref": "#/$defs/CustomField"
+            }
+          }
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "request.create",
+              "request.read",
+              "request.transition",
+              "request.assign",
+              "request.set-priority",
+              "request.set-due-date"
+            ]
+          },
+          "contains": {
+            "const": "request.create"
+          }
+        },
+        "transitionInputSchemaRef": {
+          "$ref": "#/$defs/ContentRef"
+        },
+        "transitionMappings": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fromStatusId",
+              "toNormalizedStatus",
+              "transitionId"
+            ],
+            "properties": {
+              "fromStatusId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "toNormalizedStatus": {
+                "$ref": "#/$defs/NormalizedStatus"
+              },
+              "transitionId": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "sourceLinkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "requiredWhenSourcePresent",
+            "auxiliaryLogicalRole",
+            "crossAuthorityStrategy",
+            "jiraLinkTypeId",
+            "direction",
+            "remoteGlobalIdPrefix"
+          ],
+          "properties": {
+            "requiredWhenSourcePresent": {
+              "const": true
+            },
+            "auxiliaryLogicalRole": {
+              "const": "SOURCE_CONTEXT"
+            },
+            "crossAuthorityStrategy": {
+              "enum": [
+                "NATIVE_SAME_AUTHORITY",
+                "REMOTE_LINK"
+              ]
+            },
+            "jiraLinkTypeId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "direction": {
+              "enum": [
+                "INWARD",
+                "OUTWARD"
+              ]
+            },
+            "remoteGlobalIdPrefix": {
+              "type": "string",
+              "pattern": "^awp:[A-Za-z0-9._-]+:$"
+            }
+          }
+        },
+        "directImport": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode",
+                "requireVerifiedCreator",
+                "onUnverified"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+                },
+                "requireVerifiedCreator": {
+                  "const": true
+                },
+                "onUnverified": {
+                  "const": "AWAITING_CONFIRMATION"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirmationMode"
+              ],
+              "properties": {
+                "confirmationMode": {
+                  "const": "DISABLED"
+                }
+              }
+            }
+          ]
+        },
+        "webhook": {
+          "$ref": "#/$defs/WebhookPolicy"
+        },
+        "reconciliation": {
+          "$ref": "#/$defs/ReconciliationPolicy"
+        },
+        "rateBudget": {
+          "$ref": "#/$defs/RateBudget"
+        },
+        "concurrency": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "safetyEvidenceRef"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "JIRA_SIDE_CAS",
+                "COMPARE_AND_VERIFY"
+              ]
+            },
+            "safetyEvidenceRef": {
+              "$ref": "#/$defs/ContentRef"
+            },
+            "conditionalMutationCapabilityRef": {
+              "$ref": "#/$defs/ContentRef"
+            },
+            "riskAcceptanceRef": {
+              "$ref": "#/$defs/ContentRef"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "JIRA_SIDE_CAS"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              },
+              "then": {
+                "required": [
+                  "conditionalMutationCapabilityRef"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "COMPARE_AND_VERIFY"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              },
+              "then": {
+                "required": [
+                  "riskAcceptanceRef"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "markerProjectKey"
+            ],
+            "properties": {
+              "effectMarkerFieldId": {
+                "const": "labels"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "effectMarkerFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              }
+            },
+            "not": {
+              "required": [
+                "markerProjectKey"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "projectDiscriminatorStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorStrategy": {
+                "const": "LABEL"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "serviceReporter",
+              "effectMarkerStrategy"
+            ],
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "const": "labels"
+              },
+              "effectMarkerStrategy": {
+                "const": "LABEL"
+              },
+              "identityPolicy": {
+                "properties": {
+                  "providerIdentityKind": {
+                    "const": "DC_STABLE_USER_ID"
+                  },
+                  "requesterMode": {
+                    "const": "SERVICE_REPORTER_AWP_DRAFT"
+                  }
+                }
+              },
+              "directImport": {
+                "properties": {
+                  "confirmationMode": {
+                    "const": "DISABLED"
+                  }
+                }
+              },
+              "operations": {
+                "maxItems": 2,
+                "items": {
+                  "enum": [
+                    "request.create",
+                    "request.read"
+                  ]
+                }
+              },
+              "transitionMappings": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "projectDiscriminatorFieldId": {
+                "type": "string",
+                "pattern": "^customfield_[0-9]+$"
+              },
+              "operations": {
+                "minItems": 2,
+                "contains": {
+                  "const": "request.transition"
+                },
+                "items": {
+                  "enum": [
+                    "request.create",
+                    "request.transition",
+                    "request.assign",
+                    "request.set-priority",
+                    "request.set-due-date"
+                  ]
+                }
+              },
+              "transitionMappings": {
+                "minItems": 1
+              }
+            },
+            "not": {
+              "required": [
+                "serviceReporter"
+              ]
+            }
+          }
+        }
+      ],
       "$defs": {
         "Digest": {
           "type": "string",
@@ -57179,6 +58207,195 @@ export const schemaDocuments = [
             "required": [
               "revokedAt",
               "previousRevisionRef"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "contributionKey": "007-project-onboarding-evidence-security",
+    "contributionOrder": 700,
+    "sourcePath": "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-onboarding-dev-view.v1.schema.json",
+    "id": "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+    "digest": "sha256:e82bb715487b7a556d9d06838943051848bd802985e5ff535418675a66f4c32d",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+      "title": "Development project onboarding view v1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "workspaceId",
+        "projectId",
+        "version",
+        "stage",
+        "qaCapabilityMode",
+        "operationalState",
+        "intendedCapabilityMode",
+        "projectRegistryRef",
+        "bindingRef",
+        "starterEntitlementSetHash",
+        "gateResultRefs",
+        "ownerSetHash",
+        "actor",
+        "reason",
+        "correlationId",
+        "createdAt",
+        "contentHash"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "workspaceId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/uuid"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stage": {
+          "enum": [
+            "DRAFT",
+            "VALIDATING",
+            "NEEDS_FIX",
+            "SHADOW",
+            "PILOT_ACTIVE"
+          ]
+        },
+        "qaCapabilityMode": {
+          "enum": [
+            "MANUAL_ONLY",
+            "FULL_QA"
+          ]
+        },
+        "operationalState": {
+          "enum": [
+            "ACTIVE",
+            "SUSPENDED"
+          ]
+        },
+        "intendedCapabilityMode": {
+          "enum": [
+            "MANUAL_ONLY",
+            "FULL_QA"
+          ]
+        },
+        "projectRegistryRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+        },
+        "bindingRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version",
+            "contentHash",
+            "rowVersion"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "contentHash": {
+              "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+            },
+            "rowVersion": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "qaProjectContextRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+        },
+        "starterEntitlementSetHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        },
+        "gateResultRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+          },
+          "uniqueItems": true
+        },
+        "ownerSetHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        },
+        "incidentRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/nonEmpty"
+        },
+        "actor": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/humanActor"
+        },
+        "reasonCode": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/stableKey"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "correlationId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/correlationId"
+        },
+        "causationId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/correlationId"
+        },
+        "createdAt": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/timestamp"
+        },
+        "contentHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stage": {
+                "enum": [
+                  "SHADOW",
+                  "PILOT_ACTIVE"
+                ]
+              }
+            },
+            "required": [
+              "stage"
+            ]
+          },
+          "then": {
+            "required": [
+              "bindingRef",
+              "qaProjectContextRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operationalState": {
+                "const": "SUSPENDED"
+              }
+            },
+            "required": [
+              "operationalState"
+            ]
+          },
+          "then": {
+            "required": [
+              "incidentRef"
             ]
           }
         }

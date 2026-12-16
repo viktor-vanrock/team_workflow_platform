@@ -26,6 +26,7 @@ import {
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
+import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
 import type { CorporateWorkerCommandContext } from "../pilot/worker-command-context.ts";
 import { qaUs1OperationalRoute } from "../qa/operational-composition.ts";
 import { createUnresolvedCorporateQaResponseChannels } from "./corporate-response-channels.ts";
@@ -168,10 +169,12 @@ export function createQaJiraCorporateWorkerSteps(
           );
           const transport = input.factories.jiraTransport(grant.binding.ref.id);
           const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
+            awpProjectId: command.projectId,
             port: new PersistentJiraRequestCreatePort(
-              createQaJiraPinnedRequestCreatePort(pins, transport),
+              createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId),
               effects,
               claim,
+              { ambiguousOnCreateFailure: devJiraOnlyWorker({ component: "worker", env: process.env }) },
             ),
             receipts: new PersistentJiraRequestSubEffectStore(effects, claim),
           });

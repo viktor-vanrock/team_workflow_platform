@@ -28,6 +28,7 @@ import {
   listConfirmedQaBacklog,
   onQaRequestConfirmed,
   type QaConfirmedDraft,
+  qaCreateInputFromDraft,
   type QaIntakePayload,
   type QaOperationalRequestCreateResult,
   QaProjectPolicyRepository,
@@ -59,6 +60,7 @@ import {
   type CorporateCommandAdmissionAuthority,
   QA_COMMAND_ADMISSION_AUTHORITY,
 } from "./corporate-command-admission.ts";
+import { assertDevJiraEvidenceExists } from "./dev-jira-evidence.ts";
 import {
   authorizeQaApi,
   QA_DATA_SOURCE,
@@ -66,6 +68,7 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "./qa-api-authorization.ts";
+import { qaCreateReplayPayload } from "./qa-create-replay.ts";
 import { QA_INTAKE_CONFIGURATION, type QaIntakeConfiguration } from "./qa-intake-configuration.ts";
 
 interface ScopeContext {
@@ -242,6 +245,24 @@ export class QaPackController {
     if (!row) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
     if (row.created_by !== scope.principalId)
       throw new ForbiddenException("QA_ORIGINAL_REQUESTER_REQUIRED");
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+    ) {
+      const [active] = (await this.source.query(
+        "SELECT w.active_definition_id,d.definition_version FROM workspace_work_types w JOIN work_type_definitions d ON d.id=w.active_definition_id WHERE w.workspace_id=$1 AND w.work_type_key='qa.validation' AND w.intake_state='ENABLED'",
+        [workspaceId],
+      )) as readonly { active_definition_id: string; definition_version: string }[];
+      if (
+        active?.definition_version === "1.6.0" &&
+        row.work_type_definition_id !== active.active_definition_id
+      )
+        throw new ConflictException({
+          code: "QA_DRAFT_DEFINITION_OUTDATED",
+          message: "Создайте новый черновик",
+        });
+    }
+    await assertDevJiraEvidenceExists(this.source, { workspaceId, projectId }, process.env);
     let configuration: Awaited<ReturnType<QaIntakeConfiguration["load"]>>;
     try {
       configuration = await this.configuration.load({ workspaceId, projectId });
@@ -272,6 +293,24 @@ export class QaPackController {
     if (sourceCommand && unitOfWork instanceof CorporateAdmissionUnitOfWork)
       await unitOfWork.assertReplay(sourceCommand);
     if (this.deliveryMode === "DURABLE_WORKER" && sourceCommand?.status === "CONFIRMED") {
+      const currentPayload = json<QaIntakePayload>(row.intake_payload);
+      const currentInput = qaCreateInputFromDraft(
+        {
+          id: draftId,
+          payload: currentPayload,
+          authoritativeClassificationKey: currentPayload.requestedClassificationKey,
+        },
+        {
+          author: String(row.subject),
+          projectId,
+          ...(configuration.browserOrigin ? { browserOrigin: configuration.browserOrigin } : {}),
+        },
+      );
+      if (
+        digest(sourceCommand.payload) !==
+        digest(qaCreateReplayPayload(sourceCommand.payload, currentInput))
+      )
+        throw new ConflictException("QA_DRAFT_CREATE_IDENTITY_CONFLICT");
       const materialized = (await this.source.query(
         "SELECT id FROM work_items WHERE workspace_id=$1 AND project_id=$2 AND source_draft_id=$3 ORDER BY id",
         [workspaceId, projectId, draftId],
@@ -374,6 +413,7 @@ export class QaPackController {
       profileRef,
       clientRequestKey,
       evaluatedAt,
+      ...(configuration.browserOrigin ? { browserOrigin: configuration.browserOrigin } : {}),
       responseChannels: configuration.responseChannels,
       commandGateway: {
         submit: async (_ctx, intent) => {
@@ -396,7 +436,8 @@ export class QaPackController {
                 await unitOfWork.assertReplay(existing);
               if (
                 digest(existing.target) !== digest(intent.target) ||
-                digest(existing.payload) !== digest(intent.payload) ||
+                digest(existing.payload) !==
+                  digest(qaCreateReplayPayload(existing.payload, intent.payload)) ||
                 digest(existing.bindingRef) !== digest(intent.bindingRef) ||
                 digest(existing.profileRef) !== digest(intent.profileRef) ||
                 existing.source.intakeDraftId !== draftId ||
@@ -419,6 +460,8 @@ export class QaPackController {
             };
             const replay = await loadStableReplay();
             if (replay) return replay;
+            if (Array.from(intent.payload.summary).length > 255)
+              throw new BadRequestException("JIRA_SUMMARY_TOO_LONG");
             const gateway = new CommandGateway(
               unitOfWork,
               { now: () => new Date(evaluatedAt) },
@@ -453,6 +496,8 @@ export class QaPackController {
               throw error;
             }
           }
+          if (!prior && Array.from(intent.payload.summary).length > 255)
+            throw new BadRequestException("JIRA_SUMMARY_TOO_LONG");
           const inserted = (await this.source.query(
             "INSERT INTO connector_commands(id,workspace_id,project_id,actor,capability_key,capability_version,operation,target,payload,binding_ref,profile_ref,effect_idempotency_key,state,result,correlation_id,causation_id,created_at) VALUES($1,$2,$3,$4,'operational-work-item','1.0.0','request.create',$5,$6,$7,$8,$9,'QUEUED',NULL,$10,$11,$12) ON CONFLICT(effect_idempotency_key) DO NOTHING RETURNING id",
             [
@@ -477,7 +522,8 @@ export class QaPackController {
           if (!found[0]) throw new Error("QA_COMMAND_INSERT_LOST");
           if (
             digest(found[0].target) !== digest(intent.target) ||
-            digest(found[0].payload) !== digest(intent.payload)
+            digest(found[0].payload) !==
+              digest(qaCreateReplayPayload(found[0].payload, intent.payload))
           )
             throw new ConflictException("IDEMPOTENCY_KEY_CONFLICT");
           commandId = String(found[0].id);
@@ -544,7 +590,12 @@ export class QaPackController {
     }
     if (!receipt && !configuration.inlineService)
       throw new Error("QA_INLINE_SERVICE_NOT_CONFIGURED");
-    if (!receipt)
+    if (!receipt) {
+      const commands = (await this.source.query(
+        "SELECT payload FROM connector_commands WHERE id=$1",
+        [commandId],
+      )) as readonly Readonly<{ payload: unknown }>[];
+      if (!commands[0]) throw new Error("QA_COMMAND_NOT_FOUND");
       receipt = await this.operationalBroker[qaUs1OperationalRoute].invoke(
         {
           scope: { kind: "PROJECT", workspaceId, projectId },
@@ -557,8 +608,9 @@ export class QaPackController {
           signal: new AbortController().signal,
         },
         candidate.commandIntent.target,
-        candidate.commandIntent.payload,
+        qaCreateReplayPayload(commands[0].payload, candidate.commandIntent.payload),
       );
+    }
     const workItemId = deterministicUuid(`${commandId}:work-item`);
     const delta = await this.source.transaction(async (manager) => {
       await manager.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
@@ -701,18 +753,63 @@ export class QaPackController {
       [workspaceId, projectId, draftId, `qa-${draftId}`],
     )) as readonly Record<string, unknown>[];
     if (!rows[0]) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
-    const { intake_payload: payload, created_by: author, work_type_key: workType, ...status } = rows[0];
+    const {
+      intake_payload: payload,
+      created_by: author,
+      work_type_key: workType,
+      ...status
+    } = rows[0];
     if (status.state === "DRAFT" && workType === "qa.validation") {
       try {
-        if (author !== access.principalId || !defaultClassificationCatalog.permits(defaultClassificationCatalog.reference(access.authorization.classificationCeiling), defaultClassificationCatalog.reference(json<QaIntakePayload>(payload).requestedClassificationKey))) throw new Error();
+        if (
+          author !== access.principalId ||
+          !defaultClassificationCatalog.permits(
+            defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
+            defaultClassificationCatalog.reference(
+              json<QaIntakePayload>(payload).requestedClassificationKey,
+            ),
+          )
+        )
+          throw new Error();
       } catch {
         throw new NotFoundException("QA_DRAFT_NOT_FOUND");
       }
     }
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      workspaceId === "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" &&
+      projectId === "014a1180-bd9d-4904-9b77-91e917967aaa" &&
+      typeof status.work_item_id === "string"
+    ) {
+      const links = (await this.source.query(
+        `SELECT p.external_web_url FROM operational_bindings b
+         JOIN operational_projection_revisions p ON p.id=b.current_projection_revision_id
+           AND p.workspace_id=b.workspace_id AND p.project_id=b.project_id AND p.binding_id=b.id
+         WHERE b.workspace_id=$1 AND b.project_id=$2 AND b.work_item_id=$3`,
+        [workspaceId, projectId, status.work_item_id],
+      )) as readonly { external_web_url: string | null }[];
+      const url = links.length === 1 ? links[0]!.external_web_url : null;
+      if (
+        typeof url === "string" &&
+        /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(url)
+      )
+        return { ...status, external_web_url: url };
+      if (
+        typeof status.command_id === "string" &&
+        status.command_state !== "CONFIRMED"
+      )
+        return { ...status, jira_command_incomplete: true };
+    }
     return status;
   }
 
-  async #ownDrafts(request: QaSessionRequest, workspaceId: string, projectId: string, draftId?: string) {
+  async #ownDrafts(
+    request: QaSessionRequest,
+    workspaceId: string,
+    projectId: string,
+    draftId?: string,
+  ) {
     const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
     const rows = (await this.source.query(
       `SELECT d.id,d.state,d.row_version,d.intake_payload,d.created_at,d.updated_at
@@ -722,7 +819,9 @@ export class QaPackController {
        ORDER BY d.created_at DESC,d.id`,
       [workspaceId, projectId, access.principalId, draftId ?? null],
     )) as QaDraftRow[];
-    const ceiling = defaultClassificationCatalog.reference(access.authorization.classificationCeiling);
+    const ceiling = defaultClassificationCatalog.reference(
+      access.authorization.classificationCeiling,
+    );
     return rows.filter((row) => {
       try {
         const payload = json<QaIntakePayload>(row.intake_payload);
@@ -737,19 +836,45 @@ export class QaPackController {
   }
 
   @Get("qa/drafts")
-  async ownDrafts(@Req() request: QaSessionRequest, @Param("workspaceId") workspaceId: string, @Param("projectId") projectId: string, @Res({ passthrough: true }) response: ResponseLike) {
+  async ownDrafts(
+    @Req() request: QaSessionRequest,
+    @Param("workspaceId") workspaceId: string,
+    @Param("projectId") projectId: string,
+    @Res({ passthrough: true }) response: ResponseLike,
+  ) {
     const drafts = await this.#ownDrafts(request, workspaceId, projectId);
     response.setHeader("Cache-Control", "private, no-store");
-    return { items: drafts.map((draft) => ({ draftId: draft.id, state: draft.state, resourceVersion: draft.row_version, title: json<QaIntakePayload>(draft.intake_payload).title, createdAt: draft.created_at, updatedAt: draft.updated_at })) };
+    return {
+      items: drafts.map((draft) => ({
+        draftId: draft.id,
+        state: draft.state,
+        resourceVersion: draft.row_version,
+        title: json<QaIntakePayload>(draft.intake_payload).title,
+        createdAt: draft.created_at,
+        updatedAt: draft.updated_at,
+      })),
+    };
   }
 
   @Get("qa/drafts/:draftId")
-  async ownDraft(@Req() request: QaSessionRequest, @Param("workspaceId") workspaceId: string, @Param("projectId") projectId: string, @Param("draftId") draftId: string, @Res({ passthrough: true }) response: ResponseLike) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId)) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+  async ownDraft(
+    @Req() request: QaSessionRequest,
+    @Param("workspaceId") workspaceId: string,
+    @Param("projectId") projectId: string,
+    @Param("draftId") draftId: string,
+    @Res({ passthrough: true }) response: ResponseLike,
+  ) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId))
+      throw new NotFoundException("QA_DRAFT_NOT_FOUND");
     const [draft] = await this.#ownDrafts(request, workspaceId, projectId, draftId);
     if (!draft) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
     response.setHeader("Cache-Control", "private, no-store");
-    return { draftId: draft.id, state: draft.state, resourceVersion: draft.row_version, content: json<QaIntakePayload>(draft.intake_payload) };
+    return {
+      draftId: draft.id,
+      state: draft.state,
+      resourceVersion: draft.row_version,
+      content: json<QaIntakePayload>(draft.intake_payload),
+    };
   }
 
   @Get("qa/backlog")

@@ -15,8 +15,11 @@ import {
   createPilotDevelopmentComposition,
   createPilotNonLocalComposition,
   type DeploymentStartup,
+  devJiraOnlyWorker,
   loadEnvironment,
   type PilotNonLocalCompositionOptions,
+  publishDevWorkerFence,
+  type RuntimeEnvironment,
   selectRuntimeComposition,
 } from "@awp/runtime-composition";
 
@@ -24,6 +27,7 @@ import type { NamedWorkerLoopContribution } from "./app.module.ts";
 
 export interface PilotNonLocalWorkerEntrypoint {
   readonly source: DataSource;
+  readonly environment?: RuntimeEnvironment;
   readonly composition: Omit<PilotNonLocalCompositionOptions, "component">;
   readonly contributions:
     | readonly NamedWorkerLoopContribution[]
@@ -38,8 +42,11 @@ export interface PilotNonLocalWorkerEntrypoint {
 export async function bootstrapWorker(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalWorkerEntrypoint,
+  startupStep?: (step: string) => void,
 ): Promise<Awaited<ReturnType<typeof NestFactory.create>>> {
-  const environment = loadEnvironment();
+  if (nonLocal?.environment && !devJiraOnlyWorker({ component: "worker", env: process.env }))
+    throw new Error("CORPORATE_WORKER_DEV_ENVIRONMENT_DENIED");
+  const environment = nonLocal?.environment ?? loadEnvironment();
   const composition = selectRuntimeComposition(process.env, environment);
   if ((environment.profile === "non-local") !== Boolean(nonLocal))
     throw new Error(
@@ -80,7 +87,13 @@ export async function bootstrapWorker(
       QaJiraMattermostLocalWorkerAppModule,
       QaLocalWorkerAppModule,
     } = await import("./app.module.ts");
-    if (corporate) await corporate.deployment.start();
+    if (corporate) {
+      startupStep?.("network_dns");
+      await corporate.deployment.start();
+      if (devJiraOnlyWorker({ component: "worker", env: process.env }))
+        await publishDevWorkerFence(nonLocal!.source, corporate.deployment, process.env, startupStep);
+    }
+    startupStep?.("nest_init");
     const module = corporate
       ? PilotNonLocalWorkerAppModule.register(
           nonLocal!.source,

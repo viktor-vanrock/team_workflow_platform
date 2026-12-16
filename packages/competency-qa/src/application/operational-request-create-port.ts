@@ -11,12 +11,17 @@ export interface QaOperationalRequestCreateTarget {
 }
 
 export interface QaOperationalRequestCreateInput {
+  readonly schemaVersion?: 2;
   readonly sourceDraftId: string;
   readonly workTypeKey: "qa.validation";
   readonly workTypeVersion: "1.0.0";
   readonly requestKind: "feature-validation" | "smoke" | "regression" | "retest" | "investigation";
   readonly summary: string;
   readonly description?: string;
+  readonly scope?: string;
+  readonly businessImpact?: string;
+  readonly author?: string;
+  readonly awpRequestUrl?: string;
   readonly acceptanceOutcome?: string;
   readonly sourceRefs?: readonly Readonly<{
     kind: string;

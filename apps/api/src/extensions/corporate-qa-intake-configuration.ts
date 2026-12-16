@@ -2,8 +2,11 @@ import type { DataSource } from "typeorm";
 
 import type { confirmQaIntake } from "@awp/competency-qa/node";
 import {
+  assertCurrentDevQaCreateConfiguration,
   assertCurrentQaOperationalConfiguration,
   deriveQaJiraRequestCreateCommandIdentity,
+  devQaProjectId,
+  devQaWorkspaceId,
   integrationConfigurationHash,
   type QaReadinessPins,
   resolvePublishedQaProjectConfiguration,
@@ -20,6 +23,7 @@ export function createCorporateQaIntakeConfiguration(
   environment: RuntimeEnvironment,
   responseChannels: Parameters<typeof confirmQaIntake>[0]["responseChannels"],
   projectPins: readonly QaReadinessPins[],
+  browserOrigin?: string,
 ): QaIntakeConfiguration {
   if (
     environment.profile !== "non-local" ||
@@ -51,7 +55,16 @@ export function createCorporateQaIntakeConfiguration(
         selected.authorityScopeKey !== pin.authorityScopeKey
       )
         throw new Error("QA_PROJECT_CONFIGURATION_NOT_APPROVED");
-      await assertCurrentQaOperationalConfiguration(source, pin);
+      if (
+        process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+        process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+        scope.workspaceId === devQaWorkspaceId &&
+        scope.projectId === devQaProjectId
+      ) {
+        await assertCurrentDevQaCreateConfiguration(source, pin);
+      } else {
+        await assertCurrentQaOperationalConfiguration(source, pin);
+      }
       const contexts = (await source.query(
         `SELECT r.version,r.content_hash FROM qa_project_contexts h JOIN qa_project_context_versions r ON r.id=h.current_published_version_id AND r.workspace_id=h.workspace_id AND r.project_id=h.project_id
          WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3`,
@@ -65,6 +78,7 @@ export function createCorporateQaIntakeConfiguration(
         throw new Error("QA_PROJECT_CONTEXT_NOT_APPROVED");
       return {
         ...selected,
+        ...(browserOrigin ? { browserOrigin } : {}),
         responseChannels,
         async commandIdentity(input) {
           await new TypeOrmProjectEffectGuard(source).assertEffectsAllowed(scope);

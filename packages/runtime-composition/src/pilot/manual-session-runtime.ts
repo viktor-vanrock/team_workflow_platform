@@ -14,6 +14,7 @@ import {
 } from "@awp/platform-core";
 
 import { RuntimeQaManualSessionAdmissionAdapter } from "../qa/platform-adapters.ts";
+import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 
 type SessionPermission = "qa.session.plan" | "qa.session.execute" | "queue.work-admit";
 export interface QaSessionRuntimeAuthority extends QaScope {
@@ -161,6 +162,35 @@ export async function assertCurrentQaOperationalConfiguration(
   source: Pick<DataSource, "query">,
   pins: QaSessionRuntimePins,
 ): Promise<void> {
+  await assertCurrentQaConfiguration(source, pins, [
+    { operation: "request.transition", effect: "WRITE" },
+  ]);
+}
+
+/** The fixed demo may create requests with a create/read-only profile. */
+export async function assertCurrentDevQaCreateConfiguration(
+  source: Pick<DataSource, "query">,
+  pins: QaSessionRuntimePins,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (
+    env.AWP_ENVIRONMENT !== "NON_PROD" ||
+    env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
+    pins.workspaceId !== devQaWorkspaceId ||
+    pins.projectId !== devQaProjectId
+  )
+    throw denied();
+  await assertCurrentQaConfiguration(source, pins, [
+    { operation: "request.create", effect: "WRITE" },
+    { operation: "request.read", effect: "READ" },
+  ]);
+}
+
+async function assertCurrentQaConfiguration(
+  source: Pick<DataSource, "query">,
+  pins: QaSessionRuntimePins,
+  operations: readonly Readonly<{ operation: string; effect: string }>[],
+): Promise<void> {
   const rows = (await source.query(
     `SELECT p.header_id,p.version FROM project_integration_binding_revisions b
       JOIN project_integration_binding_headers bh ON bh.workspace_id=b.workspace_id AND bh.project_id=b.project_id AND bh.id=b.header_id AND bh.current_published_version=b.version
@@ -172,7 +202,7 @@ export async function assertCurrentQaOperationalConfiguration(
       AND 1=(SELECT count(*) FROM jsonb_array_elements(b.content->'entries') entry WHERE entry->>'logicalRole'='QA_REQUEST_AUTHORITY' AND entry->>'capabilityKey'='operational-work-item' AND entry->>'exactContractVersion'='1.0.0')
       AND EXISTS(SELECT 1 FROM jsonb_array_elements(b.content->'entries') entry WHERE entry->>'logicalRole'='QA_REQUEST_AUTHORITY' AND entry->>'capabilityKey'='operational-work-item' AND entry->>'exactContractVersion'='1.0.0' AND entry->>'environmentScope'='NON_PROD' AND entry->'profileRef' @> $12::jsonb AND entry->'externalScope'->'value'->>'environmentScope'='NON_PROD')
       AND 1=(SELECT count(*) FROM jsonb_array_elements(p.content->'capabilityConfigurations') config WHERE config->>'capabilityKey'='operational-work-item' AND config->>'exactContractVersion'='1.0.0')
-      AND EXISTS(SELECT 1 FROM jsonb_array_elements(p.content->'capabilityConfigurations') config WHERE config->>'capabilityKey'='operational-work-item' AND config->>'exactContractVersion'='1.0.0' AND config->'environmentScopes' ? 'NON_PROD' AND config->'operations' @> '[{"operation":"request.transition","effect":"WRITE"}]'::jsonb)
+      AND EXISTS(SELECT 1 FROM jsonb_array_elements(p.content->'capabilityConfigurations') config WHERE config->>'capabilityKey'='operational-work-item' AND config->>'exactContractVersion'='1.0.0' AND config->'environmentScopes' ? 'NON_PROD' AND config->'operations' @> $14::jsonb)
       AND p.content->'connectionRef' @> $13::jsonb`,
     [
       pins.workspaceId,
@@ -188,6 +218,7 @@ export async function assertCurrentQaOperationalConfiguration(
       pins.connectionRef.contentHash,
       JSON.stringify({ id: pins.profileRef.id, version: pins.profileRef.version }),
       JSON.stringify({ id: pins.connectionRef.id, version: pins.connectionRef.version }),
+      JSON.stringify(operations),
     ],
   )) as readonly { header_id: string; version: number }[];
   if (rows.length !== 1) throw denied();

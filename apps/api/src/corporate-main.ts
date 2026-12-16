@@ -76,6 +76,7 @@ export async function bootstrapCorporateQaApplication(
         const ports = qaOptions(connectors, deployment);
         return createCorporateQaBindings(bindings.source, environment, {
           ...ports,
+          ...(startupContext.browserOrigin ? { browserOrigin: startupContext.browserOrigin } : {}),
           responseChannels: ports.responseChannels ?? createUnresolvedCorporateQaResponseChannels(),
           readinessPins: config.readinessPins,
           dodPins: config.dodPins,

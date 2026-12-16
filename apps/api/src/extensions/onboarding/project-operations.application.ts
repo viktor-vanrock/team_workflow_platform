@@ -19,6 +19,7 @@ import {
 import { TypeOrmCommandRepository } from "@awp/platform-persistence-typeorm";
 
 import { bindingHead, bindingRevision, configurationFacts, contextFact } from "./binding-facts.ts";
+import { assertDemoBindingStrategy, demoCreateOnlyActive } from "./demo-create-only.ts";
 import {
   type AdministrativeAuthority,
   appendOnboarding,
@@ -458,11 +459,18 @@ export class DurableProjectOperationsApplication {
         return reject("RESUME_PROBE_INVALID");
       return r.semantic_body;
     });
-    const manualRoles = ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT", "DEFECT_DESTINATION"];
+    const demo = await demoCreateOnlyActive(manager, current.workspaceId);
+    const manualRoles = demo
+      ? ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT"]
+      : ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT", "DEFECT_DESTINATION"];
+    if (demo) await assertDemoBindingStrategy(manager, current.workspaceId, binding.content);
     const requirements = [
-      { role: "QA_REQUEST_AUTHORITY", operations: ["request.create", "request.transition"] },
+      {
+        role: "QA_REQUEST_AUTHORITY",
+        operations: demo ? ["request.create"] : ["request.create", "request.transition"],
+      },
       { role: "SOURCE_CONTEXT", operations: ["request.read"] },
-      { role: "DEFECT_DESTINATION", operations: ["defect.create"] },
+      ...(!demo ? [{ role: "DEFECT_DESTINATION", operations: ["defect.create"] }] : []),
     ];
     const entries = binding.content.entries as {
       logicalRole: string;

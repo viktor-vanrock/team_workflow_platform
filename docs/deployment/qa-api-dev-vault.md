@@ -18,15 +18,15 @@
    отсутствовать. Если hash network изменился, его версия увеличится на 1;
    identity ref изменится только при изменении identity-документа.
    Файлы держите вне репозитория. DevOps обновляет в Vault `WORKSPACE_CONFIG`
-   содержимым нового файла и задаёт `AWP_DEV_BOOTSTRAP_SSO_CIDRS` в том же KV:
-   список разрешённых CIDR для `sso.sberdevices.ru` через запятую, без пробелов
-   внутри CIDR. Digest образа `build_workspace` передаётся через Helm;
+   содержимым нового файла. Список CIDR для `sso.sberdevices.ru` задаётся в
+   `envs/dev/qa-api.yaml` как `AWP_DEV_BOOTSTRAP_SSO_CIDRS`: через запятую, без
+   пробелов внутри CIDR. Digest образа `build_workspace` передаётся через Helm;
    пустое или некорректное значение останавливает deploy.
    Нужны также существующий `DATABASE_URL`, применённые миграции и созданные
    workspace/project.
 2. Задеплойте workspace с обновлённым `WORKSPACE_CONFIG`, затем запустите
    `deploy_dev_qa_api`. Его отдельный Helm pre-install/pre-upgrade Job получает
-   из Vault `DATABASE_URL`, `WORKSPACE_CONFIG`, CIDR и из Helm digest; публикует policy,
+   из Vault `DATABASE_URL` и `WORKSPACE_CONFIG`, CIDR из ConfigMap и digest из Helm; публикует policy,
    deployment и SERVICE grants. Он не записывает значения в Vault.
 3. Попросите DevOps получить лог **Kubernetes Job**, а не рассчитывать, что он
    целиком попадёт в лог GitLab. Имя Job оканчивается на `-qa-runtime-bootstrap`;
@@ -52,8 +52,21 @@
    `source=DB digest=... deploymentId=... version=...` в логе qa-api.
 
 Порядок CI: `build_workspace` → `deploy_dev_hermes` → `deploy_dev_workspace` →
-`deploy_dev_qa_api`. Worker не переведён на этот механизм и по-прежнему требует
-`RUNTIME_BOOTSTRAP_CONFIG`.
+`deploy_dev_qa_api` → `deploy_dev_worker`. Worker читает deployment и опубликованные
+ревизии из БД по тому же digest; если они ещё не опубликованы или binding неверен,
+запуск завершается ошибкой. Из Vault передаётся `DATABASE_URL`; конфигурации
+`AWP_DEPLOYMENT_CONFIG`, `RUNTIME_BOOTSTRAP_CONFIG` и `CORPORATE_VAULT_CONFIG`
+оттуда не читаются. Jira credential resolver использует только `JIRA_TOKEN`.
+
+Workspace нужно деплоить раньше qa-api: его bootstrap hook применяет миграции.
+В production перед включением нового пути создания Jira-задач остановите все
+worker старой версии, чтобы они не обходили блокировку по черновику.
+Откат миграции удаляет записи блокировок; не включайте создание Jira-задач
+после отката без разбирательства незавершённых операций.
+
+Jira может самостоятельно превращать голые адреса из пользовательского текста
+описания в кликабельные ссылки. Проверьте отображение адресов на стенде при
+создании первой задачи.
 
 Изменение identity ref приводит к отказу старых сессий: после обновления
 `WORKSPACE_CONFIG` пользователям может понадобиться повторный вход.
@@ -65,22 +78,23 @@
 провайдера. Без обоих флагов действуют обычные строгие требования.
 
 Нужны также существующие `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
-`OIDC_CLIENT_SECRET`, `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE`, миграции,
+`OIDC_CLIENT_SECRET`, миграции,
 актуальные опубликованные policy/binding в БД, полномочия, сеть и TLS. Issuer,
 audience, browser/callback и identity policy должны совпадать с workspace config.
 Для signing нужен защищённый постоянный writable volume для публичной истории
-ключей; в текущем `envs/qa-api-advosd-dev.yaml` он не смонтирован. Vault Transit,
+ключей; в текущем `envs/dev/qa-api.yaml` он не смонтирован. Vault Transit,
 Kubernetes auth, политики Vault и SERVICE grants подготавливаются отдельно.
 
 ## Ключи для запуска без провайдеров
 
 Обязательны в KV `rndml/team-workflow-platform/workspace`:
 
-- `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
-  `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` — конфигурация БД и входа.
+- `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS` — конфигурация БД и входа.
 - `OIDC_CLIENT_SECRET` — нужен для входа, если OIDC client использует secret;
   host читает его при запросе токена, а не при старте.
-- `AWP_DEV_BOOTSTRAP_SSO_CIDRS` — список CIDR для SSO, необходимый hook.
+
+`AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` и `AWP_DEV_BOOTSTRAP_SSO_CIDRS`
+заданы в ConfigMap `envs/dev/qa-api.yaml`, не в Vault.
 
 `AWP_DEPLOYMENT_CONFIG`, `CORPORATE_QA_CONFIG` и `CORPORATE_AGENT_CONFIG`
 в этом режиме из Vault не читаются: deployment выбирается из БД по scope и
@@ -99,7 +113,7 @@ deployment запуск завершается ошибкой, fallback на Vau
   `AWP_DEPLOYMENT_CONFIG`. Соответствующие policy и deployment должны быть
   опубликованы в БД до старта, одного заполнения Vault недостаточно.
 
-Манифест `envs/qa-api-advosd-dev.yaml` получает digest из Helm; отдельно
+Манифест `envs/dev/qa-api.yaml` получает digest из Helm; отдельно
 telemetry policy и endpoint в нём не задаются. Опциональные пути mTLS задаются переменными окружения при включении
 экспорта, а не в самой policy.
 
@@ -209,7 +223,23 @@ policy требует пересчёта и обновления всех фай
 
 ## 3. CORPORATE_VAULT_CONFIG
 
-`vault.json` → `CORPORATE_VAULT_CONFIG`. Шаблон содержит полный набор полей для
+Для фиксированного Jira demo bootstrap выводит `CORPORATE_VAULT_CONFIG` на
+основе опубликованного deployment и текущих ревизий из БД. При запуске qa-api
+строит и проверяет тот же JSON непосредственно из БД; вручную передавать его
+в Vault для этого demo не нужно. В output bootstrap нет значений токенов.
+Конфигурация использует Vault Kubernetes auth `advosd`, роль `d-rndml` и
+KV `rndml/team-workflow-platform/workspace`, поле `JIRA_TOKEN` с Bearer PAT.
+Версия KV не фиксируется: в dev читается последняя версия. Общий credential
+для чтения и создания разрешён только при dev-флагах. Доступ остаётся
+ограничен опубликованной network policy, TLS и правами SERVICE identity.
+GitLab и Mattermost пока не имеют опубликованных bindings; их поля
+`GITLAB_TOKEN` и `MATTERMOST_BOT_TOKEN` не создают разрешений или подключения.
+После развёртывания человек вручную вызывает validate для демо-binding с
+`probeKeys: ["jira-qa-request-authority"]`; worker обрабатывает запрос и
+пишет evidence. До получения evidence подтверждение черновика закрыто с
+понятным кодом ошибки. Подробности и обходы: `docs/dev-jira-demo.md`.
+
+Для полного режима вне demo: `vault.json` → `CORPORATE_VAULT_CONFIG`. Шаблон содержит полный набор полей для
 трёх провайдеров одного проекта. Для каждого проекта deployment повторите все
 три записи. Все `<...>` в исходном шаблоне означают:
 `<ЗАПОЛНИТЬ: соответствующий параметр у Vault owner, владельца интеграции или команды AWP>`.
@@ -397,6 +427,19 @@ SERVICE identity; сам config их не выдаёт. Для каждого п
 нужны учётные записи, откажут.
 
 ## 9. Передача и диагностика
+
+### Ограничения create-only demo
+
+Hook qa-api в dev публикует подготовленную network policy `qa-jira-network` от SERVICE identity `dev-runtime-configuration` с аудитом, без человеческого согласования. Публикация ограничена demo workspace и проектом; при несовпадении существующей ревизии hook завершается с ошибкой. Пока provisioning Jira не завершён, policy опубликована отдельно и не подключена к действующему deployment.
+
+Ограничения демо и описание публикаций от SERVICE identity приведены в [разделе «Ограничения демо»](../dev-jira-demo.md#ограничения-демо).
+
+При `AWP_ENVIRONMENT=NON_PROD` и `AWP_SUPERADMIN_ENVIRONMENT=dev` hook workspace после миграций регистрирует определение QA 1.6.0 и включает его для всего workspace. Действующие LABEL-подключения используют только создание задачи; переходы и завершение в Jira не настроены. Публикация binding с `CUSTOM_FIELD` в таком workspace запрещена. Неподтверждённые черновики со старым определением не переносятся: нужно создать новый черновик.
+
+Когда у ТУЗа появятся права на переходы, для возврата полного режима нужно отключить активацию demo в hook, опубликовать и проверить полный профиль с реальными transition ID и полным набором требований, а затем штатно активировать полное определение workspace и опубликовать binding. Пока hook включает 1.6.0, ручное переключение на полное определение переживёт только период до следующего деплоя workspace.
+
+Создание Jira выполняет worker; один qa-api не обрабатывает очередь создания. Readiness для GitLab и Mattermost, прямой импорт Jira и другие Cloud-only пути в demo не подключаются.
+Для demo binding нужны две роли Jira: QA_REQUEST_AUTHORITY и SOURCE_CONTEXT с одной и той же версией подключения; отдельный DEFECT_DESTINATION и публикация дефектов не поддерживаются.
 
 Для dev-режима без провайдеров три JSON и digest в Vault не передаются.
 

@@ -1,5 +1,11 @@
 # Корпоративный worker: состояние сборки
 
+Для текущего Jira-only dev demo используется DB-режим из
+[`qa-api-dev-vault.md`](qa-api-dev-vault.md): deployment, identity и конфигурация
+Vault берутся из опубликованных записей БД, а не из файлов Vault или ConfigMap.
+Описанные далее переменные и три провайдера относятся к полному корпоративному
+режиму и не являются требованиями текущего dev-манифеста.
+
 **Состояние 2.2:** корпоративная точка входа и обработчики Jira, Mattermost,
 GitLab reconciliation, очереди и onboarding собраны, но сквозная работа на
 стенде не проверена. Проверка и публикация GitLab Suite закрыты: корпоративный
@@ -25,10 +31,11 @@ API не подключены. У contributions без собственной о
 задаются `AWP_CORPORATE_CA_PATH` и `WORKER_HEALTH_PORT`. Нужны Vault Kubernetes
 auth, mappings read/write/webhook для провайдеров, актуальные опубликованные
 политики и разрешённая сеть к БД, Vault, telemetry, Jira, GitLab и Mattermost.
-Манифест dev worker подготовлен в `envs/worker-advosd-dev.yaml`; он использует общий
-образ workspace. Точные значения, роли и маршруты должны быть предоставлены владельцами стенда.
+Манифест demo worker подготовлен в `envs/dev/worker.yaml`; он использует общий
+образ workspace и отличается от описанного полного режима. Точные значения,
+роли и маршруты должны быть предоставлены владельцами стенда.
 
-## Развёртывание worker на dev
+## Развёртывание полного корпоративного worker
 
 Шаблоны полей Vault, распределение ответственности и ограничения публикации AWP: [worker-vault-values](worker-vault-values/README.md).
 
@@ -46,14 +53,15 @@ auth, mappings read/write/webhook для провайдеров, актуаль�
 | `DATABASE_URL`             | Уже используемый workspace PostgreSQL URL, доступный worker.                                                                                                     |
 | `WORKSPACE_CONFIG`         | Уже используемый workspace JSON. Передаётся тем же файлом, что workspace; сам worker не извлекает из него deployment policy.                                     |
 | `AWP_DEPLOYMENT_CONFIG`    | Полный JSON опубликованной DeploymentPolicy; тот же, что у корпоративного QA API. Это содержимое переменной, а не путь к файлу.                                  |
-| `AWP_IDENTITY_ISSUER`      | HTTPS issuer, точно совпадающий с identity endpoint в DeploymentPolicy.                                                                                          |
-| `AWP_IDENTITY_AUDIENCE`    | Audience корпоративной идентификации.                                                                                                                            |
-| `AWP_RUNTIME_IMAGE_DIGEST` | Фактический подтверждённый digest образа `sha256:<64 hex>`, совпадающий с policy. Доставку и подтверждение digest для каждого релиза обеспечить инфраструктурой. |
+| `AWP_IDENTITY_ISSUER`      | HTTPS issuer, точно совпадающий с identity endpoint в DeploymentPolicy. Задан в ConfigMap `envs/dev/worker.yaml`, не в Vault.                                    |
+| `AWP_IDENTITY_AUDIENCE`    | Audience корпоративной идентификации. Задан в том же ConfigMap.                                                                                                  |
+| `AWP_RUNTIME_IMAGE_DIGEST` | Digest образа `sha256:<64 hex>`. CI записывает его в ConfigMap при deploy; в Vault это поле не читается. Значение внутри `AWP_DEPLOYMENT_CONFIG` должно совпадать. |
 | `CORPORATE_VAULT_CONFIG`   | JSON без значений секретов, по формату [корпоративного Vault](corporate-qa-host-config.md#vault-и-интеграции).                                                   |
 
-Новые имена полей и путь доставки конфигурации — предлагаемые для dev; их наличие
-в Vault и право роли `d-rndml` неизвестны. Vault Agent монтирует файлы, команда
-worker перед запуском читает только эти файлы и передаёт значения ожидаемым env.
+Vault Agent монтирует `DATABASE_URL`, `WORKSPACE_CONFIG`, `AWP_DEPLOYMENT_CONFIG`
+и `CORPORATE_VAULT_CONFIG`. Команда worker читает URL базы и deployment JSON из
+файлов; issuer и audience приходят из ConfigMap.
+
 DB URL берётся из одного файла и как `AWP_DATABASE_URL`, и как
 `AWP_WORKSPACE_DATABASE_URL_FILE`: первый нужен non-local проверке, второй —
 DataSource. Сейчас TLS DB повторяет workspace (`disable`); DBA должен подтвердить

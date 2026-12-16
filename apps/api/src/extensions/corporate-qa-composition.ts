@@ -34,6 +34,7 @@ import { createCorporateQaIntakeConfiguration } from "./corporate-qa-intake-conf
 
 /** The host provides approved policies and ports; this composition never invents their contents. */
 export interface CorporateQaCompositionOptions {
+  readonly browserOrigin?: string;
   readonly readinessPins: readonly QaReadinessPins[];
   readonly dodPins: readonly QaDodPolicyPins[];
   readonly responseChannels: QaResponseChannelResolver;
@@ -138,7 +139,13 @@ export function createCorporateQaBindings(
       throw new CorporateProviderNotConfiguredError("JIRA");
     };
     return {
-      intake: createCorporateQaIntakeConfiguration(source, environment, options.responseChannels, []),
+      intake: createCorporateQaIntakeConfiguration(
+        source,
+        environment,
+        options.responseChannels,
+        [],
+        options.browserOrigin,
+      ),
       agentAuthority: options.agentAuthority,
       commandAdmission: options.commandAdmission,
       session: { profiles: unavailable, admission: unavailable },
@@ -169,6 +176,7 @@ export function createCorporateQaBindings(
       environment,
       options.responseChannels,
       options.readinessPins,
+      options.browserOrigin,
     ),
     agentAuthority: options.agentAuthority,
     commandAdmission: options.commandAdmission,

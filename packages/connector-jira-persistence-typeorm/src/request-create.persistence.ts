@@ -36,23 +36,40 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     private readonly delegate: RequestCreatePort,
     private readonly effects: JiraEffectRepository,
     private readonly claim: JiraEffectClaim,
+    private readonly options: Readonly<{ ambiguousOnCreateFailure?: boolean }> = {},
   ) {}
 
-  async lookup(marker: string): Promise<JiraEffectLookup> {
+  async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
     this.#assertEffect(marker);
     const current = await this.effects.beginLookup(this.claim, new Date());
-    const observed = await this.delegate.lookup(marker);
+    const observed = await this.delegate.lookup(marker, sourceDraftId);
     // Pagination completeness is search visibility, not proof that an invoked
     // POST had no effect. An eventual index may still omit the created issue.
+    const draftCreateStarted =
+      sourceDraftId !== undefined && observed.state === "PROVEN_ABSENT"
+        ? await this.effects.draftCreateStarted(sourceDraftId)
+        : false;
+    const otherCreateUnresolved =
+      sourceDraftId !== undefined && observed.state === "FOUND"
+        ? await this.effects.draftCreateUnresolvedForAnotherEffect(
+            sourceDraftId,
+            this.claim.effectId,
+          )
+        : false;
     const lookup: JiraEffectLookup =
-      current.invocationStartedAt && observed.state === "PROVEN_ABSENT"
+      ((current.invocationStartedAt || draftCreateStarted) && observed.state === "PROVEN_ABSENT") ||
+      otherCreateUnresolved
         ? Object.freeze({ state: "UNKNOWN" })
         : observed;
     await this.effects.recordLookup(
       this.claim,
       Object.freeze({
         ...lookupRecord(lookup),
-        queryHash: sha256({ effectId: this.claim.effectId, marker } as JsonValue),
+        queryHash: sha256({
+          effectId: this.claim.effectId,
+          marker,
+          ...(sourceDraftId === undefined ? {} : { sourceDraftId }),
+        } as JsonValue),
       }),
       new Date(),
     );
@@ -66,11 +83,28 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
   }
 
   async create(
-    input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>,
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
   ): Promise<Readonly<{ externalEntityId: string }>> {
     this.#assertEffect(input.marker);
-    await this.effects.markInProgress(this.claim, new Date());
-    const created = await this.delegate.create(input);
+    if (input.sourceDraftId === undefined) {
+      await this.effects.markInProgress(this.claim, new Date());
+    } else if (
+      !(await this.effects.markDraftCreateInProgress(this.claim, input.sourceDraftId, new Date()))
+    ) {
+      throw new Error("JIRA_DRAFT_CREATE_AMBIGUOUS");
+    }
+    let created: Readonly<{ externalEntityId: string }>;
+    try {
+      created = await this.delegate.create(input);
+    } catch (error) {
+      if (this.options.ambiguousOnCreateFailure)
+        await this.effects.markCreateOutcomeUnknown(this.claim, new Date());
+      throw error;
+    }
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
     return created;
   }
@@ -88,6 +122,14 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
       }),
     );
     return observation;
+  }
+
+  get assertScope(): RequestCreatePort["assertScope"] {
+    if (!this.delegate.assertScope) return undefined;
+    return async (externalEntityId, sourceDraftId) => {
+      await this.effects.assertClaim(this.claim, new Date());
+      await this.delegate.assertScope!(externalEntityId, sourceDraftId);
+    };
   }
 
   async applySubEffect(externalEntityId: string, effect: RequestSubEffect): Promise<string> {

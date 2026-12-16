@@ -128,6 +128,31 @@ export async function revalidateQaJiraRequestCreateEffect(
     throw new Error("JIRA_REQUEST_CREATE_COMMAND_INVALID");
   if (!command.target || typeof command.target !== "object" || Array.isArray(command.target))
     throw new Error("JIRA_REQUEST_CREATE_TARGET_INVALID");
+  if (
+    !command.source.intakeDraftId ||
+    !command.payload ||
+    typeof command.payload !== "object" ||
+    Array.isArray(command.payload) ||
+    (command.payload as Row).sourceDraftId !== command.source.intakeDraftId
+  )
+    throw new Error("JIRA_REQUEST_CREATE_DRAFT_IDENTITY_MISMATCH");
+  const profileEnvelope = resolved.profileContent.profileConfiguration;
+  const profile = profileEnvelope && typeof profileEnvelope === "object" && !Array.isArray(profileEnvelope)
+    ? ((profileEnvelope as Row).value ?? profileEnvelope) as Row
+    : resolved.profileContent;
+  if (profile.projectDiscriminatorStrategy === "LABEL") {
+    const rows = (await source.query(
+      "SELECT d.created_by,i.subject FROM intake_drafts d JOIN identities i ON i.id=d.created_by WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3",
+      [command.workspaceId, command.projectId, command.source.intakeDraftId],
+    )) as readonly Row[];
+    const payload = command.payload as Row;
+    if (
+      rows.length !== 1 ||
+      rows[0]!.created_by !== command.actor.principalId ||
+      (payload.schemaVersion === 2 && payload.author !== rows[0]!.subject)
+    )
+      throw new Error("JIRA_REQUEST_CREATE_DRAFT_AUTHOR_MISMATCH");
+  }
   const target = command.target as Row;
   const targetWorkspaceId = String(target.workspaceId ?? "");
   const targetProjectId = String(target.projectId ?? "");

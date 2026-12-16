@@ -17,20 +17,21 @@ import {
 import { qaUs1OperationalRoute } from "../../packages/runtime-composition/src/qa/operational-composition.ts";
 
 const hash = (value: string): `sha256:${string}` => `sha256:${value.padEnd(64, "0").slice(0, 64)}`;
-const ref = (id: string) => Object.freeze({ id, version: 1 });
+const ref = (id: string, version = 1) => Object.freeze({ id, version });
 
 function pin(
   sequence: number,
   purpose: "PRIMARY" | "AUXILIARY",
   logicalRole: string,
+  version = 1,
 ): CommandConfigurationPin {
   return Object.freeze({
     sequence,
     purpose,
     logicalRole,
     bindingRef: ref("binding"),
-    profileRef: ref(`profile-${sequence}`),
-    mappingRef: ref(`mapping-${sequence}`),
+    profileRef: ref(`profile-${sequence}`, version),
+    mappingRef: ref(`mapping-${sequence}`, version),
     connectionRef: ref(`connection-${sequence}`),
     contentHash: hash(`pin${sequence}`),
     adapterFamily: "jira-cloud-v3",
@@ -40,11 +41,15 @@ function pin(
 }
 
 function resolvedPins(
-  change: Readonly<{ legacyWithoutSourcePolicy?: boolean }> = {},
+  change: Readonly<{
+    legacyWithoutSourcePolicy?: boolean;
+    labelMarker?: boolean;
+    version?: number;
+  }> = {},
 ): QaJiraResolvedPins {
-  const primary = pin(0, "PRIMARY", "QA_REQUEST_AUTHORITY");
+  const primary = pin(0, "PRIMARY", "QA_REQUEST_AUTHORITY", change.version);
   const auxiliaryBase = Object.freeze({
-    ...pin(1, "AUXILIARY", "SOURCE_CONTEXT"),
+    ...pin(1, "AUXILIARY", "SOURCE_CONTEXT", change.version),
     connectionRef: primary.connectionRef,
     authorityNamespaceHash: primary.authorityNamespaceHash,
   });
@@ -62,7 +67,8 @@ function resolvedPins(
     project: { id: "777", name: "Central QA" },
     issueType: { id: "888", name: "QA Request" },
     projectDiscriminatorFieldId: "customfield_23001",
-    effectMarkerFieldId: "customfield_23002",
+    effectMarkerFieldId: change.labelMarker ? "labels" : "customfield_23002",
+    ...(change.labelMarker ? { effectMarkerStrategy: "LABEL", markerProjectKey: "QA" } : {}),
     ...(change.legacyWithoutSourcePolicy
       ? {}
       : {
@@ -181,6 +187,108 @@ function requestInput(
 }
 
 describe("qa-jira worker pinned operational broker", () => {
+  it("formats v2 Jira descriptions but leaves v1 fields unchanged", async () => {
+    const requests: Readonly<Record<string, unknown>>[] = [];
+    const broker = createQaJiraPinnedOperationalBrokerMap(resolvedPins(), fetch, {
+      port: {
+        async lookup() { return { state: "PROVEN_ABSENT" }; },
+        async create(input) { requests.push(input.fields); return { externalEntityId: "90001" }; },
+        async observe() {
+          return { externalEntityId: "90001", externalDisplayKey: "QA-1", externalRevisionToken: "rev", authorityFieldsHash: hash("fields") };
+        },
+      },
+    });
+    await broker[qaUs1OperationalRoute].invoke(runtimeContext("legacy"), workTarget(), requestInput());
+    await broker[qaUs1OperationalRoute].invoke(runtimeContext("new"), workTarget(), {
+      ...requestInput(), schemaVersion: 2, scope: "Scope", author: "Alice", businessImpact: "Business",
+    });
+    expect(requests[0]?.description).toBe("Pinned description");
+    expect(requests[1]?.description).toBe("h3. Цель проверки\nPinned description\n\nh3. Область проверки\nScope\n\nh3. Ожидаемый результат\nPinned outcome\n\nh3. Влияние на бизнес\nBusiness\n\nh3. Автор\nAlice\n\nСоздано AWP");
+  });
+
+  it("finds the same draft after profile and mapping versions change", async () => {
+    const draftId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const labels: string[] = [];
+    let creates = 0;
+    const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/rest/api/2/project/QA") return Response.json({ id: "777", key: "QA" });
+      if (url.pathname.endsWith("/search/jql")) {
+        const label = /labels = "([^"]+)"/u.exec(url.searchParams.get("jql") ?? "")?.[1];
+        const issues = label && labels.includes(label) ? [{ id: "90001" }] : [];
+        return Response.json({ issues, total: issues.length, nextPageToken: null });
+      }
+      if (init?.method === "POST" && url.pathname.endsWith("/issue")) {
+        creates += 1;
+        const body = JSON.parse(String(init.body)) as { fields: { labels: string[] } };
+        labels.push(...body.fields.labels);
+        return Response.json({ id: "90001" });
+      }
+      return Response.json({
+        id: "90001",
+        key: "QA-1",
+        updated: "2026-08-31T12:00:00.000Z",
+        fields: {},
+      });
+    };
+    const input = { ...requestInput(), sourceDraftId: draftId };
+    const first = createQaJiraPinnedOperationalBrokerMap(
+      resolvedPins({ labelMarker: true, version: 1 }),
+      transport,
+    );
+    const second = createQaJiraPinnedOperationalBrokerMap(
+      resolvedPins({ labelMarker: true, version: 2 }),
+      transport,
+    );
+    await first[qaUs1OperationalRoute].invoke(runtimeContext("effect-v1"), workTarget(), input);
+    await second[qaUs1OperationalRoute].invoke(
+      { ...runtimeContext("effect-v2"), profileRef: ref("profile-0", 2) },
+      workTarget(),
+      input,
+    );
+    expect(labels).toContain(`awp-${draftId}`);
+    expect(creates).toBe(1);
+  });
+
+  it("passes the draft identity through create and recovery without changing the effect identity", async () => {
+    const draftId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const lookups: Array<[string, string | undefined]> = [];
+    const creates: Array<{ marker: string; sourceDraftId?: string }> = [];
+    const broker = createQaJiraPinnedOperationalBrokerMap(
+      resolvedPins({ labelMarker: true }),
+      fetch,
+      {
+        port: {
+          async lookup(marker, sourceDraftId) {
+            lookups.push([marker, sourceDraftId]);
+            return { state: "PROVEN_ABSENT" };
+          },
+          async create(input) {
+            creates.push(input);
+            return { externalEntityId: "90001" };
+          },
+          async observe() {
+            return {
+              externalEntityId: "90001",
+              externalDisplayKey: "RNDB2C-1",
+              externalRevisionToken: "rev",
+              authorityFieldsHash: hash("fields"),
+            };
+          },
+        },
+      },
+    );
+    const context = runtimeContext("effect-v1");
+    await broker[qaUs1OperationalRoute].invoke(context, workTarget(), {
+      ...requestInput(),
+      sourceDraftId: draftId,
+    });
+    expect(lookups).toEqual([["effect-v1", draftId]]);
+    expect(creates).toMatchObject([{ marker: "effect-v1", sourceDraftId: draftId }]);
+    await broker[qaUs1OperationalRoute].readByEffect(context, workTarget(), "effect-v2", draftId);
+    expect(lookups.at(-1)).toEqual(["effect-v2", draftId]);
+  });
+
   it("builds Jira lookup/create/read from exact Profile, Mapping and Connection content", async () => {
     const calls: Array<Readonly<{ method: string; url: URL; body?: unknown }>> = [];
     const transport = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

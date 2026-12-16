@@ -6,19 +6,27 @@ import {
   type TelemetryRuntime,
 } from "@awp/platform-runtime-nest";
 import {
+  assertDevJiraBinding,
   CorporateWorkerCommandContext,
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
   createStoredPilotCommandEffectGuard,
   createWorkspaceInstallationDataSource,
+  devJiraOnlyWorker,
+  devQaProjectId,
+  devQaWorkspaceId,
+  generateDevCorporateVaultConfig,
   loadCorporateVaultConfig,
+  loadDevQaDeployment,
   loadEnvironment,
   type OutboundNetworkPolicy,
+  parseCorporateVaultConfig,
   PilotCommandEffectGuard,
   pilotContentHash,
   PilotEffectGuard,
   PinnedNetworkTransport,
+  prepareDevQaDatabase,
   PublishedDeploymentReferences,
   PublishedPilotFence,
   samePilotRef,
@@ -29,30 +37,134 @@ import {
   type CorporateWorkerPorts,
   createCorporateWorkerContributions,
 } from "./corporate-contributions.ts";
+import { startCorporateWorkerHostStandard } from "./corporate-host-standard.ts";
 import { bootstrapWorker } from "./main.ts";
 
 /** Real provider ports must be supplied by the trusted host; absent ports never start a worker. */
 export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {}) {
-  const environment = loadEnvironment();
-  const deploymentPolicy = environment.deployment;
-  if (
-    environment.profile !== "non-local" ||
-    environment.environmentScope !== "NON_PROD" ||
-    !deploymentPolicy ||
-    !deploymentPolicy.workspaceId ||
-    !deploymentPolicy.projectIds?.length ||
-    (ports.gitlabEventPublisher !== undefined &&
-      typeof ports.gitlabEventPublisher.publish !== "function")
-  )
-    throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
-  const source = createWorkspaceInstallationDataSource();
+  const policyValidation = { component: "worker" as const, env: process.env };
+  if (!devJiraOnlyWorker(policyValidation)) return await startCorporateWorkerHostStandard(ports);
+  let step = "database_connect";
+  const markStep = (value: string) => {
+    step = value;
+    console.log(`worker.startup.step=${value}`);
+  };
+  try {
+    return await startCorporateDevWorkerHost(ports, markStep);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const codes: Record<string, string> = {
+      DEV_PILOT_FENCE_SCOPE_DENIED: "CORPORATE_WORKER_DEV_FENCE_SCOPE_DENIED",
+      DEV_PILOT_FENCE_RUNTIME_DENIED: "CORPORATE_WORKER_DEV_FENCE_RUNTIME_DENIED",
+      DEV_PILOT_FENCE_DEPLOYMENT_DENIED: "CORPORATE_WORKER_DEV_FENCE_DEPLOYMENT_DENIED",
+      DEV_PILOT_FENCE_COHORT_NOT_FOUND: "CORPORATE_WORKER_DEV_FENCE_COHORT_NOT_FOUND",
+      DEV_PILOT_FENCE_COHORT_PROOF_INVALID: "CORPORATE_WORKER_DEV_FENCE_COHORT_PROOF_INVALID",
+      DEV_PILOT_FENCE_COHORT_EXPIRED: "CORPORATE_WORKER_DEV_FENCE_COHORT_EXPIRED",
+      DEV_PILOT_FENCE_COHORT_CONTENT_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_COHORT_CONTENT_MISMATCH",
+      DEV_PILOT_FENCE_ONBOARDING_NOT_ACTIVE: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_NOT_ACTIVE",
+      DEV_PILOT_FENCE_ONBOARDING_PIN_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_PIN_MISMATCH",
+      DEV_PILOT_FENCE_MEMBER_DENIED: "CORPORATE_WORKER_DEV_FENCE_MEMBER_DENIED",
+      DEV_PILOT_FENCE_CONFLICT: "CORPORATE_WORKER_DEV_FENCE_CONFLICT",
+      DEV_PILOT_FENCE_SERVICE_DENIED: "CORPORATE_WORKER_DEV_FENCE_SERVICE_DENIED",
+      DEPLOYMENT_INPUT_UNAVAILABLE: "CORPORATE_WORKER_DEV_REVISION_UNAVAILABLE",
+      CORPORATE_QA_DEPLOYMENT_NOT_FOUND: "CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND",
+      CORPORATE_QA_DEPLOYMENT_AMBIGUOUS: "CORPORATE_WORKER_DEV_DEPLOYMENT_AMBIGUOUS",
+      CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH: "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID",
+      CORPORATE_QA_DEPLOYMENT_SCOPE_MISMATCH: "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID",
+      CORPORATE_QA_DEV_JIRA_BINDING_INVALID: "CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID",
+      CORPORATE_QA_DEV_JIRA_REFS_INVALID: "CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID",
+      CORPORATE_QA_IMAGE_DIGEST_INVALID: "CORPORATE_WORKER_DEV_DIGEST_INVALID",
+      CORPORATE_QA_DATABASE_MODE_DENIED: "CORPORATE_WORKER_DEV_DATABASE_INVALID",
+      CORPORATE_QA_DATABASE_URL_MISMATCH: "CORPORATE_WORKER_DEV_DATABASE_INVALID",
+    };
+    const code = codes[message] ?? "CORPORATE_WORKER_DEV_STARTUP_FAILED";
+    const errorClass =
+      error instanceof Error &&
+      [
+        "Error",
+        "TypeError",
+        "RangeError",
+        "AggregateError",
+        "QueryFailedError",
+        "DatabaseError",
+      ].includes(error.constructor.name)
+        ? error.constructor.name
+        : "UnknownError";
+    console.error(
+      code === "CORPORATE_WORKER_DEV_STARTUP_FAILED"
+        ? `${code} step=${step} errorClass=${errorClass}`
+        : code,
+    );
+    throw new Error(code);
+  }
+}
+
+async function startCorporateDevWorkerHost(
+  ports: CorporateWorkerPorts,
+  markStep: (step: string) => void,
+) {
+  const policyValidation = { component: "worker" as const, env: process.env };
+  const devMode = true;
+  markStep("database_connect");
+  const prepared = devMode ? prepareDevQaDatabase(process.env, "worker") : undefined;
+  const source = prepared?.source ?? createWorkspaceInstallationDataSource();
   let telemetry: TelemetryRuntime | undefined;
   try {
-    await source.initialize();
-    const approved = await new PublishedDeploymentReferences(source, deploymentPolicy, 5000).load(
-      deploymentPolicy,
-      AbortSignal.timeout(5000),
-    );
+    let environment;
+    let approved;
+    if (prepared) {
+      await source.initialize();
+      markStep("deployment");
+      const deployment = await loadDevQaDeployment(
+        source,
+        { workspaceId: devQaWorkspaceId, projectId: devQaProjectId },
+        process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "",
+        process.env,
+        "worker",
+      );
+      approved = await new PublishedDeploymentReferences(
+        source,
+        deployment,
+        5000,
+        policyValidation,
+      ).load(deployment, AbortSignal.timeout(5000));
+      markStep("binding");
+      await assertDevJiraBinding(source, deployment, approved.publications);
+      const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY");
+      const tokens = identity?.document.tokens as
+        { issuer?: unknown; audience?: unknown } | undefined;
+      if (typeof tokens?.issuer !== "string" || typeof tokens.audience !== "string")
+        throw new Error("CORPORATE_WORKER_DEV_IDENTITY_INVALID");
+      environment = loadEnvironment(
+        {
+          ...process.env,
+          AWP_IDENTITY_ISSUER: tokens.issuer,
+          AWP_IDENTITY_AUDIENCE: tokens.audience,
+          AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment),
+        },
+        { component: "worker" },
+      );
+      prepared.assertUnchanged(process.env);
+    } else {
+      environment = loadEnvironment();
+      await source.initialize();
+      if (!environment.deployment) throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
+      approved = await new PublishedDeploymentReferences(source, environment.deployment, 5000).load(
+        environment.deployment,
+        AbortSignal.timeout(5000),
+      );
+    }
+    const deploymentPolicy = environment.deployment;
+    if (
+      environment.profile !== "non-local" ||
+      environment.environmentScope !== "NON_PROD" ||
+      !deploymentPolicy ||
+      !deploymentPolicy.workspaceId ||
+      !deploymentPolicy.projectIds?.length ||
+      (ports.gitlabEventPublisher !== undefined &&
+        typeof ports.gitlabEventPublisher.publish !== "function")
+    )
+      throw new Error("CORPORATE_WORKER_HOST_CONFIGURATION_REQUIRED");
     const publication = approved.publications.find((item) => item.kind === "NETWORK_POLICY");
     if (!publication) throw new Error("CORPORATE_WORKER_NETWORK_POLICY_REQUIRED");
     const policy = {
@@ -63,7 +175,15 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       ? readFileSync(process.env.AWP_CORPORATE_CA_PATH, "utf8")
       : undefined;
     const network = new PinnedNetworkTransport(policy, ca ? { tls: { ca } } : {});
-    const vaultConfig = loadCorporateVaultConfig(environment, approved.publications);
+    markStep("vault_config");
+    const vaultConfig = devMode
+      ? parseCorporateVaultConfig(
+          await generateDevCorporateVaultConfig(source, deploymentPolicy, process.env, "worker"),
+          environment,
+          approved.publications,
+          policyValidation,
+        )
+      : loadCorporateVaultConfig(environment, approved.publications, process.env, policyValidation);
     let liveGuard: PilotCommandEffectGuard | undefined;
     class DeferredGuard extends PilotCommandEffectGuard {
       constructor() {
@@ -90,12 +210,14 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       network,
       vaultConfig,
       commands,
+      policyValidation,
     );
     const composition = createCorporateStartupComposition({
       environment,
       network,
       connectors,
       imageDigest: process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "",
+      ...(devMode ? { policyValidation } : {}),
     });
     const telemetryPublication = approved.publications.find(
       (item) => item.kind === "TELEMETRY_POLICY",
@@ -103,7 +225,7 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
     const endpoint = deploymentPolicy.endpoints.find((item) => item.purpose === "telemetry");
     if (
       !telemetryPublication ||
-      !endpoint ||
+      (!endpoint && !(devMode && telemetryPublication.document.export === "DISABLED_DEV")) ||
       !samePilotRef(telemetryPublication.ref, deploymentPolicy.telemetryPolicyRef) ||
       pilotContentHash(telemetryPublication.document) !== telemetryPublication.ref.contentHash
     )
@@ -114,57 +236,76 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
     } as unknown as TelemetryPolicy;
     if (
       telemetryPolicy.mode !== "CORPORATE" ||
-      telemetryPolicy.collectorOrigin !== endpoint.allowedOrigin
+      (endpoint && telemetryPolicy.collectorOrigin !== endpoint.allowedOrigin)
     )
       throw new Error("CORPORATE_TELEMETRY_POLICY_INVALID");
-    const transport = createCorporateTelemetryTransport(network);
-    const underlying = await startTelemetry(telemetryPolicy, {
-      ...transport,
-      agentOptions: {
-        ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
-        ...transport.agentOptions,
+    if (devMode && telemetryPublication.document.export === "DISABLED_DEV") {
+      telemetry = {
+        health: () => ({ ready: false, reasonCode: "TELEMETRY_NOT_OBSERVED" }),
+        flush: async () => {},
+        shutdown: async () => {},
+      };
+    } else {
+      const transport = createCorporateTelemetryTransport(network);
+      const underlying = await startTelemetry(telemetryPolicy, {
+        ...transport,
+        agentOptions: {
+          ...network.agentOptionsForOrigin(telemetryPolicy.collectorOrigin),
+          ...transport.agentOptions,
+        },
+        authorizeExport: async (url, signal) =>
+          (await network.authorizeEndpoint(url, "POST", signal)) &&
+          (await transport.authorizeExport(url, signal)),
+      });
+      let shutdown: Promise<void> | undefined;
+      telemetry = {
+        health: () => underlying.health(),
+        flush: async () => await underlying.flush(),
+        shutdown: async () => await (shutdown ??= underlying.shutdown()),
+      };
+    }
+    const app = await bootstrapWorker(
+      telemetry,
+      {
+        source,
+        composition,
+        ...(devMode ? { environment } : {}),
+        contributions: ({ connectors: factories, deployment }) => {
+          const fences = new PublishedPilotFence(
+            source,
+            deploymentPolicy.workspaceId,
+            deploymentPolicy.projectIds,
+            "qa.request.confirm",
+            policyValidation,
+          );
+          const effectGuard = new PilotEffectGuard(
+            new TypeOrmProjectEffectGuard(source),
+            fences,
+            deployment.instanceId,
+            Date.now,
+            deployment,
+          );
+          liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
+          return createCorporateWorkerContributions({
+            source,
+            environment,
+            grants: vaultConfig.connectors.map(({ grant }) => grant),
+            factories,
+            commands,
+            connectorAuthority: connectors.authority,
+            fences,
+            effectGuard,
+            allowValidatedIncomplete: process.env.AWP_GITLAB_VALIDATED_INCOMPLETE === "true",
+            ports,
+          });
+        },
       },
-      authorizeExport: async (url, signal) =>
-        (await network.authorizeEndpoint(url, "POST", signal)) &&
-        (await transport.authorizeExport(url, signal)),
-    });
-    let shutdown: Promise<void> | undefined;
-    telemetry = {
-      health: () => underlying.health(),
-      flush: async () => await underlying.flush(),
-      shutdown: async () => await (shutdown ??= underlying.shutdown()),
-    };
-    return await bootstrapWorker(telemetry, {
-      source,
-      composition,
-      contributions: ({ connectors: factories, deployment }) => {
-        const fences = new PublishedPilotFence(
-          source,
-          deploymentPolicy.workspaceId,
-          deploymentPolicy.projectIds,
-        );
-        const effectGuard = new PilotEffectGuard(
-          new TypeOrmProjectEffectGuard(source),
-          fences,
-          deployment.instanceId,
-          Date.now,
-          deployment,
-        );
-        liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
-        return createCorporateWorkerContributions({
-          source,
-          environment,
-          grants: vaultConfig.connectors.map(({ grant }) => grant),
-          factories,
-          commands,
-          connectorAuthority: connectors.authority,
-          fences,
-          effectGuard,
-          allowValidatedIncomplete: process.env.AWP_GITLAB_VALIDATED_INCOMPLETE === "true",
-          ports,
-        });
-      },
-    });
+      markStep,
+    );
+    console.log(
+      `source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`,
+    );
+    return app;
   } catch (error) {
     try {
       await telemetry?.shutdown();

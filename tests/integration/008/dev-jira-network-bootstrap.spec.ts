@@ -1,0 +1,458 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
+import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
+import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
+import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
+import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
+import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
+import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import {
+  devJiraPublicationReady,
+  publishDevJiraConfiguration,
+} from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
+import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
+import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
+import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+// Select an existing seeded HUMAN for the test demo set; production has a fixed member.
+vi.mock(
+  "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts")
+    >()),
+    devPilotPrincipalId: "30000000-0000-4000-8000-000000000003",
+  }),
+);
+
+describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
+  "dev Jira network publication",
+  () => {
+    it.each(POSTGRES_TEST_IMAGES)(
+      "publishes once with service audit and rejects drift on %s",
+      async (image) => {
+        const fixture = await startUs3DatabaseFixture({ postgresImage: image });
+        const directory = mkdtempSync(join(tmpdir(), "awp-jira-network-"));
+        const path = join(directory, "workspace.json");
+        const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+        const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+        try {
+          await fixture.source.query(
+            "INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')",
+            [workspaceId],
+          );
+          await fixture.source.query(
+            "INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')",
+            [projectId, workspaceId],
+          );
+          const original = loadWorkspaceInstallationConfig({
+            AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json",
+          });
+          const validUntil = new Date(Date.now() + 3_600_000).toISOString();
+          writeFileSync(
+            path,
+            JSON.stringify(
+              finalizeWorkspaceIdentityPolicy({
+                ...original,
+                tokens: {
+                  ...original.tokens,
+                  issuer: "https://sso.sberdevices.ru/realms/sberdevices",
+                },
+                session: {
+                  ...original.session,
+                  browserOrigin: "https://workflow-platform.dev.sberdevices.ru",
+                  callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback",
+                },
+                network: {
+                  ...original.network,
+                  validUntil,
+                },
+              }),
+            ),
+          );
+          const env = {
+            AWP_ENVIRONMENT: "NON_PROD",
+            AWP_SUPERADMIN_ENVIRONMENT: "dev",
+            AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+            AWP_WORKSPACE_CONFIG_PATH: path,
+            AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+            AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+            AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
+          };
+          const ref = await publishDevJiraNetworkPolicy(fixture.source, env);
+          await expect(
+            publishDevJiraConfiguration(fixture.source, { ...env, AWP_ENVIRONMENT: "PROD" }),
+          ).rejects.toThrow("DEV_JIRA_PUBLICATION_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraConfiguration(fixture.source, {
+              ...env,
+              AWP_SUPERADMIN_ENVIRONMENT: "prod",
+            }),
+          ).rejects.toThrow("DEV_JIRA_PUBLICATION_ENVIRONMENT_DENIED");
+          expect(devJiraPublicationReady(env, {})).toBe(false);
+          const published = await publishDevJiraConfiguration(fixture.source, env);
+          const snapshot = async () =>
+            fixture.source.query(
+              "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-demo-artifact.bootstrap','jira-configuration.bootstrap') ORDER BY action,attributes::text",
+              [workspaceId],
+            );
+          const publicationAudits = (await snapshot()) as { actor: { kind: string } }[];
+          expect(publicationAudits).toHaveLength(7);
+          expect(
+            publicationAudits.every(
+              (row: { actor: { kind: string } }) => row.actor.kind === "SERVICE",
+            ),
+          ).toBe(true);
+          const artifacts = (await fixture.source.query(
+            "SELECT configuration_id,content_hash,semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id LIKE 'qa-jira-demo-%'",
+            [workspaceId],
+          )) as {
+            configuration_id: string;
+            content_hash: `sha256:${string}`;
+            semantic_body: { document: { template: string; schema: unknown } };
+          }[];
+          expect(artifacts).toHaveLength(4);
+          const byId = Object.fromEntries(artifacts.map((row) => [row.configuration_id, row]));
+          const artifactRef = (id: string) => ({
+            id,
+            version: 1,
+            contentHash: byId[id]!.content_hash,
+          });
+          const readyRefs = {
+            mapping: published.mapping,
+            jql: artifactRef("qa-jira-demo-jql"),
+            transitionInput: artifactRef("qa-jira-demo-transition-input"),
+            safetyEvidence: artifactRef("qa-jira-demo-safety"),
+            riskAcceptance: artifactRef("qa-jira-demo-risk"),
+          };
+          expect(devJiraPublicationReady(env, readyRefs)).toBe(true);
+          expect(devJiraPublicationReady({ ...env, AWP_ENVIRONMENT: "PROD" }, readyRefs)).toBe(
+            false,
+          );
+          expect(
+            devJiraPublicationReady({ ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" }, readyRefs),
+          ).toBe(false);
+          expect(
+            devJiraPublicationReady(env, {
+              ...readyRefs,
+              riskAcceptance: {
+                ...readyRefs.riskAcceptance,
+                contentHash: `sha256:${"0".repeat(64)}`,
+              },
+            }),
+          ).toBe(false);
+          expect(byId["qa-jira-demo-jql"]!.semantic_body.document.template).toContain(
+            'labels = "awp-p-{projectId}" AND labels = "awp-{draftId}"',
+          );
+          expect(byId["qa-jira-demo-transition-input"]!.semantic_body.document.schema).toEqual({
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          });
+          const [profile] = (await fixture.source.query(
+            "SELECT version,content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2",
+            [workspaceId, published.profile.id],
+          )) as {
+            version: number;
+            content: {
+              profileConfiguration: {
+                schemaRef: unknown;
+                value: {
+                  transitionMappings: unknown;
+                  createJqlScope: { contentHash: string };
+                  transitionInputSchemaRef: unknown;
+                  concurrency: { safetyEvidenceRef: unknown; riskAcceptanceRef: unknown };
+                };
+              };
+              capabilityConfigurations: { operations: { operation: string }[] }[];
+            };
+          }[];
+          expect(published.profile.version).toBe(1);
+          if (!profile) throw new Error("DEMO_PROFILE_REQUIRED");
+          expect(profile.version).toBe(1);
+          expect(profile.content.profileConfiguration.schemaRef).toMatchObject({
+            id: "urn:awp:schemas:jira:qa-request-profile:v2",
+            version: 2,
+          });
+          expect(
+            profile.content.capabilityConfigurations[0]!.operations.map(
+              (operation: { operation: string }) => operation.operation,
+            ),
+          ).toEqual(["request.create", "request.read"]);
+          const value = profile.content.profileConfiguration.value;
+          expect(value.transitionMappings).toEqual([]);
+          expect(value.createJqlScope.contentHash).toBe(byId["qa-jira-demo-jql"]!.content_hash);
+          for (const [field, id] of [
+            ["transitionInputSchemaRef", "qa-jira-demo-transition-input"],
+            ["safetyEvidenceRef", "qa-jira-demo-safety"],
+            ["riskAcceptanceRef", "qa-jira-demo-risk"],
+          ] as const) {
+            const ref =
+              field === "transitionInputSchemaRef" ? value[field] : value.concurrency[field];
+            expect(ref).toEqual({ id, version: 1, contentHash: byId[id]!.content_hash });
+          }
+          expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
+          expect(await snapshot()).toEqual(publicationAudits);
+          await fixture.source.query(
+            "UPDATE connector_profile_revisions SET content=jsonb_set(content, '{key}', to_jsonb($3::text)) WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, published.profile.id, "conflicting-profile"],
+          );
+          await expect(publishDevJiraConfiguration(fixture.source, env)).rejects.toThrow(
+            "DEV_JIRA_PUBLICATION_CONFLICT",
+          );
+          await fixture.source.query(
+            "UPDATE connector_profile_revisions SET content=$3 WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, published.profile.id, profile.content],
+          );
+          expect(await publishDevJiraConfiguration(fixture.source, env)).toEqual(published);
+          expect(await snapshot()).toEqual(publicationAudits);
+          await expect(
+            publishDevJiraProjectBinding(
+              fixture.source,
+              { ...env, AWP_ENVIRONMENT: "PROD" },
+              published,
+            ),
+          ).rejects.toThrow("DEV_JIRA_BINDING_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraProjectBinding(
+              fixture.source,
+              { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+              published,
+            ),
+          ).rejects.toThrow("DEV_JIRA_BINDING_ENVIRONMENT_DENIED");
+          const binding = await publishDevJiraProjectBinding(fixture.source, env, published);
+          expect(binding.document.projects[0]).toMatchObject({
+            projectId,
+            integrationBindingRef: binding.integrationBindingRef,
+            profileRef: published.profile,
+            connectionRef: published.connection,
+          });
+          expect(await publishDevJiraProjectBinding(fixture.source, env, published)).toEqual(
+            binding,
+          );
+          const bindingAudits = (await fixture.source.query(
+            "SELECT actor, action FROM audit_events WHERE workspace_id=$1 AND action IN ('jira-binding.bootstrap','jira-runtime-binding.bootstrap')",
+            [workspaceId],
+          )) as { actor: { kind: string } }[];
+          expect(bindingAudits).toHaveLength(2);
+          expect(
+            bindingAudits.every((row: { actor: { kind: string } }) => row.actor.kind === "SERVICE"),
+          ).toBe(true);
+          const qaPolicies = await publishDevQaPolicies(fixture.source, env);
+          expect(await publishDevQaPolicies(fixture.source, env)).toEqual(qaPolicies);
+          await expect(
+            publishDevQaPolicies(fixture.source, { ...env, AWP_ENVIRONMENT: "PROD" }),
+          ).rejects.toThrow("DEV_QA_POLICY_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevQaPolicies(fixture.source, { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" }),
+          ).rejects.toThrow("DEV_QA_POLICY_ENVIRONMENT_DENIED");
+          const qaAudits = (await fixture.source.query(
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action IN ('qa-demo-revision.bootstrap','qa-demo-policy.bootstrap')",
+            [workspaceId],
+          )) as { actor: { kind: string }; attributes: { demo: boolean } }[];
+          expect(qaAudits).toHaveLength(5);
+          expect(qaAudits.every((row) => row.actor.kind === "SERVICE" && row.attributes.demo)).toBe(
+            true,
+          );
+          await seedDevPilotFixture(fixture.source, env, binding.integrationBindingRef);
+          const deployment = await publishGeneratedDevRuntime(fixture.source, env, binding);
+          expect(deployment.networkPolicyRef).toEqual(ref);
+          expect(deployment.connectorBindings).toEqual([{ provider: "jira", ref: binding.ref }]);
+          const references = new PublishedDeploymentReferences(fixture.source, deployment, 5000, {
+            component: "api",
+            env,
+          });
+          const approved = await references.load(deployment, new AbortController().signal);
+          const vaultConfig = await generateDevCorporateVaultConfig(
+            fixture.source,
+            deployment,
+            env,
+          );
+          expect(vaultConfig.connectors).toHaveLength(1);
+          expect(vaultConfig.connectors[0]!.grant.serviceIdentity.subject).toBe(
+            "dev-jira-connector",
+          );
+          expect(() =>
+            parseCorporateVaultConfig(
+              vaultConfig,
+              { profile: "non-local", environmentScope: "NON_PROD", deployment } as never,
+              approved.publications,
+              { component: "api", env },
+            ),
+          ).not.toThrow();
+          expect(() =>
+            parseCorporateVaultConfig(
+              { ...vaultConfig, deploymentPolicyHash: `sha256:${"0".repeat(64)}` },
+              { profile: "non-local", environmentScope: "NON_PROD", deployment } as never,
+              approved.publications,
+              { component: "api", env },
+            ),
+          ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+
+          await expect(loadDevQaJiraRefs(fixture.source, deployment, env)).resolves.toEqual({
+            bindingRef: binding.integrationBindingRef,
+            profileRef: published.profile,
+            mappingRef: published.mapping,
+            connectionRef: published.connection,
+          });
+          for (const deniedEnv of [
+            { ...env, AWP_ENVIRONMENT: "PROD" },
+            { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+          ]) {
+            await expect(loadDevQaJiraRefs(fixture.source, deployment, deniedEnv)).rejects.toThrow(
+              "CORPORATE_QA_DEV_JIRA_REFS_INVALID",
+            );
+          }
+
+          await expect(
+            assertDevJiraBinding(fixture.source, deployment, approved.publications),
+          ).resolves.toBeUndefined();
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              { ...deployment, connectorBindings: [] },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                connectorBindings: [{ ...deployment.connectorBindings[0]!, provider: "gitlab" }],
+              },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                connectorBindings: [
+                  deployment.connectorBindings[0]!,
+                  deployment.connectorBindings[0]!,
+                ],
+              },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            assertDevJiraBinding(
+              fixture.source,
+              {
+                ...deployment,
+                projectIds: ["20000000-0000-4000-8000-000000000001"],
+              },
+              approved.publications,
+            ),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          const wrongEndpoint = approved.publications.map((item) =>
+            item.kind !== "CONNECTOR_BINDING"
+              ? item
+              : {
+                  ...item,
+                  document: {
+                    ...item.document,
+                    projects: (item.document.projects as Record<string, unknown>[]).map(
+                      (project) => ({ ...project, endpoint: "https://other.example" }),
+                    ),
+                  },
+                },
+          );
+          await expect(
+            assertDevJiraBinding(fixture.source, deployment, wrongEndpoint),
+          ).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await expect(
+            references.assertCurrent(deployment, new AbortController().signal),
+          ).resolves.toEqual({
+            validUntil,
+          });
+
+          await fixture.source.query(
+            "UPDATE connection_headers SET key='conflicting-demo-connection' WHERE id=$1",
+            [published.connection.id],
+          );
+          await expect(publishDevJiraConfiguration(fixture.source, env)).rejects.toThrow(
+            "DEV_JIRA_PUBLICATION_CONFLICT",
+          );
+          expect(await snapshot()).toEqual(publicationAudits);
+          const records = async () =>
+            await fixture.source.query(
+              "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2",
+              [workspaceId, ref.id],
+            );
+          const before = await records();
+          expect(before).toHaveLength(1);
+          expect(before[0].semantic_body.document.endpoints).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                origin: "https://tasks.sberdevices.ru",
+                addressRanges: ["10.135.255.197/32"],
+              }),
+              expect.objectContaining({
+                origin: "https://vault.dev.sberdevices.ru",
+                addressRanges: ["172.18.0.143/32"],
+              }),
+            ]),
+          );
+          expect(await publishDevJiraNetworkPolicy(fixture.source, env)).toEqual(ref);
+          expect(await records()).toEqual(before);
+          const audits = await fixture.source.query(
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap' AND attributes->>'kind'='NETWORK_POLICY'",
+            [workspaceId],
+          );
+          expect(audits).toHaveLength(1);
+          expect(audits[0]).toMatchObject({
+            actor: { kind: "SERVICE", serviceKey: "dev-runtime-bootstrap" },
+            attributes: { kind: "NETWORK_POLICY", ref },
+          });
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32",
+            }),
+          ).rejects.toThrow("DEV_JIRA_NETWORK_POLICY_CONFLICT");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_SUPERADMIN_ENVIRONMENT: "prod",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_ENVIRONMENT: "PROD",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "192.0.2.3/32",
+            }),
+          ).rejects.toThrow("DEV_JIRA_VAULT_CIDR_INVALID");
+          await expect(
+            publishDevJiraNetworkPolicy(fixture.source, {
+              ...env,
+              AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "",
+            }),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED");
+          expect(await records()).toEqual(before);
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+          await stopUs3DatabaseFixture(fixture);
+        }
+      },
+      120_000,
+    );
+  },
+);

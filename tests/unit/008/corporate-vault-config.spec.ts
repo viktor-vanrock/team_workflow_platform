@@ -108,6 +108,54 @@ function fixture() {
 }
 
 describe("corporate Vault configuration", () => {
+  it("allows dev-only latest and explicitly shared mappings without weakening strict mode", () => {
+    const { config, publications } = fixture();
+    const entry = config.connectors[0]!.credentials[0]!;
+    const { secretVersion: _version, ...rest } = entry.credential.mapping;
+    void _version;
+    const mapping = { ...rest, sharedCredential: true as const };
+    const updated = {
+      ...config,
+      connectors: config.connectors.map((connector, index) =>
+        index
+          ? connector
+          : {
+              ...connector,
+              credentials: [
+                {
+                  credential: { ...entry.credential, mapping },
+                  approvedMappingHash: pilotContentHash(mapping),
+                },
+              ],
+            },
+      ),
+    };
+    const dev = { env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" } };
+    expect(
+      parseCorporateVaultConfig(updated, environment, publications as never, dev).connectors,
+    ).toHaveLength(3);
+    for (const env of [
+      {},
+      { AWP_ENVIRONMENT: "NON_PROD" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ]) {
+      expect(() =>
+        parseCorporateVaultConfig(updated, environment, publications as never, { env }),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    }
+  });
+  it("keeps worker Vault parsing strict when either dev flag is absent", () => {
+    const { config, publications } = fixture();
+    const jiraOnly = { ...config, connectors: config.connectors.slice(0, 1) };
+    for (const env of [
+      { AWP_ENVIRONMENT: "NON_PROD" },
+      { AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+      { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+    ]) {
+      expect(() => parseCorporateVaultConfig(jiraOnly, environment, publications.slice(0, 2) as never, { component: "worker", env })).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+      expect(parseCorporateVaultConfig(config, environment, publications as never, { component: "worker", env }).connectors).toHaveLength(3);
+    }
+  });
   it("only allows missing or empty vault config for the provider-free dev API", () => {
     const { publications } = fixture();
     const flags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };

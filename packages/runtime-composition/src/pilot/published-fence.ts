@@ -14,6 +14,14 @@ import {
 } from "@awp/platform-core";
 import { TypeOrmCorporateScopedAccessRepository } from "@awp/platform-persistence-typeorm";
 
+import { devJiraOnlyWorker } from "./deployment-config.ts";
+import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
+import {
+  devPilotCohortId,
+  devPilotPrincipalId,
+  devPilotScope,
+  verifyDevPilotServiceProof,
+} from "./dev-pilot-proof.ts";
 import {
   assertPilotFenceActionDetails,
   type PilotFenceAction,
@@ -63,6 +71,10 @@ export class PublishedPilotFence implements PilotFencePort {
     private readonly workspaceId: string,
     private readonly projectIds: readonly string[],
     private readonly permission = "qa.request.confirm",
+    private readonly devAdmission?: Readonly<{
+      component: "worker" | "api";
+      env: NodeJS.ProcessEnv;
+    }>,
   ) {
     if (
       !source.isInitialized ||
@@ -73,6 +85,14 @@ export class PublishedPilotFence implements PilotFencePort {
     )
       fail();
     this.#access = new TypeOrmCorporateScopedAccessRepository(source);
+  }
+
+  private isDevAdmission(scope: ProjectScope): boolean {
+    return (
+      !!this.devAdmission &&
+      devPilotScope(scope, this.devAdmission.env) &&
+      (this.devAdmission.component === "api" || devJiraOnlyWorker(this.devAdmission))
+    );
   }
 
   async current(scope: ProjectScope): Promise<PilotFenceSnapshot | undefined> {
@@ -189,42 +209,67 @@ export class PublishedPilotFence implements PilotFencePort {
       decision_state: string;
       effect_authorization_state: string;
     }[];
-    if (proofs.length !== 1) return undefined;
-    const proof = proofs[0]!;
-    try {
-      assertPilotFenceActionDetails(proof.candidate_ref);
-    } catch {
-      return undefined;
+    const demoProof =
+      proofs.length === 0 &&
+      devPilotScope(scope, process.env) &&
+      cohorts[0]!.record_id === devPilotCohortId &&
+      (cohort as unknown as { schema?: string }).schema === "urn:awp:demo:pilot-cohort:v1" &&
+      cohort.userIds.length === 1 &&
+      cohort.userIds[0] === devPilotPrincipalId &&
+      (await verifyDevPilotServiceProof(
+        this.source,
+        {
+          ...record,
+          contentHash: records[0]!.content_hash,
+        } as unknown as import("@awp/platform-core").PilotRecord,
+        process.env,
+      )) &&
+      (await verifyDevPilotServiceProof(
+        this.source,
+        {
+          ...cohortRecord,
+          contentHash: cohorts[0]!.content_hash,
+        } as unknown as import("@awp/platform-core").PilotRecord,
+        process.env,
+      ));
+    if (!demoProof) {
+      if (proofs.length !== 1) return undefined;
+      const proof = proofs[0]!;
+      try {
+        assertPilotFenceActionDetails(proof.candidate_ref);
+      } catch {
+        return undefined;
+      }
+      const candidate = proof.candidate_ref,
+        approval = proof.subject;
+      if (
+        proof.content_hash !== candidate.contentHash ||
+        proof.subject_hash !== candidate.contentHash ||
+        approval.actionKind !== "PILOT_FENCE_PUBLISH" ||
+        approval.actionId !== candidate.actionId ||
+        approval.targetHash !== candidate.contentHash ||
+        approval.initiatorPrincipalId !== candidate.initiator.principalId ||
+        !approval.approver?.principalId ||
+        approval.approver.principalId === approval.initiatorPrincipalId ||
+        !approval.stepUpAt ||
+        !Number.isFinite(Date.parse(approval.stepUpAt)) ||
+        record.actorRef !== candidate.initiator.principalId ||
+        pilotContentHash(candidate.pilotFence.fence) !== pilotContentHash(body) ||
+        pilotFenceCohortRecord(candidate, candidate.pilotFence).contentHash !==
+          cohorts[0]!.content_hash
+      )
+        return undefined;
     }
-    const candidate = proof.candidate_ref,
-      approval = proof.subject;
-    if (
-      proof.content_hash !== candidate.contentHash ||
-      proof.subject_hash !== candidate.contentHash ||
-      approval.actionKind !== "PILOT_FENCE_PUBLISH" ||
-      approval.actionId !== candidate.actionId ||
-      approval.targetHash !== candidate.contentHash ||
-      approval.initiatorPrincipalId !== candidate.initiator.principalId ||
-      !approval.approver?.principalId ||
-      approval.approver.principalId === approval.initiatorPrincipalId ||
-      !approval.stepUpAt ||
-      !Number.isFinite(Date.parse(approval.stepUpAt)) ||
-      record.actorRef !== candidate.initiator.principalId ||
-      pilotContentHash(candidate.pilotFence.fence) !== pilotContentHash(body) ||
-      pilotFenceCohortRecord(candidate, candidate.pilotFence).contentHash !==
-        cohorts[0]!.content_hash
-    )
-      return undefined;
     const project = (cohort.projects as Cohort["projects"]).find(
       (value) => value.projectId === scope.projectId,
     )!;
     assertExactRevisionRef(project.onboardingRef);
+    const devOnboarding = demoProof && this.isDevAdmission(scope);
     const heads = (await this.source.query(
       `SELECT h.onboarding_id,h.current_version,r.revision_id,r.content_hash,r.semantic_body
        FROM project_onboarding_headers h JOIN project_onboarding_revisions r
        ON (r.workspace_id,r.project_id,r.onboarding_id,r.version)=(h.workspace_id,h.project_id,h.onboarding_id,h.current_version)
-       WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.current_stage='PILOT_ACTIVE'
-         AND h.current_operational_state='ACTIVE'`,
+       WHERE h.workspace_id=$1 AND h.project_id=$2${devOnboarding ? "" : " AND h.current_stage='PILOT_ACTIVE' AND h.current_operational_state='ACTIVE'"}`,
       [scope.workspaceId, scope.projectId],
     )) as readonly {
       onboarding_id: string;
@@ -244,19 +289,21 @@ export class PublishedPilotFence implements PilotFencePort {
       onboarding.version !== head.current_version ||
       onboarding.revisionId !== head.revision_id ||
       onboarding.onboardingId !== head.onboarding_id ||
-      onboarding.stage !== "PILOT_ACTIVE" ||
+      (!devOnboarding && onboarding.stage !== "PILOT_ACTIVE") ||
       onboarding.operationalState !== "ACTIVE"
     )
       return undefined;
     const { contentHash: onboardingHash, ...onboardingBody } = onboarding;
     if (pilotContentHash(onboardingBody) !== onboardingHash) return undefined;
     if (
-      !(await matchesPilotOnboardingPin(
-        this.source,
-        scope,
-        project.onboardingRef,
-        onboarding as unknown as Parameters<typeof matchesPilotOnboardingPin>[3],
-      ))
+      !(await (devOnboarding
+        ? matchesDevOnboardingPin(this.source, scope, project.onboardingRef, this.devAdmission!.env)
+        : matchesPilotOnboardingPin(
+            this.source,
+            scope,
+            project.onboardingRef,
+            onboarding as unknown as Parameters<typeof matchesPilotOnboardingPin>[3],
+          )))
     )
       return undefined;
     const startsAt = new Date(
@@ -309,7 +356,7 @@ export class PublishedPilotFence implements PilotFencePort {
         workspace?.state !== "ACTIVE" ||
         project?.state !== "ACTIVE" ||
         onboarding.length !== 1 ||
-        onboarding[0]!.current_stage !== "PILOT_ACTIVE" ||
+        (!this.isDevAdmission(scope) && onboarding[0]!.current_stage !== "PILOT_ACTIVE") ||
         onboarding[0]!.current_operational_state !== "ACTIVE"
       )
         return false;

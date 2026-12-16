@@ -1,4 +1,8 @@
-import { pilotContentHash } from "@awp/platform-core";
+import {
+  assertExactRevisionRef,
+  type ExactRevisionRef,
+  pilotContentHash,
+} from "@awp/platform-core";
 
 import type { DeploymentPolicy } from "./deployment-config.ts";
 
@@ -11,40 +15,138 @@ export const devQaServiceIdentity = Object.freeze({
   serviceKey: "dev-qa-agent",
 });
 
-export function buildDevQaConfigs(deployment: DeploymentPolicy, servicePrincipalId: string) {
+export interface DevQaPublishedPins {
+  readonly bindingRef: ExactRevisionRef;
+  readonly profileRef: ExactRevisionRef;
+  readonly mappingRef: ExactRevisionRef;
+  readonly connectionRef: ExactRevisionRef;
+  readonly contextRef: ExactRevisionRef;
+  readonly riskPolicyRef: ExactRevisionRef;
+  readonly authorityScopeKey: string;
+  readonly externalProjectId: string;
+  readonly externalIssueTypeId: string;
+  readonly maximumProjectionAgeMs: number;
+}
+
+export function buildDevQaConfigs(
+  deployment: DeploymentPolicy,
+  servicePrincipalId: string,
+  env: NodeJS.ProcessEnv = {},
+  pins?: DevQaPublishedPins,
+) {
   if (
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    deployment.connectorBindings.length !== 0 ||
+    (deployment.connectorBindings.length !== 0 &&
+      !(
+        env.AWP_ENVIRONMENT === "NON_PROD" &&
+        env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+        deployment.connectorBindings.length === 1 &&
+        deployment.connectorBindings[0]?.provider === "jira"
+      )) ||
     !servicePrincipalId
-  ) throw new Error("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
+  )
+    throw new Error("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
+  const hasBinding = deployment.connectorBindings.length !== 0;
+  if (hasBinding !== Boolean(pins)) throw new Error("CORPORATE_QA_DEV_PINS_REQUIRED");
+  if (pins) {
+    [
+      pins.bindingRef,
+      pins.profileRef,
+      pins.mappingRef,
+      pins.connectionRef,
+      pins.contextRef,
+      pins.riskPolicyRef,
+    ].forEach(assertExactRevisionRef);
+    if (
+      pins.authorityScopeKey !== "qa.demo" ||
+      pins.externalProjectId !== "20803" ||
+      pins.externalIssueTypeId !== "10000" ||
+      !Number.isSafeInteger(pins.maximumProjectionAgeMs) ||
+      pins.maximumProjectionAgeMs < 1 ||
+      pins.maximumProjectionAgeMs > 3_600_000
+    )
+      throw new Error("CORPORATE_QA_DEV_PINS_INVALID");
+  }
+  const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
+  const chain = pins && {
+    profileRef: pins.profileRef,
+    mappingRef: pins.mappingRef,
+    connectionRef: pins.connectionRef,
+  };
   const deploymentPolicyHash = pilotContentHash(deployment);
   return {
     deploymentPolicyHash,
     qaConfig: {
       schemaVersion: 1,
       deploymentPolicyHash,
-      readinessPins: [],
-      dodPins: [],
-      defectPins: [],
-      completionPins: [],
+      readinessPins: pins
+        ? [
+            {
+              ...scope,
+              bindingRef: pins.bindingRef,
+              profileRef: pins.profileRef,
+              connectionRef: pins.connectionRef,
+              contextRef: pins.contextRef,
+              freshnessPolicyRef: pins.profileRef,
+              maximumProjectionAgeMs: pins.maximumProjectionAgeMs,
+              authorityScopeKey: pins.authorityScopeKey,
+            },
+          ]
+        : [],
+      dodPins: pins
+        ? [{ ...scope, contextRef: pins.contextRef, riskPolicyRef: pins.riskPolicyRef }]
+        : [],
+      defectPins:
+        pins && chain
+          ? [
+              {
+                ...scope,
+                bindingRef: pins.bindingRef,
+                destination: chain,
+                requestAuthority: chain,
+                authorityScopeKey: pins.authorityScopeKey,
+                externalProjectId: pins.externalProjectId,
+                externalIssueTypeId: pins.externalIssueTypeId,
+                maximumClassificationKey: "INTERNAL",
+              },
+            ]
+          : [],
+      completionPins: pins
+        ? [
+            {
+              ...scope,
+              bindingRef: pins.bindingRef,
+              profileRef: pins.profileRef,
+              mappingRef: pins.mappingRef,
+              connectionRef: pins.connectionRef,
+              authorityScopeKey: pins.authorityScopeKey,
+              externalProjectId: pins.externalProjectId,
+              maximumClassificationKey: "INTERNAL",
+              maximumProjectionAgeMs: pins.maximumProjectionAgeMs,
+              allowedFromStates: ["READY" as const],
+            },
+          ]
+        : [],
       stepUpPermissions: [],
     },
     agentConfig: {
       schemaVersion: 1,
       deploymentPolicyHash,
-      projects: [{
-        workspaceId: deployment.workspaceId,
-        projectId: devQaProjectId,
-        servicePrincipalId,
-        serviceIdentity: devQaServiceIdentity,
-        actions: ["facts.read", "work-item.read"].map((action) => ({
-          action,
-          humanPermission: "work-item.read",
-          servicePermission: devQaAgentPermission,
-        })),
-      }],
+      projects: [
+        {
+          workspaceId: deployment.workspaceId,
+          projectId: devQaProjectId,
+          servicePrincipalId,
+          serviceIdentity: devQaServiceIdentity,
+          actions: ["facts.read", "work-item.read"].map((action) => ({
+            action,
+            humanPermission: "work-item.read",
+            servicePermission: devQaAgentPermission,
+          })),
+        },
+      ],
     },
   };
 }

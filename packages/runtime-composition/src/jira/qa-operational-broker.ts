@@ -22,6 +22,7 @@ import {
   qaUs1OperationalRoute,
 } from "../qa/operational-composition.ts";
 import type { QaJiraResolvedPins } from "./qa-command-materializer.ts";
+import { qaJiraRequestDescription } from "./qa-request-description.ts";
 import {
   planQaJiraRequestSourceContext,
   prepareQaJiraRequestSourceContext,
@@ -76,12 +77,17 @@ interface QaJiraPinnedRequestCreateRuntime {
   readonly projectId: string;
   readonly issueTypeId: string;
   readonly markerFieldId: string;
+  readonly markerStrategy: "CUSTOM_FIELD" | "LABEL";
+  readonly markerProjectKey?: string;
   readonly authorityFieldIds: readonly string[];
   readonly projectDiscriminator: string;
+  readonly discriminatorStrategy: "CUSTOM_FIELD" | "LABEL";
+  readonly serviceReporter?: string;
+  readonly fixedFields: Readonly<Record<string, unknown>>;
   readonly fieldIds: Readonly<{
     summary: string;
     description?: string;
-    projectDiscriminator: string;
+    projectDiscriminator?: string;
     acceptanceOutcome?: string;
   }>;
 }
@@ -112,7 +118,14 @@ function pinnedRequestCreateRuntime(
     throw new Error("JIRA_REQUEST_CREATE_PRIMARY_PIN_MISMATCH");
 
   const connection = resolved.connectionContent;
-  const profile = resolved.profileContent;
+  const profileEnvelope = resolved.profileContent.profileConfiguration;
+  const profile =
+    profileEnvelope === undefined
+      ? resolved.profileContent
+      : record(
+          record(profileEnvelope, "JIRA_PINNED_PROFILE_INVALID").value,
+          "JIRA_PINNED_PROFILE_INVALID",
+        );
   const mapping = resolved.mappingContent;
   const endpoint = requiredString(
     connection.baseUrl ?? connection.endpoint,
@@ -150,10 +163,18 @@ function pinnedRequestCreateRuntime(
     fieldIds.description === undefined
       ? undefined
       : exactFieldId(fieldIds.description, "JIRA_PINNED_DESCRIPTION_FIELD_INVALID");
-  const projectDiscriminator = exactFieldId(
-    fieldIds.projectDiscriminator,
-    "JIRA_PINNED_PROJECT_DISCRIMINATOR_FIELD_REQUIRED",
-  );
+  const discriminatorStrategy = profile.projectDiscriminatorStrategy ?? "CUSTOM_FIELD";
+  if (discriminatorStrategy !== "LABEL" && discriminatorStrategy !== "CUSTOM_FIELD")
+    throw new Error("JIRA_PINNED_PROJECT_DISCRIMINATOR_STRATEGY_INVALID");
+  if ((mapping.projectDiscriminatorStrategy ?? "CUSTOM_FIELD") !== discriminatorStrategy)
+    throw new Error("JIRA_PINNED_PROJECT_DISCRIMINATOR_STRATEGY_MISMATCH");
+  const projectDiscriminator =
+    discriminatorStrategy === "LABEL"
+      ? undefined
+      : exactFieldId(
+          fieldIds.projectDiscriminator,
+          "JIRA_PINNED_PROJECT_DISCRIMINATOR_FIELD_REQUIRED",
+        );
   const acceptanceOutcome =
     fieldIds.acceptanceOutcome === undefined
       ? undefined
@@ -172,6 +193,42 @@ function pinnedRequestCreateRuntime(
     profile.effectMarkerFieldId,
     "JIRA_PINNED_EFFECT_MARKER_FIELD_REQUIRED",
   );
+  const markerStrategy = profile.effectMarkerStrategy ?? "CUSTOM_FIELD";
+  if (markerStrategy !== "CUSTOM_FIELD" && markerStrategy !== "LABEL")
+    throw new Error("JIRA_PINNED_EFFECT_MARKER_STRATEGY_INVALID");
+  if (markerStrategy === "LABEL" && markerFieldId !== "labels")
+    throw new Error("JIRA_PINNED_EFFECT_MARKER_FIELD_INVALID");
+  if (
+    discriminatorStrategy === "LABEL" &&
+    (markerStrategy !== "LABEL" ||
+      profile.projectDiscriminatorFieldId !== "labels" ||
+      !outputFieldAllowlist.includes("labels"))
+  )
+    throw new Error("JIRA_PINNED_PROJECT_DISCRIMINATOR_LABEL_INVALID");
+  if (discriminatorStrategy === "LABEL") {
+    const identity = record(profile.identityPolicy, "JIRA_PINNED_IDENTITY_POLICY_REQUIRED");
+    const directImport = record(profile.directImport, "JIRA_PINNED_DIRECT_IMPORT_POLICY_REQUIRED");
+    if (
+      adapterFamily === "jira-cloud-v3" ||
+      identity.providerIdentityKind !== "DC_STABLE_USER_ID" ||
+      identity.requesterMode !== "SERVICE_REPORTER_AWP_DRAFT" ||
+      directImport.confirmationMode !== "DISABLED"
+    )
+      throw new Error("JIRA_PINNED_LABEL_IDENTITY_POLICY_INVALID");
+  }
+  const fixedFields =
+    mapping.requestCreateFixedFields === undefined
+      ? {}
+      : record(mapping.requestCreateFixedFields, "JIRA_PINNED_FIXED_FIELDS_INVALID");
+  for (const fieldId of Object.keys(fixedFields)) {
+    if (
+      !outputFieldAllowlist.includes(fieldId) ||
+      !/^customfield_[1-9][0-9]*$/u.test(fieldId) ||
+      fieldId === projectDiscriminator ||
+      fieldId === acceptanceOutcome
+    )
+      throw new Error("JIRA_PINNED_FIXED_FIELD_INVALID");
+  }
 
   return Object.freeze({
     endpoint,
@@ -184,15 +241,37 @@ function pinnedRequestCreateRuntime(
       "JIRA_PINNED_ISSUE_TYPE_REQUIRED",
     ),
     markerFieldId,
+    markerStrategy,
+    ...(profile.markerProjectKey === undefined
+      ? {}
+      : {
+          markerProjectKey: requiredString(
+            profile.markerProjectKey,
+            "JIRA_PINNED_MARKER_PROJECT_KEY_INVALID",
+          ),
+        }),
     authorityFieldIds: Object.freeze([...new Set([...outputFieldAllowlist, markerFieldId])]),
-    projectDiscriminator: requiredString(
-      mapping.projectDiscriminator,
-      "JIRA_PINNED_PROJECT_DISCRIMINATOR_REQUIRED",
-    ),
+    discriminatorStrategy,
+    ...(discriminatorStrategy === "LABEL"
+      ? {
+          serviceReporter: requiredString(
+            profile.serviceReporter,
+            "JIRA_PINNED_SERVICE_REPORTER_REQUIRED",
+          ),
+        }
+      : {}),
+    fixedFields: Object.freeze({ ...fixedFields }),
+    projectDiscriminator:
+      discriminatorStrategy === "LABEL"
+        ? ""
+        : requiredString(
+            mapping.projectDiscriminator,
+            "JIRA_PINNED_PROJECT_DISCRIMINATOR_REQUIRED",
+          ),
     fieldIds: Object.freeze({
       summary,
       ...(description ? { description } : {}),
-      projectDiscriminator,
+      ...(projectDiscriminator ? { projectDiscriminator } : {}),
       ...(acceptanceOutcome ? { acceptanceOutcome } : {}),
     }),
   });
@@ -202,12 +281,19 @@ function mappedRequestFields(
   runtime: QaJiraPinnedRequestCreateRuntime,
   input: OperationalRequestCreateInput,
 ): Readonly<Record<string, unknown>> {
+  if (input.schemaVersion === 2 && !runtime.fieldIds.description)
+    throw new Error("JIRA_REQUEST_DESCRIPTION_FIELD_REQUIRED");
+  const description =
+    input.schemaVersion === 2 ? qaJiraRequestDescription(input) : input.description;
   return Object.freeze({
     [runtime.fieldIds.summary]: input.summary,
-    ...(runtime.fieldIds.description && input.description
-      ? { [runtime.fieldIds.description]: input.description }
+    ...(runtime.fieldIds.description && description
+      ? { [runtime.fieldIds.description]: description }
       : {}),
-    [runtime.fieldIds.projectDiscriminator]: runtime.projectDiscriminator,
+    ...runtime.fixedFields,
+    ...(runtime.fieldIds.projectDiscriminator
+      ? { [runtime.fieldIds.projectDiscriminator]: runtime.projectDiscriminator }
+      : {}),
     ...(runtime.fieldIds.acceptanceOutcome && input.acceptanceOutcome
       ? { [runtime.fieldIds.acceptanceOutcome]: input.acceptanceOutcome }
       : {}),
@@ -265,11 +351,17 @@ class QaJiraPreCreateValidationPort implements RequestCreatePort {
     this.#registrations.set(marker, registration);
   }
 
-  async lookup(marker: string) {
-    return await this.delegate.lookup(marker);
+  async lookup(marker: string, sourceDraftId?: string) {
+    return await this.delegate.lookup(marker, sourceDraftId);
   }
 
-  async create(input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>) {
+  async create(
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
+  ) {
     const registration = this.#registrations.get(input.marker);
     if (!registration) throw new Error("JIRA_SOURCE_PRE_CREATE_PLAN_REQUIRED");
     await registration.validate?.();
@@ -278,6 +370,10 @@ class QaJiraPreCreateValidationPort implements RequestCreatePort {
 
   async observe(externalEntityId: string): Promise<RequestCreateObservation> {
     return await this.delegate.observe(externalEntityId);
+  }
+
+  async assertScope(externalEntityId: string, sourceDraftId?: string): Promise<void> {
+    if (this.delegate.assertScope) await this.delegate.assertScope(externalEntityId, sourceDraftId);
   }
 
   async applySubEffect(
@@ -295,6 +391,7 @@ function sourcePlanFingerprint(
 ): string {
   return JSON.stringify(
     Object.freeze({
+      sourceDraftId: input.sourceDraftId,
       sourceRefs: input.sourceRefs ?? Object.freeze([]),
       subEffects: plan.subEffects,
     }),
@@ -339,7 +436,11 @@ export function createQaJiraLocalOperationalBrokerMap(
           effectMarker: context.effectIdempotencyKey,
           fields: Object.freeze({
             summary: input.summary,
-            ...(input.description ? { description: input.description } : {}),
+            ...(input.schemaVersion === 2
+              ? { description: qaJiraRequestDescription(input) }
+              : input.description
+                ? { description: input.description }
+                : {}),
             ...(input.acceptanceOutcome ? { customfield_10012: input.acceptanceOutcome } : {}),
             customfield_10010: target.projectId,
           }),
@@ -383,10 +484,17 @@ export function createQaJiraPinnedOperationalBrokerMap(
   durability: Readonly<{
     port?: RequestCreatePort;
     receipts?: RequestSubEffectStore;
+    awpProjectId?: string;
   }> = {},
 ): QaUs1OperationalBrokerMap {
   const runtime = pinnedRequestCreateRuntime(resolved);
-  const port = durability.port ?? createQaJiraPinnedRequestCreatePort(resolved, transport);
+  if (runtime.discriminatorStrategy === "LABEL" && !durability.awpProjectId)
+    throw new Error("JIRA_PINNED_AWP_PROJECT_REQUIRED");
+  const port =
+    durability.port ??
+    createQaJiraPinnedRequestCreatePort(resolved, transport, durability.awpProjectId);
+  if (runtime.discriminatorStrategy === "LABEL" && !port.assertScope)
+    throw new Error("JIRA_REQUEST_SCOPE_CHECK_REQUIRED");
   const preCreatePort = new QaJiraPreCreateValidationPort(port);
   const service = new JiraRequestCreateService(preCreatePort, durability.receipts);
 
@@ -402,6 +510,8 @@ export function createQaJiraPinnedOperationalBrokerMap(
         if (
           context.scope.workspaceId !== target.workspaceId ||
           context.scope.projectId !== target.projectId ||
+          (runtime.discriminatorStrategy === "LABEL" &&
+            durability.awpProjectId !== target.projectId) ||
           context.profileRef.id !== resolved.profileRef.id ||
           context.profileRef.version !== resolved.profileRef.version
         )
@@ -444,6 +554,7 @@ export function createQaJiraPinnedOperationalBrokerMap(
         );
         const outcome = await service.execute({
           effectMarker: context.effectIdempotencyKey,
+          sourceDraftId: input.sourceDraftId,
           fields: mappedRequestFields(runtime, input),
           subEffects: sourcePlan.subEffects,
         });
@@ -455,14 +566,23 @@ export function createQaJiraPinnedOperationalBrokerMap(
         context: ConnectorRuntimeContext,
         target: OperationalWorkItemTarget,
         effectIdempotencyKey: string,
+        sourceDraftId?: string,
       ) => {
         assertOperationalTarget(target);
-        const lookup = await port.lookup(effectIdempotencyKey);
+        if (
+          runtime.discriminatorStrategy === "LABEL" &&
+          (durability.awpProjectId !== target.projectId ||
+            context.scope.projectId !== target.projectId ||
+            context.scope.workspaceId !== target.workspaceId)
+        )
+          throw new Error("JIRA_REQUEST_CREATE_RUNTIME_SCOPE_MISMATCH");
+        const lookup = await port.lookup(effectIdempotencyKey, sourceDraftId);
         if (lookup.state === "PROVEN_ABSENT") return undefined;
         if (lookup.state === "UNKNOWN") throw new Error("JIRA_REQUEST_EFFECT_VISIBILITY_UNKNOWN");
         if (lookup.state === "MULTIPLE") throw new Error("JIRA_REQUEST_EFFECT_MULTIPLE_MATCHES");
         if (lookup.state !== "FOUND")
           throw new Error("JIRA_REQUEST_EFFECT_LOOKUP_STATE_UNREACHABLE");
+        await port.assertScope?.(lookup.externalEntityId, sourceDraftId);
         return resultFromObservation(
           { ...context, effectIdempotencyKey },
           target,
@@ -476,8 +596,11 @@ export function createQaJiraPinnedOperationalBrokerMap(
 export function createQaJiraPinnedRequestCreatePort(
   resolved: QaJiraResolvedPins,
   transport: typeof fetch = fetch,
+  awpProjectId?: string,
 ): JiraHttpRequestCreatePort {
   const runtime = pinnedRequestCreateRuntime(resolved);
+  if (runtime.discriminatorStrategy === "LABEL" && !awpProjectId)
+    throw new Error("JIRA_PINNED_AWP_PROJECT_REQUIRED");
   const sourceLink = optionalQaJiraSourceLinkPolicy(resolved);
   const baseUrl = new URL(runtime.endpoint);
   const client = new JiraRestClient({
@@ -493,6 +616,13 @@ export function createQaJiraPinnedRequestCreatePort(
     projectId: runtime.projectId,
     issueTypeId: runtime.issueTypeId,
     markerFieldId: runtime.markerFieldId,
+    markerStrategy: runtime.markerStrategy,
+    ...(runtime.discriminatorStrategy === "LABEL"
+      ? { awpProjectId: awpProjectId!, serviceReporter: runtime.serviceReporter! }
+      : {}),
+    ...(runtime.markerProjectKey === undefined
+      ? {}
+      : { markerProjectKey: runtime.markerProjectKey }),
     authorityFieldIds: runtime.authorityFieldIds,
     ...(sourceLink
       ? { issueLinkTypeId: sourceLink.typeId, issueLinkDirection: sourceLink.direction }

@@ -20,7 +20,7 @@ import {
   CorporateConnectorFactories,
   type CorporateConnectorFactoryOptions,
 } from "./connector-factories.ts";
-import { qaApiWithoutProvidersDev } from "./deployment-config.ts";
+import { devJiraOnlyWorker, qaApiWithoutProvidersDev } from "./deployment-config.ts";
 import { createPublishedDeploymentStartup } from "./published-deployment-references.ts";
 import type { DeploymentStartupOptions } from "./startup.ts";
 
@@ -105,6 +105,8 @@ export const pilotNonLocalWorkerKeys = Object.freeze([
   "gitlab.automation-events",
 ]);
 
+export const devJiraWorkerKeys = Object.freeze(["qa-jira", "project-onboarding-probes"]);
+
 export interface PilotNonLocalCompositionOptions {
   readonly component: "api" | "worker";
   readonly startup: Omit<DeploymentStartupOptions, "policy" | "component" | "references">;
@@ -134,13 +136,15 @@ export function createPilotNonLocalComposition(
     )
   )
     throw new Error("PILOT_NON_LOCAL_FULL_COMPOSITION_REQUIRED");
+  const devWorker = devJiraOnlyWorker({ ...options.startup.policyValidation, component: options.component });
   if (
+    (devWorker && (environment.deployment.projectIds.length !== 1 || environment.deployment.connectorBindings.length !== 1 || environment.deployment.connectorBindings[0]?.provider !== "jira" || options.connectorFactories?.bindings.length !== 1)) ||
     (options.connectorFactories &&
       options.connectorFactories.network !== options.startup.network) ||
     (!qaApiWithoutProvidersDev({
       ...options.startup.policyValidation,
       component: options.component,
-    }) &&
+    }) && !devWorker &&
       options.connectorFactories?.bindings.length !==
         environment.deployment.projectIds.length * 3) ||
     (!options.connectorFactories && environment.deployment.connectorBindings.length > 0)
@@ -185,7 +189,7 @@ export function createPilotNonLocalComposition(
     key: environment.composition,
     mode: "CORPORATE" as const,
     ...runtimePersistence(environment.composition),
-    workerKeys: pilotNonLocalWorkerKeys,
+    workerKeys: devWorker ? devJiraWorkerKeys : pilotNonLocalWorkerKeys,
     externalAdapters: Object.freeze({
       identity: "corporate-oidc",
       jira: "corporate-scoped",

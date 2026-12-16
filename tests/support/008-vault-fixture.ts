@@ -50,7 +50,7 @@ export async function startVaultFixture008() {
         res.end(JSON.stringify({ padding: "x".repeat(100_000) }));
         return;
       }
-      const secretPath = /^\/v1\/secret\/data\/(.+)\?version=3$/u.exec(req.url ?? "")?.[1];
+      const secretPath = /^\/v1\/secret\/data\/([^?]+)(?:\?version=3)?$/u.exec(req.url ?? "")?.[1];
       if (secretPath && Object.hasOwn(state.credentials, secretPath) && req.method === "GET") {
         res.end(
           JSON.stringify({

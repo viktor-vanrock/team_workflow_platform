@@ -120,6 +120,9 @@ function issueDocument(
       // Older fixtures omitted the initial workflow state. Jira supplies it even
       // when a create request does not include a status field.
       status: Object.freeze({ id: "1", name: "Open" }),
+      ...(issue.projectId === "20803"
+        ? { reporter: Object.freeze({ name: "tuz_rndml_awp" }) }
+        : {}),
       ...issue.fields,
       project: Object.freeze({ id: issue.projectId }),
       issuetype: Object.freeze({ id: issue.issueTypeId }),
@@ -141,6 +144,21 @@ export class JiraController {
       version: "11.0.0",
       metadata: this.service.metadata(),
     };
+  }
+  @Get("rest/api/2/project/RNDB2C")
+  async demoProject() {
+    beforeRequest(await this.scenarios.consume("READ"));
+    return { id: "20803", key: "RNDB2C" };
+  }
+  @Get("rest/api/2/mypermissions")
+  async demoPermissions(@Query("projectKey") projectKey: string, @Query("permissions") permissions: string) {
+    beforeRequest(await this.scenarios.consume("READ"));
+    if (projectKey !== "RNDB2C" || typeof permissions !== "string")
+      throw new BadRequestException({ code: "JIRA_MOCK_PERMISSION_QUERY_INVALID" });
+    const requested = permissions.split(",");
+    if (requested.some((permission) => !["BROWSE_PROJECTS", "CREATE_ISSUES"].includes(permission)))
+      throw new BadRequestException({ code: "JIRA_MOCK_PERMISSION_QUERY_INVALID" });
+    return { permissions: Object.fromEntries(requested.map((permission) => [permission, { havePermission: true }])) };
   }
   @Get(["rest/api/3/issue/:id", "rest/api/2/issue/:id"])
   async issue(@Param("id") id: string) {
@@ -177,11 +195,14 @@ export class JiraController {
       /^project\s*=\s*([A-Za-z0-9._-]+)\s+AND\s+issuetype\s*=\s*([A-Za-z0-9._-]+)\s+AND\s+(customfield_[1-9][0-9]*)\s*=\s*"([A-Za-z0-9._-]+)"$/u.exec(
         jql ?? "",
       );
+    const labelSearch = /^project\s*=\s*"([A-Za-z0-9._-]+)"\s+AND\s+labels\s*=\s*"(awp-[A-Za-z0-9._-]+)"(?:\s+AND\s+labels\s*=\s*"(awp-[A-Za-z0-9._-]+)")?$/u.exec(jql ?? "");
     const issues = match
       ? await this.service.searchByMarker(match)
       : scoped
         ? await this.service.searchByScope(scoped[1]!, scoped[2]!, scoped[3]!, scoped[4]!)
-        : [];
+        : labelSearch
+          ? await this.service.searchByLabels(labelSearch[1] === "RNDB2C" ? "20803" : labelSearch[1]!, [labelSearch[2]!, ...(labelSearch[3] ? [labelSearch[3]] : [])])
+          : [];
     return Object.freeze({ issues, total: issues.length, nextPageToken: null, startAt: 0 });
   }
   @Put(["rest/api/3/issue/:id", "rest/api/2/issue/:id"])

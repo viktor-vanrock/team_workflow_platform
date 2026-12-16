@@ -1,6 +1,7 @@
 import { type IncomingMessage, request as httpRequest, type ServerResponse } from "node:http";
 
 import type { CorporateSessionService } from "@awp/platform-runtime-nest";
+import { devQaProjectId, devQaWorkspaceId } from "@awp/runtime-composition";
 
 const id = "[a-zA-Z0-9_-]{1,128}";
 const root = `/api/v1/workspaces/${id}`;
@@ -36,7 +37,14 @@ const deadlineMs = 10_000;
 export function createQaProxy(
   origin: string,
   sessions: Pick<CorporateSessionService, "interactionSession">,
+  env: NodeJS.ProcessEnv = process.env,
 ) {
+  const demoProject = `/api/v1/workspaces/${devQaWorkspaceId}/projects/${devQaProjectId}`;
+  const demoRoutes: readonly [string, RegExp][] = [
+    ["GET", new RegExp(`^${demoProject}/onboarding$`, "u")],
+    ["POST", new RegExp(`^${demoProject}/bindings/${id}/validate$`, "u")],
+    ["GET", new RegExp(`^${demoProject}/pilot/health$`, "u")],
+  ];
   const target = new URL(origin);
   if (
     target.protocol !== "http:" ||
@@ -61,7 +69,12 @@ export function createQaProxy(
       path.startsWith("//") ||
       parsed.origin !== "http://qa-proxy.invalid" ||
       /%|\\/u.test(parsed.pathname) ||
-      !routes.some(([method, route]) => method === req.method && route.test(parsed.pathname))
+      (!routes.some(([method, route]) => method === req.method && route.test(parsed.pathname)) &&
+        !(
+          env.AWP_ENVIRONMENT === "NON_PROD" &&
+          env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          demoRoutes.some(([method, route]) => method === req.method && route.test(parsed.pathname))
+        ))
     )
       return fail(404, "QA_PROXY_ROUTE_NOT_FOUND");
     try {

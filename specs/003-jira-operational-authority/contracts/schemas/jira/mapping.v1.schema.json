@@ -7,6 +7,11 @@
   "required": ["schemaVersion", "inputSchemaRef", "outputFieldAllowlist", "limits", "expression", "lookupTables"],
   "properties": {
     "schemaVersion": { "const": 1 },
+    "projectDiscriminatorStrategy": { "enum": ["CUSTOM_FIELD", "LABEL"] },
+    "authorityScopeKey": { "type": "string", "pattern": "^[a-z][a-z0-9._:-]{1,100}$" },
+    "requestCreateFieldIds": { "type": "object", "additionalProperties": false, "required": ["summary"], "properties": { "summary": { "$ref": "#/$defs/JiraFieldId" }, "description": { "$ref": "#/$defs/JiraFieldId" }, "projectDiscriminator": { "$ref": "#/$defs/JiraFieldId" }, "acceptanceOutcome": { "$ref": "#/$defs/JiraFieldId" } } },
+    "projectDiscriminator": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "requestCreateFixedFields": { "type": "object", "maxProperties": 32, "propertyNames": { "$ref": "#/$defs/JiraFieldId" }, "additionalProperties": true },
     "inputSchemaRef": { "$ref": "#/$defs/SchemaRef" },
     "outputFieldAllowlist": { "type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": { "$ref": "#/$defs/JiraFieldId" } },
     "limits": {

@@ -221,7 +221,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           for (const actor of [us3Actor, leadActor]) {
             for (const table of ["role_assignments", "project_entitlements"])
               await f.source.query(
-                `UPDATE ${table} SET permissions=permissions || '["command.execute","integration.use","approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3`,
+                `UPDATE ${table} SET permissions=permissions || '["command.execute","integration.use","approval.decide","connector.effect.approve"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3`,
                 [f.workspaceId, f.projectId, actor.principalId],
               );
           }

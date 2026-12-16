@@ -227,6 +227,96 @@ describe("008 corporate connector factories", () => {
     });
     return { runtime, read, write, webhook };
   }
+  it("allows sharing one field only for explicitly marked dev read/write mappings", async () => {
+    const value = binding("JIRA");
+    const read = { ...mapping(value, "CONNECTOR_READ"), sharedCredential: true as const };
+    const write = {
+      ...mapping(value, "CONNECTOR_WRITE"),
+      path: read.path,
+      sharedCredential: true as const,
+    };
+    const options = {
+      network,
+      vault: client,
+      authority: { authorize: async () => allowed },
+      secretAuthorization: { authorize: async () => allowed, isCurrent: () => allowed },
+      bindings: [
+        {
+          binding: value,
+          credentials: [
+            { mapping: read, authentication: "BEARER" as const },
+            { mapping: write, authentication: "BEARER" as const },
+          ],
+        },
+      ],
+    };
+    const dev = { env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" } };
+    expect(() => new CorporateConnectorFactories(options)).toThrow(
+      "CORPORATE_CONNECTOR_CONFIGURATION_INVALID",
+    );
+    expect(
+      () =>
+        new CorporateConnectorFactories(options, {
+          env: { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+        }),
+    ).toThrow("CORPORATE_CONNECTOR_CONFIGURATION_INVALID");
+    const unmarked = {
+      ...options,
+      bindings: [
+        {
+          ...options.bindings[0]!,
+          credentials: [
+            options.bindings[0]!.credentials[0]!,
+            {
+              ...options.bindings[0]!.credentials[1]!,
+              mapping: { ...write, sharedCredential: undefined },
+            },
+          ],
+        },
+      ],
+    };
+    expect(() => new CorporateConnectorFactories(unmarked as never, dev)).toThrow(
+      "CORPORATE_CONNECTOR_CONFIGURATION_INVALID",
+    );
+    const unmarkedBoth = {
+      ...unmarked,
+      bindings: [
+        {
+          ...unmarked.bindings[0]!,
+          credentials: unmarked.bindings[0]!.credentials.map((credential) => ({
+            ...credential,
+            mapping: { ...credential.mapping, sharedCredential: undefined },
+          })),
+        },
+      ],
+    };
+    expect(() => new CorporateConnectorFactories(unmarkedBoth as never, dev)).toThrow(
+      "CORPORATE_CONNECTOR_CONFIGURATION_INVALID",
+    );
+    const jira = new CorporateConnectorFactories(options, dev).jira(value.ref.id);
+    await jira.request({ method: "GET", path: "/rest/api/3/issue/42" });
+    await jira.request({ method: "POST", path: "/rest/api/3/issue", body: "{}" });
+    expect(requests.map((request) => request.authorization)).toEqual([
+      "Bearer fixture-CONNECTOR_READ-secret-canary",
+      "Bearer fixture-CONNECTOR_READ-secret-canary",
+    ]);
+    const latestCredentials = options.bindings[0]!.credentials.map(
+      ({ mapping: item, ...credential }) => {
+        const { secretVersion, ...latest } = item;
+        void secretVersion;
+        return { ...credential, mapping: latest };
+      },
+    );
+    const latestFactory = new CorporateConnectorFactories(
+      {
+        ...options,
+        bindings: [{ binding: value, credentials: latestCredentials }],
+      },
+      dev,
+    );
+    await latestFactory.jira(value.ref.id).request({ method: "GET", path: "/rest/api/3/issue/42" });
+    expect(vault.requests.at(-1)?.path).toBe(`/v1/secret/data/${read.path}`);
+  });
   it("uses current scoped Vault leases for Jira reads and writes over the pinned transport", async () => {
     const value = binding("JIRA");
     const { runtime } = factories(value);

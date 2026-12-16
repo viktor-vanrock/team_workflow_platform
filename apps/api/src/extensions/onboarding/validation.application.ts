@@ -4,6 +4,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import {
   qaValidationCapabilityRequirementSetV1,
+  qaValidationCapabilityRequirementSetV3,
   resolveQaCapabilityRequirementSet,
 } from "@awp/competency-qa/node";
 import {
@@ -20,6 +21,8 @@ import { ProjectBindingRepository } from "@awp/platform-persistence-typeorm";
 import {
   acceptBindingFunctionally,
   type CapabilityProbeRequest,
+  devQaProjectId,
+  devQaWorkspaceId,
   type RequestedProbeTarget,
 } from "@awp/runtime-composition";
 
@@ -32,6 +35,7 @@ import {
   contextFact,
   publicationFacts,
 } from "./binding-facts.ts";
+import { assertDemoBindingStrategy, demoCreateOnlyActive } from "./demo-create-only.ts";
 import {
   type AdministrativeAuthority,
   appendOnboarding,
@@ -53,6 +57,27 @@ import {
 } from "./durable-http.ts";
 
 export const VALIDATION_HTTP_APPLICATION = "VALIDATION_HTTP_APPLICATION";
+export function isCurrentPublishedDemoBinding(
+  status: string,
+  currentVersion: number | null,
+  targetVersion: number,
+  demoActive: boolean,
+): boolean {
+  return status === "PUBLISHED" && currentVersion === targetVersion && demoActive;
+}
+export function preservesDemoPilotOnboarding(
+  publishedDemo: boolean,
+  outcome: string,
+  stage: string,
+  operationalState: string,
+): boolean {
+  return (
+    publishedDemo &&
+    outcome === "VALID" &&
+    stage === "PILOT_ACTIVE" &&
+    operationalState === "ACTIVE"
+  );
+}
 type Document = Record<string, unknown>;
 const document = (v: unknown): Document => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -72,6 +97,11 @@ async function configurationChecks(
 ) {
   const refs = await configurationFacts(manager, scope, binding),
     entries = documents(binding.content.entries);
+  const demo = await demoCreateOnlyActive(manager, scope.workspaceId);
+  if (demo) await assertDemoBindingStrategy(manager, scope.workspaceId, binding.content);
+  const requirements = (
+    demo ? qaValidationCapabilityRequirementSetV3 : qaValidationCapabilityRequirementSetV1
+  ).requirements;
   const classification = defaultClassificationCatalog.reference(
     String(binding.content.dataClassificationKey),
   );
@@ -118,7 +148,7 @@ async function configurationChecks(
       )
     )
       return reject("BINDING_OPERATIONS_INVALID", 409);
-    const required = qaValidationCapabilityRequirementSetV1.requirements.filter(
+    const required = requirements.filter(
       (r) =>
         r.mode === "MANUAL" &&
         r.logicalRole === entry.logicalRole &&
@@ -129,9 +159,7 @@ async function configurationChecks(
       if (requirement.operations.some((op) => !operations.some((o) => o.operation === op)))
         return reject("BINDING_MANUAL_OPERATION_MISSING", 409);
   }
-  for (const requirement of qaValidationCapabilityRequirementSetV1.requirements.filter(
-    (r) => r.mode === "MANUAL",
-  ))
+  for (const requirement of requirements.filter((r) => r.mode === "MANUAL"))
     if (
       !entries.some(
         (e) =>
@@ -202,9 +230,10 @@ async function manualObservations(
     used: ExactRevisionRef[] = [],
     issues: string[] = [],
     expiries: number[] = [];
-  for (const requirement of qaValidationCapabilityRequirementSetV1.requirements.filter(
-    (r) => r.mode === "MANUAL",
-  )) {
+  const requirements = (await demoCreateOnlyActive(manager, current.workspaceId))
+    ? qaValidationCapabilityRequirementSetV3.requirements
+    : qaValidationCapabilityRequirementSetV1.requirements;
+  for (const requirement of requirements.filter((r) => r.mode === "MANUAL")) {
     const entry = entries.find(
       (e) =>
         e.logicalRole === requirement.logicalRole &&
@@ -347,8 +376,19 @@ export class DurableValidationHttpApplication {
           if (Number(head.row_version) !== expectedVersion)
             return reject("BINDING_VERSION_CONFLICT", 409);
           const binding = await bindingRevision(manager, request, target);
-          if (!["DRAFT", "VALIDATED"].includes(binding.status))
+          const publishedDemo = isCurrentPublishedDemoBinding(
+            binding.status,
+            head.current_published_version,
+            target.version,
+            binding.status === "PUBLISHED" &&
+              request.workspaceId === devQaWorkspaceId &&
+              request.projectId === devQaProjectId &&
+              (await demoCreateOnlyActive(manager, request.workspaceId)),
+          );
+          if (!["DRAFT", "VALIDATED"].includes(binding.status) && !publishedDemo)
             return reject("BINDING_DRAFT_REQUIRED", 409);
+          if (publishedDemo)
+            await assertDemoBindingStrategy(manager, request.workspaceId, binding.content);
           const issues: ValidationIssue[] = [];
           try {
             await configurationChecks(manager, request, binding);
@@ -390,7 +430,7 @@ export class DurableValidationHttpApplication {
               report.createdAt,
             ],
           );
-          if (report.status === "VALID")
+          if (report.status === "VALID" && !publishedDemo)
             await manager.query(
               "UPDATE project_integration_binding_revisions SET status='VALIDATED' WHERE workspace_id=$1 AND project_id=$2 AND header_id=$3 AND version=$4",
               [request.workspaceId, request.projectId, id, target.version],
@@ -401,9 +441,11 @@ export class DurableValidationHttpApplication {
           );
           let probeRequestRef: ExactRevisionRef | undefined;
           if (report.status === "VALID" && probeKeys.length) {
-            let requirementSet: ReturnType<typeof resolveQaCapabilityRequirementSet> =
-              qaValidationCapabilityRequirementSetV1;
-            if (current.qaProjectContextRef) {
+            const demo = await demoCreateOnlyActive(manager, request.workspaceId);
+            let requirementSet: ReturnType<typeof resolveQaCapabilityRequirementSet> = demo
+              ? qaValidationCapabilityRequirementSetV3
+              : qaValidationCapabilityRequirementSetV1;
+            if (current.qaProjectContextRef && !demo) {
               const context = await contextFact(manager, current);
               const contexts = (await manager.query(
                 "SELECT policy_refs FROM qa_project_context_revisions_v2 WHERE workspace_id=$1 AND project_id=$2 AND context_id=$3 AND version=$4 AND content_hash=$5 AND state='PUBLISHED'",
@@ -489,12 +531,14 @@ export class DurableValidationHttpApplication {
               ],
             );
           }
-          const onboardingVersion = await this.advance(
-            manager,
-            current,
-            authority,
-            "BINDING_VALIDATED",
-          );
+          const onboardingVersion = preservesDemoPilotOnboarding(
+            publishedDemo,
+            report.status,
+            current.stage,
+            current.operationalState,
+          )
+            ? current.version
+            : await this.advance(manager, current, authority, "BINDING_VALIDATED");
           await auditAndEvent(
             manager,
             request,
@@ -509,7 +553,8 @@ export class DurableValidationHttpApplication {
             validationReportRef,
             ...(probeRequestRef ? { probeRequestRef } : {}),
             outcome: report.status,
-            bindingState: report.status === "VALID" ? "VALIDATED" : binding.status,
+            bindingState:
+              report.status === "VALID" && !publishedDemo ? "VALIDATED" : binding.status,
             resourceVersion: expectedVersion + 1,
             onboardingVersion,
             safeIssueCodes: issues.map((i) => i.code),

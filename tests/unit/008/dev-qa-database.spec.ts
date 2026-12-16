@@ -64,6 +64,35 @@ function row() {
 }
 
 describe("dev QA database boundary", () => {
+  it("limits DB-backed worker mode to both dev flags and the DB source", async () => {
+    const workerEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: undefined, AWP_DEV_WORKER_CONFIG_SOURCE: "DB" };
+    const prepared = prepareDevQaDatabase(workerEnv, "worker");
+    expect(prepared.source.options).toMatchObject({
+      connectTimeoutMS: 30_000,
+      extra: { statement_timeout: 30_000, query_timeout: 30_000 },
+    });
+    expect(prepareDevQaDatabase(env).source.options).not.toHaveProperty("connectTimeoutMS");
+    expect(() => prepared.assertUnchanged(workerEnv)).not.toThrow();
+    for (const patch of [
+      { AWP_ENVIRONMENT: "PLATFORM_PROD" },
+      { AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+      { AWP_DEV_WORKER_CONFIG_SOURCE: undefined },
+    ]) {
+      expect(() => prepareDevQaDatabase({ ...workerEnv, ...patch }, "worker")).toThrow("CORPORATE_QA_DATABASE_MODE_DENIED");
+      expect(() => prepared.assertUnchanged({ ...workerEnv, ...patch })).toThrow("CORPORATE_QA_DATABASE_URL_MISMATCH");
+    }
+    const selected = row();
+    selected.semantic_body.body.connectorBindings = [{ provider: "jira", ref: { id: "jira", version: 1, contentHash: digest } }] as never[];
+    const hash = pilotContentHash(selected.semantic_body);
+    const query = vi.fn().mockResolvedValue([{ ...selected, current_hash: hash, content_hash: hash }]);
+    const scope = { workspaceId, projectId };
+    expect(await loadDevQaDeployment({ query } as never, scope, digest, workerEnv, "worker")).toMatchObject({ imageDigest: digest });
+    await expect(loadDevQaDeployment({ query } as never, scope, digest, { ...workerEnv, AWP_SUPERADMIN_ENVIRONMENT: "prod" }, "worker")).rejects.toThrow("CORPORATE_QA_DATABASE_MODE_DENIED");
+    const tampered = { ...selected, current_hash: `sha256:${"b".repeat(64)}`, content_hash: hash };
+    await expect(loadDevQaDeployment({ query: vi.fn().mockResolvedValue([tampered]) } as never, scope, digest, workerEnv, "worker")).rejects.toThrow("CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH");
+    await expect(loadDevQaDeployment({ query } as never, scope, "invalid", workerEnv, "worker")).rejects.toThrow("CORPORATE_QA_IMAGE_DIGEST_INVALID");
+  });
+
   it.each([
     { AWP_SUPERADMIN_ENVIRONMENT: undefined },
     { AWP_SUPERADMIN_ENVIRONMENT: "prod" },

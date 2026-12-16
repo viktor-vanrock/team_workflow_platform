@@ -12,6 +12,7 @@ export interface QaIntakeConfiguration {
       profileRef: QaVersionedReference;
       projectContextId: string;
       authorityScopeKey?: string;
+      browserOrigin?: string;
       responseChannels: Parameters<typeof confirmQaIntake>[0]["responseChannels"];
       inlineService?: QaServiceActor;
       commandIdentity(

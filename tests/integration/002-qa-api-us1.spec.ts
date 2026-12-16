@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { QaSessionGuard } from "../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../apps/api/src/extensions/qa-pack.controller.ts";
+import { authorizeLocalQaApi } from "../../apps/api/src/local/local-qa-authorization.ts";
 import { createLocalQaIntakeConfiguration } from "../../apps/api/src/local/local-qa-intake-configuration.ts";
 import { createPlatformDataSource } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import {
@@ -109,6 +112,82 @@ afterAll(async () => {
 });
 
 describe("qa-local US1 public controller", () => {
+  it("rejects a draft from an old definition in dev create-only mode before creating a command", async () => {
+    const workspaceId = localSeedIds.workspaceFunctional;
+    const projectId = localSeedIds.alpha;
+    const response = { setHeader: () => {} };
+    const request = await localQaTestRequest(source!, "requester.alpha");
+    const draft = await controller.createDraft(
+      request,
+      workspaceId,
+      projectId,
+      {
+        schemaVersion: 1,
+        title: "Old definition",
+        requestKind: "feature-validation",
+        requestedClassificationKey: "INTERNAL",
+        blockers: [],
+        dependencies: [],
+      },
+      response,
+    );
+    const authority = await authorizeLocalQaApi(
+      source!,
+      request,
+      workspaceId,
+      projectId,
+      "qa.request.confirm",
+    );
+    const guard = new QaSessionGuard({ authenticate: async () => async () => authority });
+    await guard.canActivate({ switchToHttp: () => ({ getRequest: () => request }) } as never);
+    const initialCommands = (await source!.query(
+      "SELECT count(*)::int AS count FROM connector_commands WHERE workspace_id=$1 AND project_id=$2",
+      [workspaceId, projectId],
+    )) as { count: number }[];
+    const [current] = (await source!.query(
+      "SELECT active_definition_id FROM workspace_work_types WHERE workspace_id=$1 AND work_type_key='qa.validation'",
+      [workspaceId],
+    )) as { active_definition_id: string }[];
+    if (!current) throw new Error("TEST_DEFINITION_REQUIRED");
+    const demoId = randomUUID();
+    await source!.query(
+      `INSERT INTO work_type_definitions(id,pack_registration_id,work_type_key,definition_version,intake_schema,intake_schema_hash,required_capabilities,definition_payload,definition_hash,lifecycle_status,registered_at)
+      SELECT $1,pack_registration_id,work_type_key,'1.6.0',intake_schema,intake_schema_hash,required_capabilities,definition_payload,definition_hash,lifecycle_status,registered_at FROM work_type_definitions WHERE id=$2`,
+      [demoId, current.active_definition_id],
+    );
+    try {
+      await source!.query(
+        "UPDATE workspace_work_types SET active_definition_id=$2 WHERE workspace_id=$1 AND work_type_key='qa.validation'",
+        [workspaceId, demoId],
+      );
+      vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+      vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+      await expect(
+        controller.confirmDraft(
+          request,
+          workspaceId,
+          projectId,
+          draft.draftId,
+          "old-draft-confirm",
+          response,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: "QA_DRAFT_DEFINITION_OUTDATED", message: "Создайте новый черновик" },
+      });
+      const rows = (await source!.query(
+        "SELECT count(*)::int AS count FROM connector_commands WHERE workspace_id=$1 AND project_id=$2",
+        [workspaceId, projectId],
+      )) as { count: number }[];
+      expect(rows[0]?.count).toBe(initialCommands[0]?.count);
+    } finally {
+      vi.unstubAllEnvs();
+      await source!.query(
+        "UPDATE workspace_work_types SET active_definition_id=$2 WHERE workspace_id=$1 AND work_type_key='qa.validation'",
+        [workspaceId, current.active_definition_id],
+      );
+    }
+  });
   it("keeps Draft side-effect-free and converges concurrent confirmation to one effect and aggregate", async () => {
     const headers = new Map<string, string>();
     const response = {
@@ -152,6 +231,48 @@ describe("qa-local US1 public controller", () => {
     expect(effects).toHaveProperty("size", 1);
     expect(new Set(confirmations.map(({ workItemId }) => workItemId))).toHaveProperty("size", 1);
     expect(confirmations.filter(({ replayed }) => !replayed)).toHaveLength(1);
+
+    const repeat = () =>
+      controller.confirmDraft(
+        request,
+        localSeedIds.workspaceFunctional,
+        localSeedIds.alpha,
+        draft.draftId,
+        "qa-api-concurrent-1",
+        response,
+      );
+    await expect(repeat()).resolves.toMatchObject({ replayed: true });
+    await source!.query(
+      "UPDATE connector_commands SET payload = payload - ARRAY['schemaVersion','scope','businessImpact','author','awpRequestUrl'] WHERE id = $1",
+      [confirmations[0]!.commandId],
+    );
+    await expect(repeat()).resolves.toMatchObject({ replayed: true });
+    await source!.query(
+      "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb($2::text)) WHERE id = $1",
+      [draft.draftId, "Changed title"],
+    );
+    await expect(repeat()).rejects.toThrow("IDEMPOTENCY_KEY_CONFLICT");
+    await source!.query(
+      "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb($2::text)) WHERE id = $1",
+      [draft.draftId, payload.title],
+    );
+    const longDraft = await controller.createDraft(
+      request,
+      localSeedIds.workspaceFunctional,
+      localSeedIds.alpha,
+      { ...payload, title: "a".repeat(256) },
+      response,
+    );
+    await expect(
+      controller.confirmDraft(
+        request,
+        localSeedIds.workspaceFunctional,
+        localSeedIds.alpha,
+        longDraft.draftId,
+        "qa-api-long-title",
+        response,
+      ),
+    ).rejects.toThrow("JIRA_SUMMARY_TOO_LONG");
 
     const counts = (await source!.query(`
       SELECT

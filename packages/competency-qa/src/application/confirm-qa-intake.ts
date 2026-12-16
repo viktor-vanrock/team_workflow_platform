@@ -59,6 +59,7 @@ export async function confirmQaIntake(
     profileRef: QaVersionedReference;
     clientRequestKey: string;
     evaluatedAt: string;
+    browserOrigin?: string;
     commandGateway: QaCommandGatewayPort;
   }>,
 ): Promise<QaIntakeConfirmationCandidate> {
@@ -70,6 +71,7 @@ export async function confirmQaIntake(
     responseChannels: input.responseChannels,
     bindingRef: input.bindingRef,
     evaluatedAt: input.evaluatedAt,
+    ...(input.browserOrigin ? { browserOrigin: input.browserOrigin } : {}),
   });
   const commandIntent: QaRequestCreateCommandIntent = Object.freeze({
     clientRequestKey: input.clientRequestKey,

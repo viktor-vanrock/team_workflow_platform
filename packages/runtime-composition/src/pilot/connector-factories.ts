@@ -28,6 +28,7 @@ import {
 } from "../security/vault-secret-resolver.ts";
 import {
   type DeploymentPolicyValidationOptions,
+  devConnectorCredentialOptions,
   qaApiWithoutProvidersDev,
 } from "./deployment-config.ts";
 import type { PinnedNetworkTransport } from "./network-policy.ts";
@@ -228,17 +229,33 @@ export class CorporateConnectorFactories {
             use,
             [credential.mapping],
             options.secretAuthorization,
+            Date.now,
+            policyValidation,
           );
           credentials.set(purpose, credential);
         }
         if (
           new Set([...credentials.values()].map(({ mapping }) => mapping.secretRef)).size !==
             credentials.size ||
-          new Set(
-            [...credentials.values()].map(
-              ({ mapping }) => `${mapping.mount}/${mapping.path}/${mapping.field}`,
-            ),
-          ).size !== credentials.size ||
+          [...credentials.values()].some(({ mapping }, index, all) =>
+            all
+              .slice(index + 1)
+              .some(
+                ({ mapping: other }) =>
+                  mapping.mount === other.mount &&
+                  mapping.path === other.path &&
+                  mapping.field === other.field &&
+                  !(
+                    devConnectorCredentialOptions(policyValidation) &&
+                    mapping.sharedCredential === true &&
+                    other.sharedCredential === true &&
+                    new Set([mapping.use.purpose, other.use.purpose]).size === 2 &&
+                    [mapping.use.purpose, other.use.purpose].every(
+                      (purpose) => purpose === "CONNECTOR_READ" || purpose === "CONNECTOR_WRITE",
+                    )
+                  ),
+              ),
+          ) ||
           binding.routes.some((route) => !credentials.has(route.purpose))
         )
           throw denied();
@@ -562,6 +579,8 @@ export class CorporateConnectorFactories {
         mapping.use,
         [mapping],
         this.options.secretAuthorization,
+        Date.now,
+        this.policyValidation,
       );
       const lease = await bounded(
         resolver.resolve(mapping.secretRef, secretAllowedUseHash(mapping), signal),

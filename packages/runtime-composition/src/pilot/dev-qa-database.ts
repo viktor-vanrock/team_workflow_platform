@@ -7,6 +7,7 @@ import { pilotContentHash } from "@awp/platform-core";
 import { createWorkspaceInstallationDataSource } from "../bootstrap/workspace-installation.ts";
 import { parseRuntimeEnvironmentScope } from "../config/environment.ts";
 import {
+  devJiraOnlyWorker,
   parseDeploymentPolicy,
   qaApiWithoutProvidersDev,
   validateCorporateDatabaseUrl,
@@ -34,8 +35,14 @@ function databaseIdentity(value: string): string {
   }
 }
 
-export function prepareDevQaDatabase(env: NodeJS.ProcessEnv) {
-  if (!qaApiWithoutProvidersDev({ component: "api", env }))
+export function prepareDevQaDatabase(
+  env: NodeJS.ProcessEnv,
+  component: "api" | "worker" = "api",
+) {
+  const allowed = (current: NodeJS.ProcessEnv) => component === "api"
+    ? qaApiWithoutProvidersDev({ component, env: current })
+    : devJiraOnlyWorker({ component, env: current }) && current.AWP_DEV_WORKER_CONFIG_SOURCE === "DB";
+  if (!allowed(env))
     throw new Error("CORPORATE_QA_DATABASE_MODE_DENIED");
   if (parseRuntimeEnvironmentScope(env).scope !== "NON_PROD" || env.AWP_RUNTIME_PROFILE !== "non-local")
     throw new Error("CORPORATE_QA_HOST_PROFILE_DENIED");
@@ -53,13 +60,13 @@ export function prepareDevQaDatabase(env: NodeJS.ProcessEnv) {
   const tls = env.AWP_WORKSPACE_DATABASE_TLS ?? "verify-full";
   const caPath = env.AWP_WORKSPACE_DATABASE_CA_PATH;
   const ca = caPath && tls !== "disable" ? readFileSync(caPath, "utf8") : undefined;
-  const source = createWorkspaceInstallationDataSource(snapshot);
+  const source = createWorkspaceInstallationDataSource(snapshot, component === "worker" ? 30_000 : undefined);
   return {
     source,
     assertUnchanged(current: NodeJS.ProcessEnv): void {
       try {
         if (
-          !qaApiWithoutProvidersDev({ component: "api", env: current }) ||
+          !allowed(current) ||
           parseRuntimeEnvironmentScope(current).scope !== "NON_PROD" ||
           current.AWP_RUNTIME_PROFILE !== "non-local" ||
           (current.AWP_WORKSPACE_DATABASE_TLS ?? "verify-full") !== tls ||
@@ -81,8 +88,11 @@ export async function loadDevQaDeployment(
   scope: Readonly<{ workspaceId: string; projectId: string }>,
   digest: string,
   env: NodeJS.ProcessEnv,
+  component: "api" | "worker" = "api",
 ) {
-  if (!qaApiWithoutProvidersDev({ component: "api", env }))
+  if (!(component === "api"
+    ? qaApiWithoutProvidersDev({ component, env })
+    : devJiraOnlyWorker({ component, env }) && env.AWP_DEV_WORKER_CONFIG_SOURCE === "DB"))
     throw new Error("CORPORATE_QA_DATABASE_MODE_DENIED");
   if (!/^sha256:[a-f0-9]{64}$/u.test(digest))
     throw new Error("CORPORATE_QA_IMAGE_DIGEST_INVALID");
@@ -105,7 +115,7 @@ export async function loadDevQaDeployment(
     record.workspaceId !== scope.workspaceId || record.projectId !== scope.projectId ||
     record.id !== row.record_id || record.version !== row.current_version
   ) throw new Error("CORPORATE_QA_DEPLOYMENT_HASH_MISMATCH");
-  const deployment = parseDeploymentPolicy(record.body, { component: "api", env });
+  const deployment = parseDeploymentPolicy(record.body, { component, env });
   if (
     deployment.workspaceId !== scope.workspaceId ||
     !deployment.projectIds.includes(scope.projectId) ||

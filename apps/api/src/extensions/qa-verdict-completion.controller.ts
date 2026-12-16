@@ -54,7 +54,8 @@ const expectedVersion = (value: string | undefined): number => {
 const fail = (error: unknown): never => {
   if (error instanceof HttpException) throw error;
   throw new ConflictException(
-    error instanceof Error && /^QA_[A-Z0-9_]+$/u.test(error.message)
+    error instanceof Error &&
+      /^(?:QA_[A-Z0-9_]+|JIRA_TRANSITION_NOT_CONFIGURED)$/u.test(error.message)
       ? error.message
       : "QA_VERDICT_COMPLETION_FAILED",
   );

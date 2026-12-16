@@ -6,6 +6,8 @@ import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import {
   type DeploymentPolicyValidationOptions,
+  devConnectorCredentialOptions,
+  devJiraOnlyWorker,
   qaApiWithoutProvidersDev,
 } from "../pilot/deployment-config.ts";
 import type { CorporateVaultConnectorConfiguration } from "./corporate-vault-connectors.ts";
@@ -36,8 +38,9 @@ export function parseCorporateVaultConfig(
       (key) => !["schemaVersion", "deploymentPolicyHash", "vault", "connectors"].includes(key),
     ) ||
     !Array.isArray(input.connectors) ||
-    (!qaApiWithoutProvidersDev(options) &&
-      input.connectors.length !== deployment.projectIds.length * 3)
+    (!qaApiWithoutProvidersDev(options) && !devJiraOnlyWorker(options) &&
+      input.connectors.length !== deployment.projectIds.length * 3) ||
+    (devJiraOnlyWorker(options) && input.connectors.length !== 1)
   )
     return deny();
   const vault = object(input.vault);
@@ -182,6 +185,7 @@ export function parseCorporateVaultConfig(
               "path",
               "field",
               "secretVersion",
+              "sharedCredential",
               "maximumLeaseMs",
             ].includes(key),
         ) ||
@@ -202,7 +206,13 @@ export function parseCorporateVaultConfig(
         typeof mapping.mount !== "string" ||
         typeof mapping.path !== "string" ||
         typeof mapping.field !== "string" ||
-        typeof mapping.secretVersion !== "number" ||
+        (mapping.secretVersion === undefined
+          ? !devConnectorCredentialOptions(options)
+          : typeof mapping.secretVersion !== "number" ||
+            !Number.isSafeInteger(mapping.secretVersion) ||
+            mapping.secretVersion < 1) ||
+        (mapping.sharedCredential !== undefined &&
+          (mapping.sharedCredential !== true || !devConnectorCredentialOptions(options))) ||
         typeof mapping.maximumLeaseMs !== "number" ||
         typeof entry.approvedMappingHash !== "string" ||
         entry.approvedMappingHash !== pilotContentHash(mapping)
@@ -210,7 +220,7 @@ export function parseCorporateVaultConfig(
         return deny();
     }
   }
-  if (qaApiWithoutProvidersDev(options)) {
+  if (qaApiWithoutProvidersDev(options) || devJiraOnlyWorker(options)) {
     const expected = new Set<string>();
     for (const publication of publications) {
       if (publication.kind !== "CONNECTOR_BINDING") continue;

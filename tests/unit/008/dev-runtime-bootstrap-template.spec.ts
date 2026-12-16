@@ -8,12 +8,72 @@ import { describe, expect, it } from "vitest";
 import { pilotContentHash, validateInputPackage008 } from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
-import { readDevBootstrapSsoCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
+import { devBootstrapJiraEndpoint, devBootstrapVaultEndpoint, readDevBootstrapSsoCidrs, readDevBootstrapVaultCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("restricts Jira provisioning routes to the create-only workflow", () => {
+    const endpoint = devBootstrapJiraEndpoint();
+    expect(endpoint.origin).toBe("https://tasks.sberdevices.ru");
+    expect(endpoint.addressRanges).toEqual(["10.135.255.197/32"]);
+    expect(endpoint.routes).toEqual([
+      { path: "/", match: "EXACT", methods: ["GET"], queryKeys: [] },
+      { path: "/rest/api/2/project/RNDB2C", match: "EXACT", methods: ["GET"], queryKeys: [] },
+      { path: "/rest/api/2/mypermissions", match: "EXACT", methods: ["GET"], queryKeys: ["projectKey", "permissions"] },
+      { path: "/rest/api/2/search", match: "EXACT", methods: ["GET"], queryKeys: ["jql", "fields", "maxResults", "startAt"] },
+      { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
+      { path: "/rest/api/2/issue/", match: "PREFIX", methods: ["GET"], queryKeys: ["fields", "expand"] },
+    ]);
+  });
+  it("authorizes only the exact Jira root startup route in addition to the probe routes", async () => {
+    const endpoint = devBootstrapJiraEndpoint();
+    const network = new PinnedNetworkTransport({ ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] }, { resolve: async () => ["10.135.255.197"] });
+    expect(await network.authorizeEndpoint(endpoint.origin, "GET")).toBe(true);
+    expect(await network.authorizeEndpoint(endpoint.origin, "POST")).toBe(false);
+    expect(await network.authorizeEndpoint(`${endpoint.origin}/other`, "GET")).toBe(false);
+  });
+  it("requires explicitly configured and valid Vault CIDRs", () => {
+    expect(() => readDevBootstrapVaultCidrs({})).toThrow(
+      "DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED",
+    );
+    for (const value of ["invalid", "10.1.2.3/33", "10.1.2.3/32,10.1.2.3/32"])
+      expect(() => readDevBootstrapVaultCidrs({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: value })).toThrow(
+        "DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_INVALID",
+      );
+    expect(readDevBootstrapVaultCidrs({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "10.1.2.3/32" })).toEqual([
+      "10.1.2.3/32",
+    ]);
+    expect(devBootstrapVaultEndpoint({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" })).toEqual(
+      {
+        origin: "https://vault.dev.sberdevices.ru",
+        addressRanges: ["172.18.0.143/32"],
+        routes: [
+          { path: "/v1/auth/advosd/login", match: "EXACT", methods: ["POST"], queryKeys: [] },
+          {
+            path: "/v1/rndml/data/team-workflow-platform/workspace",
+            match: "EXACT",
+            methods: ["GET"],
+            queryKeys: ["version"],
+          },
+        ],
+      },
+    );
+  });
+  it("enforces the Vault address, routes and TLS through network policy", async () => {
+    const endpoint = devBootstrapVaultEndpoint({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" });
+    const policy = { ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] } as const;
+    const allowed = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.143"] });
+    const denied = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.144"] });
+    const login = `${endpoint.origin}/v1/auth/advosd/login`;
+    expect(await allowed.authorizeEndpoint(login, "POST")).toBe(true);
+    expect(await denied.authorizeEndpoint(login, "POST")).toBe(false);
+    expect(await allowed.authorizeEndpoint(login, "GET")).toBe(false);
+    expect(await allowed.authorizeEndpoint(`${endpoint.origin}/v1/other`, "GET")).toBe(false);
+    expect(allowed.agentOptionsForOrigin(endpoint.origin).rejectUnauthorized).toBe(true);
+    expect(allowed.agentOptionsForOrigin(endpoint.origin).checkServerIdentity).toBeTypeOf("function");
+  });
   it("requires an explicit valid runtime image digest", () => {
     for (const value of [undefined, "", "  "])
       expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");

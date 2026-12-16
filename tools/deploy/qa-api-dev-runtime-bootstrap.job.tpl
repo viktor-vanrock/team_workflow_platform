@@ -26,16 +26,14 @@ spec:
         - name: qa-runtime-bootstrap
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: [/bin/sh, -ec]
-          args:
-            - |
-              export AWP_DEV_BOOTSTRAP_SSO_CIDRS="$(cat /vault/secrets/sso_cidrs)"
-              exec node /workspace/node_modules/tsx/dist/cli.mjs --tsconfig /workspace/tsconfig.base.json /workspace/tools/deploy/dev-runtime-bootstrap.mts
+          command: [node, /workspace/node_modules/tsx/dist/cli.mjs, --tsconfig, /workspace/tsconfig.base.json, /workspace/tools/deploy/dev-runtime-bootstrap.mts]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           env:
+            - name: AWP_DEV_BOOTSTRAP_SSO_CIDRS
+              value: {{ required "configMap.config.AWP_DEV_BOOTSTRAP_SSO_CIDRS" .Values.configMap.config.AWP_DEV_BOOTSTRAP_SSO_CIDRS | quote }}
             - name: AWP_RUNTIME_IMAGE_DIGEST
               value: {{ required "runtimeImageDigest" .Values.runtimeImageDigest | quote }}
             - name: AWP_ENVIRONMENT
@@ -44,6 +42,8 @@ spec:
               value: dev
             - name: AWP_QA_WITHOUT_PROVIDERS_DEV
               value: "true"
+            - name: AWP_DEV_BOOTSTRAP_VAULT_CIDRS
+              value: {{ required "qaApiBootstrapVaultCidrs" .Values.qaApiBootstrapVaultCidrs | quote }}
             - name: AWP_WORKSPACE_CONFIG_PATH
               value: /vault/secrets/workspace_config
             - name: AWP_WORKSPACE_DATABASE_URL_FILE

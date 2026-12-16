@@ -19,12 +19,15 @@ import {
   devQaServiceIdentity,
   devQaWorkspaceId,
   DurablePilotEvidenceImport,
+  generateDevCorporateVaultConfig,
   GitLabPilotReportStore,
   loadDevQaDeployment,
+  loadDevQaPublishedPins,
   loadEnvironment,
   loadOptionalDevApiCorporateVaultConfig,
   loadWorkspaceInstallationConfig,
   type OutboundNetworkPolicy,
+  parseCorporateVaultConfig,
   PilotReadinessQuery,
   PinnedNetworkTransport,
   prepareDevQaDatabase,
@@ -44,10 +47,17 @@ import {
   reportCorporateStartupFailure,
   reportVaultFilesAtStartup,
 } from "./corporate-startup-diagnostics.ts";
-import { loadCorporateAgentConfig, parseCorporateAgentConfig } from "./extensions/corporate-agent-config.ts";
+import { assertDevJiraBinding } from "./dev-jira-binding.ts";
+import {
+  loadCorporateAgentConfig,
+  parseCorporateAgentConfig,
+} from "./extensions/corporate-agent-config.ts";
 import { createCorporateAgentGrantAuthority } from "./extensions/corporate-agent-grant-authority.ts";
 import { createCorporateCommandAdmissionAuthority } from "./extensions/corporate-command-admission.ts";
-import { loadCorporateQaHostConfig, parseCorporateQaHostConfig } from "./extensions/corporate-qa-config.ts";
+import {
+  loadCorporateQaHostConfig,
+  parseCorporateQaHostConfig,
+} from "./extensions/corporate-qa-config.ts";
 import { createCorporateReportLocators } from "./extensions/corporate-report-locators.ts";
 import { createCorporateStartupComposition } from "./extensions/corporate-startup-composition.ts";
 import {
@@ -78,11 +88,19 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       stage = "DATABASE_CONNECT";
       await source.initialize();
       stage = "DEPLOYMENT";
-      const deployment = await loadDevQaDeployment(source, {
-        workspaceId: devQaWorkspaceId,
-        projectId: devQaProjectId,
-      }, process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "", process.env);
-      environment = loadEnvironment({ ...process.env, AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment) }, policyValidation);
+      const deployment = await loadDevQaDeployment(
+        source,
+        {
+          workspaceId: devQaWorkspaceId,
+          projectId: devQaProjectId,
+        },
+        process.env.AWP_RUNTIME_IMAGE_DIGEST ?? "",
+        process.env,
+      );
+      environment = loadEnvironment(
+        { ...process.env, AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment) },
+        policyValidation,
+      );
       prepared.assertUnchanged(process.env);
     } else {
       environment = loadEnvironment(process.env, policyValidation);
@@ -98,7 +116,9 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     if (
       config.tokens.issuer !== environment.identityIssuer ||
       config.tokens.audience !== environment.identityAudience ||
-      (devDatabase && pilotContentHash(workspaceIdentityPolicyDocument(config)) !== config.session.policyRef.contentHash) ||
+      (devDatabase &&
+        pilotContentHash(workspaceIdentityPolicyDocument(config)) !==
+          config.session.policyRef.contentHash) ||
       !samePilotRef(config.session.policyRef, environment.deployment.identityPolicyRef) ||
       config.session.browserOrigin !==
         environment.deployment.endpoints.find((item) => item.purpose === "browser")?.url ||
@@ -112,7 +132,13 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       stage = "DATABASE_CONNECT";
       await source.initialize();
     }
-    if (devDatabase) {
+    if (
+      devDatabase &&
+      !(
+        process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+        process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+      )
+    ) {
       const bindings = (await source.query(
         "SELECT h.id FROM project_integration_binding_headers h WHERE h.workspace_id=$1 AND h.project_id=$2 AND (h.current_published_version IS NOT NULL OR EXISTS (SELECT 1 FROM project_integration_binding_revisions r WHERE r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.status='PUBLISHED')) LIMIT 1",
         [devQaWorkspaceId, devQaProjectId],
@@ -130,6 +156,11 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       timeoutMs,
       policyValidation,
     ).load(environment.deployment, AbortSignal.timeout(timeoutMs));
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+    )
+      await assertDevJiraBinding(source, environment.deployment, approved.publications);
     const networkPublication = approved.publications.find(
       (value) => value.kind === "NETWORK_POLICY",
     );
@@ -144,12 +175,23 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       : undefined;
     const network = new PinnedNetworkTransport(networkPolicy, ca ? { tls: { ca } } : {});
     stage = "VAULT_CONFIG";
-    const vaultConfig = loadOptionalDevApiCorporateVaultConfig(
-      environment,
-      approved.publications,
-      process.env,
-      policyValidation,
-    );
+    const vaultConfig =
+      devDatabase &&
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      environment.deployment.connectorBindings.length
+        ? parseCorporateVaultConfig(
+            await generateDevCorporateVaultConfig(source, environment.deployment, process.env),
+            environment,
+            approved.publications,
+            policyValidation,
+          )
+        : loadOptionalDevApiCorporateVaultConfig(
+            environment,
+            approved.publications,
+            process.env,
+            policyValidation,
+          );
     stage = "CONNECTOR_FACTORIES";
     const connectorFactories = vaultConfig
       ? createCorporateVaultConnectorFactories(
@@ -248,7 +290,14 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       )) as { id: string; kind: string }[];
       if (agents.length !== 1 || agents[0]?.kind !== "SERVICE")
         throw new Error("CORPORATE_QA_DEV_SERVICE_IDENTITY_INVALID");
-      generatedConfigs = buildDevQaConfigs(environment.deployment, agents[0].id);
+      generatedConfigs = buildDevQaConfigs(
+        environment.deployment,
+        agents[0].id,
+        process.env,
+        environment.deployment.connectorBindings.length
+          ? await loadDevQaPublishedPins(source, environment.deployment, process.env)
+          : undefined,
+      );
     }
     const agentConfig = generatedConfigs
       ? parseCorporateAgentConfig(generatedConfigs.agentConfig, environment)
@@ -339,6 +388,7 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     }
     stage = "QA_CONFIG";
     const startupContext: CorporateQaStartupContext = {
+      browserOrigin: config.session.browserOrigin,
       environment,
       qaConfig: generatedConfigs
         ? parseCorporateQaHostConfig(generatedConfigs.qaConfig, environment, policyValidation)
@@ -348,10 +398,18 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     const qaSource = source;
     const providers = Object.fromEntries(
       (["jira", "mattermost", "gitlab"] as const).map((provider) => {
-        const count = vaultConfig?.connectors.filter(
-          ({ grant }) => grant.binding.provider.toLowerCase() === provider,
-        ).length ?? 0;
-        return [provider, count === 0 ? "NOT_CONFIGURED" : count === environment.deployment!.projectIds.length ? "CONFIGURED" : "PARTIALLY_CONFIGURED"];
+        const count =
+          vaultConfig?.connectors.filter(
+            ({ grant }) => grant.binding.provider.toLowerCase() === provider,
+          ).length ?? 0;
+        return [
+          provider,
+          count === 0
+            ? "NOT_CONFIGURED"
+            : count === environment.deployment!.projectIds.length
+              ? "CONFIGURED"
+              : "PARTIALLY_CONFIGURED",
+        ];
       }),
     );
     const signing = signingConfigured ? "CONFIGURED" : "NOT_CONFIGURED";
@@ -363,6 +421,8 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
           qaSource,
           environment.deployment!.workspaceId,
           environment.deployment!.projectIds,
+          "qa.request.confirm",
+          { component: "api", env: process.env },
         );
         const sessionFences = new PublishedPilotFence(
           qaSource,
@@ -394,7 +454,9 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       );
     if (telemetryDisabled) console.log("telemetry=DISABLED_DEV");
     if (devDatabase)
-      console.log(`source=DB digest=${environment.deployment.imageDigest} deploymentId=${environment.deployment.deploymentId} version=${environment.deployment.version}`);
+      console.log(
+        `source=DB digest=${environment.deployment.imageDigest} deploymentId=${environment.deployment.deploymentId} version=${environment.deployment.version}`,
+      );
     return app;
   } catch (error) {
     reportCorporateStartupFailure(stage, error);

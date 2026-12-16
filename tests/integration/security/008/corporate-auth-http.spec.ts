@@ -490,6 +490,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                           profileRef: { id: qaProfileId, version: 1 },
                           projectContextId: qaContextId,
                           authorityScopeKey: "fixture.qa",
+                          browserOrigin: "https://trusted-workspace.example",
                           commandIdentity: async ({ sourceId }: { sourceId: string }) => ({
                             commandId: sourceId,
                             effectIdempotencyKey: `awp:effect:${sourceId}`,
@@ -744,6 +745,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           title: "Corporate QA draft",
           requestKind: "feature-validation",
           requestedClassificationKey: "INTERNAL",
+          goal: "Цель",
+          scope: "Область",
+          acceptanceOutcome: "Результат",
+          businessImpact: "Влияние",
         });
         const workspaceSessions = createCorporateSessionBindings(configuration).sessions;
         const proxyHandler = createQaProxy(origin, workspaceSessions);
@@ -971,6 +976,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(confirmation.status).toBe(202);
         const command = (await confirmation.json()) as { commandId: string; state: string };
         expect(command.state).toBe("QUEUED");
+        expect(await source.query(
+          "SELECT payload #>> '{value,schemaVersion}' AS version FROM connector_commands WHERE id=$1",
+          [command.commandId],
+        )).toEqual([{ version: "2" }]);
+        expect(await source.query("SELECT payload->'value' AS value FROM connector_commands WHERE id=$1", [command.commandId])).toMatchObject([{ value: {
+          author: "alice", description: "Цель", scope: "Область", acceptanceOutcome: "Результат", businessImpact: "Влияние",
+          awpRequestUrl: `https://trusted-workspace.example/qa/new?project=${project}&draft=${createdQaDraftBody.draftId}`,
+        } }]);
         const replay = await api(
           `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
           {
@@ -980,6 +993,34 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         );
         expect(replay.status).toBe(202);
         expect(await replay.json()).toMatchObject({ commandId: command.commandId, replayed: true });
+        const originalCommands = await source.query("SELECT payload FROM connector_commands WHERE id=$1", [command.commandId]);
+        await source.query(
+          "UPDATE connector_commands SET payload = jsonb_set(payload, '{value}', (payload->'value') - ARRAY['schemaVersion','scope','businessImpact','author','awpRequestUrl']) WHERE id=$1",
+          [command.commandId],
+        );
+        const legacyReplay = await api(
+          `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
+          { method: "POST", headers: confirmationHeaders },
+        );
+        expect(legacyReplay.status).toBe(202);
+        expect(await legacyReplay.json()).toMatchObject({ commandId: command.commandId, replayed: true });
+        await source.query(
+          "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb('Changed title'::text)) WHERE id=$1",
+          [createdQaDraftBody.draftId],
+        );
+        const changedReplay = await api(
+          `${qaPath}/intake-drafts/${createdQaDraftBody.draftId}/qa-confirmation`,
+          { method: "POST", headers: confirmationHeaders },
+        );
+        expect(changedReplay.status).toBe(409);
+        await source.query(
+          "UPDATE intake_drafts SET intake_payload = jsonb_set(intake_payload, '{title}', to_jsonb('Corporate QA draft'::text)) WHERE id=$1",
+          [createdQaDraftBody.draftId],
+        );
+        await source.query(
+          "UPDATE connector_commands SET payload = $2::jsonb WHERE id=$1",
+          [command.commandId, JSON.stringify(originalCommands[0].payload)],
+        );
         const queued = (await source.query(
           "SELECT state,count(*)::int AS count FROM connector_commands WHERE workspace_id=$1 AND project_id=$2 AND id=$3 GROUP BY state",
           [workspace, project, command.commandId],

@@ -86,7 +86,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ../schemas/project/project-onboarding-package.v1.schema.json
+                oneOf:
+                  - $ref: ../schemas/project/project-onboarding-package.v1.schema.json
+                  - $ref: ../schemas/project/project-onboarding-dev-view.v1.schema.json
         "404":
           $ref: "#/components/responses/NotFound"
         default:

@@ -122,7 +122,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           );
           for (const table of ["role_assignments", "project_entitlements"])
             await f.source.query(
-              `UPDATE ${table} SET permissions=permissions || '["pilot.evidence.import","pilot.health.read","pilot.readiness.read"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3`,
+              `UPDATE ${table} SET permissions=permissions || '["pilot.evidence.import","pilot.health.read","pilot.readiness.read"]'::jsonb,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3`,
               [f.workspaceId, f.projectId, us3Actor.principalId],
             );
           await boot();
@@ -160,7 +160,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const readEvidence = vi.mocked(signed.store.evidence).getMockImplementation()!;
           vi.mocked(signed.store.evidence).mockImplementationOnce(async (...args) => {
             await f.source.query(
-              "UPDATE role_assignments SET revoked_at=now(),row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3",
+              "UPDATE role_assignments SET revoked_at=now(),row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3",
               [f.workspaceId, f.projectId, us3Actor.principalId],
             );
             return readEvidence(...args);
@@ -170,7 +170,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             0,
           );
           await f.source.query(
-            "UPDATE role_assignments SET revoked_at=NULL,row_version=row_version+1 WHERE workspace_id=$1 AND project_id=$2 AND principal_id=$3",
+            "UPDATE role_assignments SET revoked_at=NULL,row_version=row_version+1 WHERE workspace_id=$1 AND (project_id=$2 OR project_id IS NULL) AND principal_id=$3",
             [f.workspaceId, f.projectId, us3Actor.principalId],
           );
           signed.policies.current

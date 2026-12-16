@@ -7,6 +7,10 @@ import {
   type ProjectScope,
 } from "@awp/platform-core";
 
+import {
+  type DeploymentPolicyValidationOptions,
+  devConnectorCredentialOptions,
+} from "../pilot/deployment-config.ts";
 import { VaultHttpClient, vaultObject } from "./vault-http-client.ts";
 
 export type VaultSecretPurpose =
@@ -25,7 +29,8 @@ export interface VaultSecretMapping {
   readonly mount: string;
   readonly path: string;
   readonly field: string;
-  readonly secretVersion: number;
+  readonly secretVersion?: number;
+  readonly sharedCredential?: true;
   readonly maximumLeaseMs: number;
 }
 export interface VaultSecretAuthorization {
@@ -113,6 +118,7 @@ export class VaultSecretResolver implements SecretResolverPort {
     mappings: readonly VaultSecretMapping[],
     private readonly authorization: VaultSecretAuthorization,
     private readonly clock: () => number = Date.now,
+    options: DeploymentPolicyValidationOptions = {},
   ) {
     this.#use = freezePilotValue(structuredClone(use));
     if (
@@ -141,8 +147,11 @@ export class VaultSecretResolver implements SecretResolverPort {
         !/^[A-Za-z0-9_-]+$/u.test(mapping.mount) ||
         !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/u.test(mapping.path) ||
         !/^[A-Za-z0-9_-]+$/u.test(mapping.field) ||
-        !Number.isSafeInteger(mapping.secretVersion) ||
-        mapping.secretVersion < 1 ||
+        (mapping.secretVersion === undefined
+          ? !devConnectorCredentialOptions(options)
+          : !Number.isSafeInteger(mapping.secretVersion) || mapping.secretVersion < 1) ||
+        (mapping.sharedCredential !== undefined &&
+          ((mapping.sharedCredential as unknown) !== true || !devConnectorCredentialOptions(options))) ||
         !Number.isInteger(mapping.maximumLeaseMs) ||
         mapping.maximumLeaseMs < 1 ||
         mapping.maximumLeaseMs > 60_000
@@ -170,7 +179,7 @@ export class VaultSecretResolver implements SecretResolverPort {
     const received = await this.client.request(
       { ...this.#use, allowedUseHash },
       "GET",
-      `/v1/${mapping.mount}/data/${mapping.path}?version=${mapping.secretVersion}`,
+      `/v1/${mapping.mount}/data/${mapping.path}${mapping.secretVersion === undefined ? "" : `?version=${mapping.secretVersion}`}`,
       undefined,
       signal,
     );
@@ -178,7 +187,10 @@ export class VaultSecretResolver implements SecretResolverPort {
     const data = vaultObject(root.data);
     const metadata = vaultObject(data.metadata);
     if (
-      metadata.version !== mapping.secretVersion ||
+      typeof metadata.version !== "number" ||
+      !Number.isSafeInteger(metadata.version) ||
+      metadata.version < 1 ||
+      (mapping.secretVersion !== undefined && metadata.version !== mapping.secretVersion) ||
       metadata.destroyed !== false ||
       metadata.deletion_time !== ""
     )
@@ -200,7 +212,7 @@ export class VaultSecretResolver implements SecretResolverPort {
       return new SingleUseSecretLease(
         material,
         expiresAt,
-        { allowedUseHash, secretVersion: mapping.secretVersion, policyRef: this.#use.policyRef },
+        { allowedUseHash, secretVersion: metadata.version, policyRef: this.#use.policyRef },
         signal,
         () => this.authorization.isCurrent(this.#use, mapping),
         this.clock,

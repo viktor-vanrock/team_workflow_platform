@@ -47,6 +47,7 @@ export interface JiraRepository {
   createIssue(input: JiraCreateIssueInput): Promise<JiraMockIssue>;
   issue(id: string): Promise<JiraMockIssue | undefined>;
   searchByMarker(marker: string): Promise<readonly JiraMockIssue[]>;
+  searchByLabels(projectId: string, labels: readonly string[]): Promise<readonly JiraMockIssue[]>;
   searchByScope(
     projectId: string,
     issueTypeId: string,
@@ -96,6 +97,12 @@ export class InMemoryJiraRepository implements JiraRepository {
   async searchByMarker(marker: string): Promise<readonly JiraMockIssue[]> {
     return [...this.#issues.values()]
       .filter((issue) => issue.marker === marker)
+      .map((issue) => structuredClone(issue));
+  }
+  async searchByLabels(projectId: string, labels: readonly string[]): Promise<readonly JiraMockIssue[]> {
+    return [...this.#issues.values()]
+      .filter((issue) => issue.projectId === projectId && Array.isArray(issue.fields.labels) &&
+        labels.every((label) => (issue.fields.labels as unknown[]).includes(label)))
       .map((issue) => structuredClone(issue));
   }
   async searchByScope(
@@ -229,6 +236,13 @@ export class TypeOrmJiraRepository implements JiraRepository {
       rows.map(async (row) => (await this.issue(String(row.id))) as JiraMockIssue),
     );
   }
+  async searchByLabels(projectId: string, labels: readonly string[]): Promise<readonly JiraMockIssue[]> {
+    const rows = (await this.source.query(
+      "SELECT id FROM jira_mock_issues WHERE project_id=$1 AND fields->'labels' @> $2::jsonb ORDER BY id",
+      [projectId, JSON.stringify(labels)],
+    )) as Record<string, unknown>[];
+    return await Promise.all(rows.map(async (row) => (await this.issue(String(row.id))) as JiraMockIssue));
+  }
   async searchByScope(
     projectId: string,
     issueTypeId: string,
@@ -316,6 +330,9 @@ export class JiraMockService {
   }
   searchByMarker(marker: string): Promise<readonly JiraMockIssue[]> {
     return this.repository.searchByMarker(marker);
+  }
+  searchByLabels(projectId: string, labels: readonly string[]): Promise<readonly JiraMockIssue[]> {
+    return this.repository.searchByLabels(projectId, labels);
   }
   searchByScope(
     projectId: string,

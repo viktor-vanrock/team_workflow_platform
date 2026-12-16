@@ -14,11 +14,16 @@ export interface RequestCreateObservation {
   readonly [key: string]: unknown;
 }
 export interface RequestCreatePort {
-  lookup(marker: string): Promise<JiraEffectLookup>;
+  lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup>;
   create(
-    input: Readonly<{ fields: Readonly<Record<string, unknown>>; marker: string }>,
+    input: Readonly<{
+      fields: Readonly<Record<string, unknown>>;
+      marker: string;
+      sourceDraftId?: string;
+    }>,
   ): Promise<Readonly<{ externalEntityId: string }>>;
   observe(externalEntityId: string): Promise<RequestCreateObservation>;
+  assertScope?: ((externalEntityId: string, sourceDraftId?: string) => Promise<void>) | undefined;
   applySubEffect?(externalEntityId: string, effect: RequestSubEffect): Promise<string>;
 }
 export type RequestCreateResult =
@@ -35,6 +40,7 @@ export type RequestCreateResult =
     }>;
 export interface RequestCreateExecution {
   readonly effectMarker: string;
+  readonly sourceDraftId?: string;
   readonly fields: Readonly<Record<string, unknown>>;
   readonly subEffects: readonly RequestSubEffect[];
 }
@@ -76,7 +82,7 @@ export class JiraRequestCreateService {
     }
   }
   async #execute(input: RequestCreateExecution): Promise<RequestCreateResult> {
-    const lookup = await this.port.lookup(input.effectMarker);
+    const lookup = await this.port.lookup(input.effectMarker, input.sourceDraftId);
     if (lookup.state === "UNKNOWN")
       return Object.freeze({ status: "AMBIGUOUS", reasonCode: "MARKER_VISIBILITY_UNKNOWN" });
     if (lookup.state === "MULTIPLE")
@@ -86,10 +92,15 @@ export class JiraRequestCreateService {
     if (lookup.state === "PROVEN_ABSENT") {
       created = true;
       externalEntityId = (
-        await this.port.create({ fields: input.fields, marker: input.effectMarker })
+        await this.port.create({
+          fields: input.fields,
+          marker: input.effectMarker,
+          ...(input.sourceDraftId === undefined ? {} : { sourceDraftId: input.sourceDraftId }),
+        })
       ).externalEntityId;
     } else if (lookup.state === "FOUND") externalEntityId = lookup.externalEntityId;
     else throw new Error("REQUEST_CREATE_LOOKUP_STATE_UNREACHABLE");
+    await this.port.assertScope?.(externalEntityId, input.sourceDraftId);
     const subEffectReceipts = this.port.applySubEffect
       ? await reconcileRequestSubEffects(
           input.effectMarker,

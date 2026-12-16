@@ -15,6 +15,7 @@ describe("Feature 003 migration ownership", () => {
       [3030, "connector:jira"],
       [3040, "connector:jira"],
       [3050, "connector:jira"],
+      [3060, "connector:jira"],
     ]);
     expect(() =>
       validateMigrationRegistry([...coreMigrationRegistry, ...jiraMigrationRegistry]),

@@ -125,7 +125,7 @@ function validateConfig(value: unknown): void {
 }
 
 it("validates the checked-in Hermes CONFIG and rejects an incorrect network hash or secrets", () => {
-  const values = parse(readFileSync("envs/hermes-advosd-dev.yaml", "utf8")) as {
+  const values = parse(readFileSync("envs/dev/hermes.yaml", "utf8")) as {
     hermesConfig: string;
   };
   const config = JSON.parse(values.hermesConfig) as { network: { ref: { contentHash: string } } };
@@ -144,7 +144,7 @@ it("validates the checked-in Hermes CONFIG and rejects an incorrect network hash
   ).toThrow("HERMES_DEV_NETWORK_HASH_INVALID");
   const checksum = execFileSync(
     "sh",
-    ["tools/deploy/hermes-config-checksum.sh", "envs/hermes-advosd-dev.yaml"],
+    ["tools/deploy/hermes-config-checksum.sh", "envs/dev/hermes.yaml"],
     { encoding: "utf8" },
   ).trim();
   expect(checksum).toBe(createHash("sha256").update(values.hermesConfig).digest("hex"));

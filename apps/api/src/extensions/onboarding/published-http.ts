@@ -16,6 +16,7 @@ import type { DataSource } from "typeorm";
 
 import { designContractRegistry } from "@awp/platform-contracts";
 import type { ExactRevisionRef } from "@awp/platform-core";
+import { devQaProjectId, devQaWorkspaceId } from "@awp/runtime-composition";
 
 import {
   QA_DATA_SOURCE,
@@ -74,11 +75,29 @@ function projection(id: string, body: Document, overrides: Document = {}) {
   const result = { ...selected, contentHash: digest(selected) };
   return designContractRegistry.validateById(id, result);
 }
-function packageDto(body: Document) {
-  return projection(schema("project-onboarding-package"), body, {
-    schemaVersion: 1,
-    actor: actor(body.actor),
-  });
+function packageDto(body: Document, bindingRef?: Document) {
+  return projection(
+    schema(bindingRef ? "project-onboarding-dev-view" : "project-onboarding-package"),
+    body,
+    {
+      schemaVersion: 1,
+      actor: actor(body.actor),
+      ...(bindingRef ? { bindingRef } : {}),
+    },
+  );
+}
+
+export function devOnboardingViewAllowed(
+  workspaceId: string,
+  projectId: string,
+  env: NodeJS.ProcessEnv,
+) {
+  return (
+    env.AWP_ENVIRONMENT === "NON_PROD" &&
+    env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+    workspaceId === devQaWorkspaceId &&
+    projectId === devQaProjectId
+  );
 }
 
 @Catch()
@@ -219,6 +238,20 @@ export class PublishedOnboardingInterceptor implements NestInterceptor {
             const body = await snapshot("project_onboarding_revisions", "revision_id", target);
             headers(target.version);
             response.status(method === "register" ? 201 : 200);
+            if (
+              method === "onboarding" &&
+              body.bindingRef &&
+              devOnboardingViewAllowed(workspaceId, projectId, process.env)
+            ) {
+              const binding = exact(body.bindingRef);
+              const [head] = (await manager.query(
+                "SELECT row_version FROM project_integration_binding_headers WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+                [workspaceId, projectId, binding.id],
+              )) as { row_version: number }[];
+              if (!head || !Number.isSafeInteger(head.row_version) || head.row_version < 1)
+                return reject("HTTP_PROJECTION_UNAVAILABLE", 503);
+              return packageDto(body, { ...binding, rowVersion: head.row_version });
+            }
             return packageDto(body);
           }
           if (["grantEntitlement", "replaceEntitlement", "revokeEntitlement"].includes(method)) {

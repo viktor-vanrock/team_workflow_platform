@@ -39,6 +39,10 @@ spec:
             - name: npm_config_verify_deps_before_run
               value: "false"
             {{- with .Values.bootstrapSuperadmin }}
+            {{- if .AWP_ENVIRONMENT }}
+            - name: AWP_ENVIRONMENT
+              value: {{ .AWP_ENVIRONMENT | quote }}
+            {{- end }}
             {{- if .AWP_BOOTSTRAP_SUPERADMIN_SUBJECT }}
             - name: AWP_BOOTSTRAP_SUPERADMIN_SUBJECT
               value: {{ .AWP_BOOTSTRAP_SUPERADMIN_SUBJECT | quote }}

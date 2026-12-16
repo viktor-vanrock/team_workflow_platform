@@ -230,6 +230,7 @@ export function QaRequesterIntake({
       if (!live.current) return;
       setStatus(current);
       if (
+        current.jira_command_incomplete !== true &&
         (current.command_state === "CONFIRMED" || current.state === "CONFIRMED") &&
         current.work_item_id
       ) {
@@ -787,6 +788,12 @@ export function QaRequesterIntake({
               </Button>
             </Stack>
           )}
+          {typeof status?.external_web_url === "string" &&
+          /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(status.external_web_url) ? (
+            <a href={status.external_web_url} target="_blank" rel="noopener noreferrer">
+              Открыть задачу в Jira
+            </a>
+          ) : null}
           {draft && (
             <Box component="details">
               <summary>Технические детали</summary>

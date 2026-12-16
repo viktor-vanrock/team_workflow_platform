@@ -21,6 +21,8 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /(CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_[A-Z_]+|worker\.startup\.step=[a-z_]+|framework\.error)( step=[a-z_]+ errorClass=[A-Za-z]+)?/)) {
+        print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"reasonCode"[[:space:]]*:[[:space:]]*"[A-Z0-9_]+"/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"status"[[:space:]]*:[[:space:]]*"(STARTED|UP|READY|FAILED)"/)) {
@@ -63,11 +65,17 @@ for pod in $pods; do
     echo "--- $pod / $container: previous ---"
     oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 2>&1 | safe_logs || true
   done
-  echo "--- $pod: last 50 matching current log lines ---"
-  oc -n "$namespace" logs "$pod" --all-containers=true --tail=200 --timestamps=true 2>&1 \
-    | mask_sensitive_lines \
-    | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus' \
-    | tail -n 50 || true
+  for container in $containers; do
+    for log_kind in current previous; do
+      echo "--- $pod / $container: last 50 matching $log_kind log lines ---"
+      previous=
+      [ "$log_kind" = previous ] && previous=--previous
+      oc -n "$namespace" logs "$pod" -c "$container" $previous --tail=200 --timestamps=true 2>&1 \
+        | mask_sensitive_lines \
+        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|framework\.error' \
+        | tail -n 50 || true
+    done
+  done
 done
 
 echo '=== Exec permissions ==='
@@ -85,6 +93,229 @@ for pod in "$hermes_pod" "$qa_pod"; do
     echo 'Список файлов недоступен (exec или каталог).'
   fi
 done
+
+echo '=== QA API Vault ==='
+if [ -n "$qa_pod" ]; then
+  vault_config=$(oc -n "$namespace" get pod "$qa_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent-init")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  if [ -z "$vault_config" ]; then
+    vault_config=$(oc -n "$namespace" get pod "$qa_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  fi
+  printf '%s' "$vault_config" | oc -n "$namespace" exec -i "$qa_pod" -- node -e '
+const fs = require("node:fs/promises");
+const dns = require("node:dns/promises");
+async function main() {
+  for (const host of ["tasks.sberdevices.ru", "git.sberdevices.ru", "mm.sberdevices.ru"]) {
+    try {
+      const addresses = await dns.lookup(host, { all: true });
+      console.log("QA_API_DNS", host, addresses.map(item => item.address).join(","));
+    } catch { console.log("QA_API_DNS_UNAVAILABLE", host); }
+  }
+  let encoded = "";
+  for await (const chunk of process.stdin) {
+    encoded += chunk;
+    if (encoded.length > 131072) throw new Error();
+  }
+  if (!encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) { console.log("VAULT_AGENT_CONFIG_UNAVAILABLE"); return; }
+  const config = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+  const method = config?.auto_auth?.method;
+  const type = method?.type;
+  const mount = method?.mount_path;
+  const role = method?.config?.role;
+  const tokenPath = method?.config?.token_path;
+  const address = config?.vault?.address;
+  const show = (name, value) => console.log(name, typeof value === "string" && /^[A-Za-z0-9._:/-]{1,512}$/.test(value) ? value : "UNAVAILABLE");
+  show("VAULT_AGENT_AUTH_TYPE", type);
+  show("VAULT_AGENT_MOUNT_PATH", mount);
+  show("VAULT_AGENT_ROLE", role);
+  show("VAULT_AGENT_TOKEN_PATH", tokenPath);
+  show("VAULT_AGENT_ADDRESS", address);
+  let origin;
+  try { origin = new URL(address); } catch { console.log("VAULT_AGENT_CONFIG_INVALID"); return; }
+  if (type !== "kubernetes" || typeof mount !== "string" || !/^auth\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?$/.test(mount) ||
+      typeof role !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(role) ||
+      origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
+      (tokenPath !== undefined && tokenPath !== "" && (typeof tokenPath !== "string" || !/^\/var\/run\/secrets\/[A-Za-z0-9_./-]+$/.test(tokenPath) || tokenPath.split("/").includes("..")))) {
+    console.log("VAULT_AGENT_CONFIG_INVALID"); return;
+  }
+  const namespace = config?.vault?.namespace;
+  if (namespace !== undefined && (typeof namespace !== "string" || !/^[A-Za-z0-9_/-]{0,256}$/.test(namespace))) {
+    console.log("VAULT_AGENT_CONFIG_INVALID"); return;
+  }
+  const jwt = (await fs.readFile(tokenPath || "/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8")).trim();
+  const headers = { "content-type": "application/json", ...(namespace ? { "x-vault-namespace": namespace } : {}) };
+  const login = await fetch(`${origin.origin}/v1/${mount.replace(/\/$/, "")}/login`, {
+    method: "POST", headers,
+    body: JSON.stringify({ role, jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("VAULT_LOGIN_HTTP", login.status);
+  if (!login.ok) {
+    try {
+      const failure = await login.json();
+      if (Array.isArray(failure?.errors)) for (const error of failure.errors) {
+        if (typeof error === "string") console.log("VAULT_LOGIN_ERROR", error.replaceAll(jwt, "[REDACTED]").replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 1024));
+      }
+    } catch { console.log("VAULT_LOGIN_ERROR_UNAVAILABLE"); }
+    return;
+  }
+  const auth = await login.json();
+  const token = auth?.auth?.client_token;
+  if (typeof token !== "string" || !token) { console.log("VAULT_LOGIN_INVALID"); return; }
+  const response = await fetch(`${origin.origin}/v1/rndml/data/team-workflow-platform/workspace`, {
+    headers: { "x-vault-token": token, ...(namespace ? { "x-vault-namespace": namespace } : {}) }, signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("VAULT_KV_HTTP", response.status);
+  if (!response.ok) { await response.body?.cancel(); return; }
+  const result = await response.json();
+  const fields = result?.data?.data;
+  const version = result?.data?.metadata?.version;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields) || !Number.isSafeInteger(version) || version < 1) {
+    console.log("VAULT_KV_INVALID"); return;
+  }
+  console.log("VAULT_KV_VERSION", version);
+  for (const field of Object.keys(fields).sort()) {
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(field)) console.log("VAULT_KV_FIELD", field);
+  }
+  async function checkJira() {
+  const jiraToken = fields.JIRA_TOKEN;
+  if (typeof jiraToken !== "string" || !jiraToken) {
+    console.log("JIRA_TOKEN_UNAVAILABLE"); return;
+  }
+  console.log("JIRA_TOKEN_LENGTH", jiraToken.length);
+  console.log("JIRA_TOKEN_HAS_COLON", jiraToken.includes(":"));
+  console.log("JIRA_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(jiraToken));
+  const permissions = ["BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS"];
+  const jiraHeaders = { authorization: `Bearer ${jiraToken}` };
+  const showAuthHeaders = (response, label) => {
+    if (response.status !== 401) return;
+    for (const name of ["X-Seraph-LoginReason", "X-AUSERNAME"]) {
+      const value = response.headers.get(name);
+      console.log(label, name, typeof value === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(value) &&
+        !value.includes(jiraToken) && !value.includes(token) && !value.includes(jwt) ? value : "UNAVAILABLE");
+    }
+  };
+  if (!/[\r\n]/.test(jiraToken)) {
+    const myself = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
+      headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("JIRA_MYSELF_HTTP", myself.status);
+    if (myself.status === 401) console.log("JIRA_MYSELF_UNAUTHORIZED_401");
+    showAuthHeaders(myself, "JIRA_MYSELF_HEADER");
+    if (myself.ok) {
+      const user = await myself.json();
+      if (typeof user?.name === "string" && /^[A-Za-z0-9._@-]{1,128}$/.test(user.name) &&
+          !user.name.includes(jiraToken) && !user.name.includes(token)) console.log("JIRA_MYSELF_NAME", user.name);
+      else console.log("JIRA_MYSELF_NAME_UNAVAILABLE");
+    } else await myself.body?.cancel();
+  } else console.log("JIRA_BEARER_INVALID_HEADER");
+  if (jiraToken.includes(":")) {
+    try {
+      const basic = await fetch("https://tasks.sberdevices.ru/rest/api/2/myself", {
+        headers: { authorization: `Basic ${Buffer.from(jiraToken, "utf8").toString("base64")}` },
+        signal: AbortSignal.timeout(8000), redirect: "error"
+      });
+      console.log("JIRA_BASIC_HTTP", basic.status);
+      await basic.body?.cancel();
+    } catch { console.log("JIRA_BASIC_UNAVAILABLE"); }
+  }
+  if (/[\r\n]/.test(jiraToken)) return;
+  const query = new URLSearchParams({ projectKey: "RNDB2C", permissions: permissions.join(",") });
+  const access = await fetch(`https://tasks.sberdevices.ru/rest/api/2/mypermissions?${query}`, {
+    headers: jiraHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  console.log("JIRA_PERMISSIONS_HTTP", access.status);
+  if (access.status === 401) console.log("JIRA_PERMISSIONS_UNAUTHORIZED_401");
+  showAuthHeaders(access, "JIRA_PERMISSIONS_HEADER");
+  if (access.ok) {
+    const data = await access.json();
+    for (const permission of permissions) {
+      const allowed = data?.permissions?.[permission]?.havePermission;
+      console.log("JIRA_PERMISSION", permission, typeof allowed === "boolean" ? String(allowed) : "UNKNOWN");
+    }
+  } else await access.body?.cancel();
+  }
+  try { await checkJira(); } catch { console.log("JIRA_DIAGNOSTIC_UNAVAILABLE"); }
+  async function checkMattermost() {
+  const mattermostToken = fields.MATTERMOST_BOT_TOKEN;
+  if (typeof mattermostToken !== "string" || !mattermostToken) {
+    console.log("MATTERMOST_BOT_TOKEN_UNAVAILABLE"); return;
+  }
+  console.log("MATTERMOST_BOT_TOKEN_LENGTH", mattermostToken.length);
+  console.log("MATTERMOST_BOT_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(mattermostToken));
+  if (/[\r\n]/.test(mattermostToken)) { console.log("MATTERMOST_BEARER_INVALID_HEADER"); return; }
+  const mattermostHeaders = { authorization: `Bearer ${mattermostToken}` };
+  try {
+    const userResponse = await fetch("https://mm.sberdevices.ru/api/v4/users/me", {
+      headers: mattermostHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("MATTERMOST_ME_HTTP", userResponse.status);
+    if (userResponse.status === 200) {
+      const user = await userResponse.json();
+      const username = user?.username;
+      const jiraToken = fields.JIRA_TOKEN;
+      console.log("MATTERMOST_USERNAME", typeof username === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(username) &&
+        !username.includes(mattermostToken) && !username.includes(token) && !username.includes(jwt) &&
+        !(typeof jiraToken === "string" && jiraToken && username.includes(jiraToken)) ? username : "UNAVAILABLE");
+      console.log("MATTERMOST_IS_BOT", typeof user?.is_bot === "boolean" ? String(user.is_bot) : "UNAVAILABLE");
+    } else await userResponse.body?.cancel();
+  } catch { console.log("MATTERMOST_ME_UNAVAILABLE"); }
+  try {
+    const membership = await fetch("https://mm.sberdevices.ru/api/v4/channels/knqa7tsun7fht8stxzh6zifa9o/members/me", {
+      headers: mattermostHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+    });
+    console.log("MATTERMOST_MEMBERSHIP_HTTP", membership.status);
+    await membership.body?.cancel();
+  } catch { console.log("MATTERMOST_MEMBERSHIP_UNAVAILABLE"); }
+  }
+  await checkMattermost();
+  const gitlabToken = fields.GITLAB_TOKEN;
+  if (typeof gitlabToken !== "string" || !gitlabToken) {
+    console.log("GITLAB_TOKEN_UNAVAILABLE"); return;
+  }
+  console.log("GITLAB_TOKEN_LENGTH", gitlabToken.length);
+  console.log("GITLAB_TOKEN_EDGE_WHITESPACE", /^\s|\s$/.test(gitlabToken));
+  if (/[\r\n]/.test(gitlabToken)) { console.log("GITLAB_TOKEN_INVALID_HEADER"); return; }
+  const gitlabHeaders = { "PRIVATE-TOKEN": gitlabToken };
+  const secrets = [gitlabToken, token, jwt, fields.JIRA_TOKEN, fields.MATTERMOST_BOT_TOKEN].filter(value => typeof value === "string" && value);
+  const safe = (value, pattern) => typeof value === "string" && pattern.test(value) &&
+    secrets.every(secret => !value.includes(secret)) ? value : "UNAVAILABLE";
+  async function gitlabGet(label, path, consume) {
+    try {
+      const response = await fetch(`https://git.sberdevices.ru${path}`, {
+        headers: gitlabHeaders, signal: AbortSignal.timeout(8000), redirect: "error"
+      });
+      console.log(`GITLAB_${label}_HTTP`, response.status);
+      if (response.ok) consume(await response.json());
+      else await response.body?.cancel();
+    } catch { console.log(`GITLAB_${label}_UNAVAILABLE`); }
+  }
+  await gitlabGet("VERSION", "/api/v4/version", data => {
+    console.log("GITLAB_VERSION", safe(data?.version, /^[A-Za-z0-9._+-]{1,128}$/));
+  });
+  await gitlabGet("USER", "/api/v4/user", data => {
+    console.log("GITLAB_USERNAME", safe(data?.username, /^[A-Za-z0-9._-]{1,128}$/));
+    console.log("GITLAB_USER_BOT", typeof data?.bot === "boolean" ? String(data.bot) : "UNAVAILABLE");
+  });
+  await gitlabGet("TOKEN_SELF", "/api/v4/personal_access_tokens/self", data => {
+    const scopes = Array.isArray(data?.scopes) && data.scopes.length <= 100 ?
+      data.scopes.map(scope => safe(scope, /^[A-Za-z0-9_:-]{1,128}$/)).join(",") : "UNAVAILABLE";
+    console.log("GITLAB_TOKEN_SCOPES", scopes);
+    console.log("GITLAB_TOKEN_ACTIVE", typeof data?.active === "boolean" ? String(data.active) : "UNAVAILABLE");
+    console.log("GITLAB_TOKEN_EXPIRES_AT", data?.expires_at === null ? "null" : safe(data?.expires_at, /^\d{4}-\d{2}-\d{2}$/));
+  });
+  await gitlabGet("PROJECTS", "/api/v4/projects?membership=true&simple=true&per_page=100", data => {
+    if (!Array.isArray(data)) { console.log("GITLAB_PROJECTS_INVALID"); return; }
+    console.log("GITLAB_PROJECTS_COUNT", data.length);
+    for (const project of data) {
+      const id = Number.isSafeInteger(project?.id) && project.id > 0 ? String(project.id) : "UNAVAILABLE";
+      console.log("GITLAB_PROJECT", id, safe(project?.path_with_namespace, /^[A-Za-z0-9._/-]{1,512}$/));
+    }
+  });
+}
+main().catch(() => console.log("VAULT_DIAGNOSTIC_FAILED"));
+' 2>/dev/null || echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
+else
+  echo 'VAULT_DIAGNOSTIC_UNAVAILABLE'
+fi
 
 node_diagnostics='
 const dns = require("node:dns/promises");
