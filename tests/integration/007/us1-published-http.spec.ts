@@ -325,7 +325,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               riskReviewPolicyRef: policy,
               dorRuleSetRef: policy,
               dodRuleSetRef: policy,
-              capabilityRequirementSetRef: policy,
+              capabilityRequirementSetRef: qaValidationCapabilityRequirementSetV1.ref,
               maximumClassificationKey: "INTERNAL",
               reason: "Publish context",
             },
