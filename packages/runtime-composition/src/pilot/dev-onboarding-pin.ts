@@ -1,4 +1,4 @@
-import { pilotContentHash, type ExactRevisionRef, type ProjectScope } from "@awp/platform-core";
+import { type ExactRevisionRef, pilotContentHash, type ProjectScope } from "@awp/platform-core";
 
 import { devPilotScope } from "./dev-pilot-proof.ts";
 

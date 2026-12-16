@@ -6,6 +6,7 @@ import { pilotContentHash, type PilotRecord } from "@awp/platform-core";
 import { PilotRepository } from "@awp/platform-persistence-typeorm";
 
 import { devJiraOnlyWorker } from "./deployment-config.ts";
+import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
 import {
   devPilotCohortId,
   devPilotFenceId,
@@ -14,7 +15,6 @@ import {
   devPilotServiceProofSchema,
   verifyDevPilotServiceProof,
 } from "./dev-pilot-proof.ts";
-import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
 import { PublishedPilotFence } from "./published-fence.ts";
 import { assertDeploymentStartupBinding, type DeploymentStartup } from "./startup.ts";
 

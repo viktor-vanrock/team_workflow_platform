@@ -14,6 +14,8 @@ import {
 } from "@awp/platform-core";
 import { TypeOrmCorporateScopedAccessRepository } from "@awp/platform-persistence-typeorm";
 
+import { devJiraOnlyWorker } from "./deployment-config.ts";
+import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
 import {
   devPilotCohortId,
   devPilotPrincipalId,
@@ -26,8 +28,6 @@ import {
   pilotFenceCohortRecord,
 } from "./fence-action.ts";
 import { matchesPilotOnboardingPin } from "./onboarding-pin.ts";
-import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
-import { devJiraOnlyWorker } from "./deployment-config.ts";
 
 /** V1 body of an immutable FENCE pilot record. Its own ref is the record's hash. */
 export interface PublishedPilotFenceV1 {

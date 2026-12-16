@@ -11,8 +11,8 @@ import {
   PilotRepository,
   TypeOrmCorporateScopedAccessRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
-import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import { matchesDevOnboardingPin } from "../../packages/runtime-composition/src/pilot/dev-onboarding-pin.ts";
+import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,

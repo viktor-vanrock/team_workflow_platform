@@ -399,10 +399,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           );
           const fenceBeforeValidation = await fences.current({ workspaceId, projectId });
           expect(fenceBeforeValidation).toBeDefined();
-          const [onboardingBefore] = await source.query(
+          const [onboardingBefore] = (await source.query(
             "SELECT current_version,current_stage FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
             [workspaceId, projectId],
-          );
+          )) as { current_version: number; current_stage: string }[];
+          if (!onboardingBefore) throw new Error("Expected onboarding before validation");
           const validation = await new DurableValidationHttpApplication(source).validate(
             request,
             binding.integrationBindingRef.id,
@@ -415,10 +416,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             1,
           );
           expect(validation.outcome).toBe("VALID");
-          const [onboardingAfter] = await source.query(
+          const [onboardingAfter] = (await source.query(
             "SELECT current_version,current_stage FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
             [workspaceId, projectId],
-          );
+          )) as { current_version: number; current_stage: string }[];
           if (draftOnboarding) {
             expect(onboardingBefore.current_stage).toBe("DRAFT");
             expect(onboardingAfter).toMatchObject({
