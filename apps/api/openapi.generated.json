@@ -8966,7 +8966,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/awp_schemas_007_project_onboarding_package_v1"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/awp_schemas_007_project_onboarding_package_v1"
+                    },
+                    {
+                      "$ref": "#/components/schemas/awp_schemas_007_project_onboarding_dev_view_v1"
+                    }
+                  ]
                 }
               }
             }
@@ -42347,6 +42354,760 @@
           }
         }
       },
+      "awp_schemas_jira_qa_request_profile_v2": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "urn:awp:schemas:jira:qa-request-profile:v2",
+        "title": "Central Jira QA Request Profile",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "logicalRole",
+          "adapterFamily",
+          "project",
+          "issueType",
+          "projectDiscriminatorFieldId",
+          "effectMarkerFieldId",
+          "createJqlScope",
+          "importJqlScope",
+          "mappingRef",
+          "statusMappings",
+          "priorityMappings",
+          "identityPolicy",
+          "operations",
+          "transitionInputSchemaRef",
+          "transitionMappings",
+          "sourceLinkPolicy",
+          "directImport",
+          "webhook",
+          "reconciliation",
+          "rateBudget",
+          "concurrency"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "logicalRole": {
+            "const": "QA_REQUEST_AUTHORITY"
+          },
+          "adapterFamily": {
+            "enum": [
+              "jira-cloud-v3",
+              "jira-dc-9-v2",
+              "jira-dc-10-v2",
+              "jira-dc-11-v2"
+            ]
+          },
+          "project": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/IdName"
+          },
+          "issueType": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/IdName"
+          },
+          "projectDiscriminatorFieldId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/CustomField"
+              },
+              {
+                "const": "labels"
+              }
+            ]
+          },
+          "projectDiscriminatorStrategy": {
+            "enum": [
+              "CUSTOM_FIELD",
+              "LABEL"
+            ]
+          },
+          "serviceReporter": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "effectMarkerFieldId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/CustomField"
+              },
+              {
+                "const": "labels"
+              }
+            ]
+          },
+          "effectMarkerStrategy": {
+            "enum": [
+              "CUSTOM_FIELD",
+              "LABEL"
+            ]
+          },
+          "markerProjectKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "createJqlScope": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/FixedJql"
+          },
+          "importJqlScope": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/FixedJql"
+          },
+          "mappingRef": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+          },
+          "statusMappings": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/StatusMapping"
+            }
+          },
+          "priorityMappings": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/PriorityMapping"
+            }
+          },
+          "identityPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "providerIdentityKind",
+              "requesterMode"
+            ],
+            "properties": {
+              "providerIdentityKind": {
+                "enum": [
+                  "CLOUD_ACCOUNT_ID",
+                  "DC_STABLE_USER_ID"
+                ]
+              },
+              "requesterMode": {
+                "enum": [
+                  "VERIFIED_REPORTER",
+                  "SERVICE_REPORTER_WITH_VERIFIED_REQUESTER_FIELD",
+                  "SERVICE_REPORTER_AWP_DRAFT"
+                ]
+              },
+              "requesterFieldId": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/CustomField"
+              }
+            }
+          },
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "request.create",
+                "request.read",
+                "request.transition",
+                "request.assign",
+                "request.set-priority",
+                "request.set-due-date"
+              ]
+            },
+            "contains": {
+              "const": "request.create"
+            }
+          },
+          "transitionInputSchemaRef": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+          },
+          "transitionMappings": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fromStatusId",
+                "toNormalizedStatus",
+                "transitionId"
+              ],
+              "properties": {
+                "fromStatusId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "toNormalizedStatus": {
+                  "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/NormalizedStatus"
+                },
+                "transitionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "sourceLinkPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requiredWhenSourcePresent",
+              "auxiliaryLogicalRole",
+              "crossAuthorityStrategy",
+              "jiraLinkTypeId",
+              "direction",
+              "remoteGlobalIdPrefix"
+            ],
+            "properties": {
+              "requiredWhenSourcePresent": {
+                "const": true
+              },
+              "auxiliaryLogicalRole": {
+                "const": "SOURCE_CONTEXT"
+              },
+              "crossAuthorityStrategy": {
+                "enum": [
+                  "NATIVE_SAME_AUTHORITY",
+                  "REMOTE_LINK"
+                ]
+              },
+              "jiraLinkTypeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "direction": {
+                "enum": [
+                  "INWARD",
+                  "OUTWARD"
+                ]
+              },
+              "remoteGlobalIdPrefix": {
+                "type": "string",
+                "pattern": "^awp:[A-Za-z0-9._-]+:$"
+              }
+            }
+          },
+          "directImport": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirmationMode",
+                  "requireVerifiedCreator",
+                  "onUnverified"
+                ],
+                "properties": {
+                  "confirmationMode": {
+                    "const": "VERIFIED_HUMAN_ISSUE_CREATE"
+                  },
+                  "requireVerifiedCreator": {
+                    "const": true
+                  },
+                  "onUnverified": {
+                    "const": "AWAITING_CONFIRMATION"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirmationMode"
+                ],
+                "properties": {
+                  "confirmationMode": {
+                    "const": "DISABLED"
+                  }
+                }
+              }
+            ]
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/WebhookPolicy"
+          },
+          "reconciliation": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ReconciliationPolicy"
+          },
+          "rateBudget": {
+            "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/RateBudget"
+          },
+          "concurrency": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "safetyEvidenceRef"
+            ],
+            "properties": {
+              "mode": {
+                "enum": [
+                  "JIRA_SIDE_CAS",
+                  "COMPARE_AND_VERIFY"
+                ]
+              },
+              "safetyEvidenceRef": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+              },
+              "conditionalMutationCapabilityRef": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+              },
+              "riskAcceptanceRef": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "JIRA_SIDE_CAS"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "conditionalMutationCapabilityRef"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "COMPARE_AND_VERIFY"
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "riskAcceptanceRef"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "effectMarkerStrategy"
+              ],
+              "properties": {
+                "effectMarkerStrategy": {
+                  "const": "LABEL"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "markerProjectKey"
+              ],
+              "properties": {
+                "effectMarkerFieldId": {
+                  "const": "labels"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "effectMarkerFieldId": {
+                  "type": "string",
+                  "pattern": "^customfield_[0-9]+$"
+                }
+              },
+              "not": {
+                "required": [
+                  "markerProjectKey"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "projectDiscriminatorStrategy"
+              ],
+              "properties": {
+                "projectDiscriminatorStrategy": {
+                  "const": "LABEL"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "serviceReporter",
+                "effectMarkerStrategy"
+              ],
+              "properties": {
+                "projectDiscriminatorFieldId": {
+                  "const": "labels"
+                },
+                "effectMarkerStrategy": {
+                  "const": "LABEL"
+                },
+                "identityPolicy": {
+                  "properties": {
+                    "providerIdentityKind": {
+                      "const": "DC_STABLE_USER_ID"
+                    },
+                    "requesterMode": {
+                      "const": "SERVICE_REPORTER_AWP_DRAFT"
+                    }
+                  }
+                },
+                "directImport": {
+                  "properties": {
+                    "confirmationMode": {
+                      "const": "DISABLED"
+                    }
+                  }
+                },
+                "operations": {
+                  "maxItems": 2,
+                  "items": {
+                    "enum": [
+                      "request.create",
+                      "request.read"
+                    ]
+                  }
+                },
+                "transitionMappings": {
+                  "maxItems": 0
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "projectDiscriminatorFieldId": {
+                  "type": "string",
+                  "pattern": "^customfield_[0-9]+$"
+                },
+                "operations": {
+                  "minItems": 2,
+                  "contains": {
+                    "const": "request.transition"
+                  },
+                  "items": {
+                    "enum": [
+                      "request.create",
+                      "request.transition",
+                      "request.assign",
+                      "request.set-priority",
+                      "request.set-due-date"
+                    ]
+                  }
+                },
+                "transitionMappings": {
+                  "minItems": 1
+                }
+              },
+              "not": {
+                "required": [
+                  "serviceReporter"
+                ]
+              }
+            }
+          }
+        ],
+        "$defs": {
+          "Digest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "ContentRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "version",
+              "contentHash"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentHash": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/Digest"
+              }
+            }
+          },
+          "IdName": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "CustomField": {
+            "type": "string",
+            "pattern": "^customfield_[0-9]+$"
+          },
+          "FixedJql": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "templateKey",
+              "contentHash"
+            ],
+            "properties": {
+              "templateKey": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$"
+              },
+              "contentHash": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/Digest"
+              }
+            }
+          },
+          "NormalizedStatus": {
+            "enum": [
+              "NEW",
+              "NEEDS_INFO",
+              "READY",
+              "PLANNED",
+              "IN_PROGRESS",
+              "REVIEW",
+              "BLOCKED",
+              "DONE",
+              "CANCELLED"
+            ]
+          },
+          "StatusMapping": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rawStatusId",
+              "rawStatusName",
+              "normalizedStatus"
+            ],
+            "properties": {
+              "rawStatusId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "rawStatusName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "normalizedStatus": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/NormalizedStatus"
+              }
+            }
+          },
+          "PriorityMapping": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "priorityId",
+              "priorityName",
+              "normalizedKey"
+            ],
+            "properties": {
+              "priorityId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "priorityName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "normalizedKey": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$"
+              }
+            }
+          },
+          "WebhookPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "registrationKind",
+              "verificationMode",
+              "deliveryIdentityMode",
+              "retryHorizonSeconds",
+              "dedupeHorizonSeconds"
+            ],
+            "properties": {
+              "registrationKind": {
+                "enum": [
+                  "ADMIN_STATIC",
+                  "DYNAMIC_REFRESHED",
+                  "LOCAL_FAKE"
+                ]
+              },
+              "verificationMode": {
+                "enum": [
+                  "HMAC",
+                  "OPAQUE_PATH_SECRET_AND_DEDUPE",
+                  "LOCAL_HMAC"
+                ]
+              },
+              "deliveryIdentityMode": {
+                "enum": [
+                  "CLOUD_HEADER",
+                  "CHANGELOG_TUPLE",
+                  "CANONICAL_PAYLOAD_HASH"
+                ]
+              },
+              "secretRotationPolicyRef": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+              },
+              "retryHorizonSeconds": {
+                "type": "integer",
+                "minimum": 60,
+                "maximum": 1209600
+              },
+              "dedupeHorizonSeconds": {
+                "type": "integer",
+                "minimum": 60,
+                "maximum": 2592000
+              },
+              "expirySeconds": {
+                "type": "integer",
+                "minimum": 300,
+                "maximum": 2592000
+              },
+              "renewalLeadSeconds": {
+                "type": "integer",
+                "minimum": 60,
+                "maximum": 604800
+              },
+              "bootstrapCredentialRef": {
+                "$ref": "#/components/schemas/awp_schemas_jira_qa_request_profile_v2/$defs/ContentRef"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "registrationKind": {
+                      "const": "DYNAMIC_REFRESHED"
+                    }
+                  },
+                  "required": [
+                    "registrationKind"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "expirySeconds",
+                    "renewalLeadSeconds",
+                    "bootstrapCredentialRef"
+                  ]
+                }
+              }
+            ]
+          },
+          "ReconciliationPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "freshnessTargetSeconds",
+              "webhookGraceSeconds",
+              "pollIntervalSeconds",
+              "fullSweepIntervalSeconds",
+              "overlapSeconds",
+              "pageSize",
+              "maxConcurrency"
+            ],
+            "properties": {
+              "freshnessTargetSeconds": {
+                "type": "integer",
+                "minimum": 30,
+                "maximum": 86400
+              },
+              "webhookGraceSeconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 86400
+              },
+              "pollIntervalSeconds": {
+                "type": "integer",
+                "minimum": 30,
+                "maximum": 86400
+              },
+              "fullSweepIntervalSeconds": {
+                "type": "integer",
+                "minimum": 300,
+                "maximum": 604800
+              },
+              "overlapSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "maxConcurrency": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              }
+            }
+          },
+          "RateBudget": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "windowSeconds",
+              "maxRequests",
+              "burst",
+              "maxInFlight",
+              "maxRetryAfterSeconds"
+            ],
+            "properties": {
+              "windowSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              },
+              "maxRequests": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000
+              },
+              "burst": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "maxInFlight": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              },
+              "maxRetryAfterSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              }
+            }
+          }
+        }
+      },
       "awp_schemas_jira_secret_lease_v1": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:awp:schemas:jira:secret-lease:v1",
@@ -73482,6 +74243,188 @@
           }
         ]
       },
+      "awp_schemas_007_project_onboarding_dev_view_v1": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+        "title": "Development project onboarding view v1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "workspaceId",
+          "projectId",
+          "version",
+          "stage",
+          "qaCapabilityMode",
+          "operationalState",
+          "intendedCapabilityMode",
+          "projectRegistryRef",
+          "bindingRef",
+          "starterEntitlementSetHash",
+          "gateResultRefs",
+          "ownerSetHash",
+          "actor",
+          "reason",
+          "correlationId",
+          "createdAt",
+          "contentHash"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "workspaceId": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/uuid"
+          },
+          "projectId": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "stage": {
+            "enum": [
+              "DRAFT",
+              "VALIDATING",
+              "NEEDS_FIX",
+              "SHADOW",
+              "PILOT_ACTIVE"
+            ]
+          },
+          "qaCapabilityMode": {
+            "enum": [
+              "MANUAL_ONLY",
+              "FULL_QA"
+            ]
+          },
+          "operationalState": {
+            "enum": [
+              "ACTIVE",
+              "SUSPENDED"
+            ]
+          },
+          "intendedCapabilityMode": {
+            "enum": [
+              "MANUAL_ONLY",
+              "FULL_QA"
+            ]
+          },
+          "projectRegistryRef": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/exactRef"
+          },
+          "bindingRef": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "version",
+              "contentHash",
+              "rowVersion"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentHash": {
+                "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/hash"
+              },
+              "rowVersion": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "qaProjectContextRef": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/exactRef"
+          },
+          "starterEntitlementSetHash": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/hash"
+          },
+          "gateResultRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/exactRef"
+            },
+            "uniqueItems": true
+          },
+          "ownerSetHash": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/hash"
+          },
+          "incidentRef": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/nonEmpty"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/humanActor"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/stableKey"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "correlationId": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/correlationId"
+          },
+          "causationId": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/correlationId"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/timestamp"
+          },
+          "contentHash": {
+            "$ref": "#/components/schemas/awp_schemas_007_common_v1/$defs/hash"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "stage": {
+                  "enum": [
+                    "SHADOW",
+                    "PILOT_ACTIVE"
+                  ]
+                }
+              },
+              "required": [
+                "stage"
+              ]
+            },
+            "then": {
+              "required": [
+                "bindingRef",
+                "qaProjectContextRef"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operationalState": {
+                  "const": "SUSPENDED"
+                }
+              },
+              "required": [
+                "operationalState"
+              ]
+            },
+            "then": {
+              "required": [
+                "incidentRef"
+              ]
+            }
+          }
+        ]
+      },
       "awp_schemas_007_project_onboarding_package_v1": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "urn:awp:schemas:007:project-onboarding-package:v1",
@@ -75865,7 +76808,7 @@
     "specs/006-queue-triage-capacity-sla/contracts/openapi/queue-triage-capacity-sla-api.v1.yaml": "sha256:e17909fd3a03a060905eada5c9ee674fcbea7c9d4127875b85dc25dd2d846520",
     "specs/006-queue-triage-capacity-sla/contracts/openapi/core-approval-api.v1.1.yaml": "sha256:8a3b04df5a88816a08d2584d748136e45fe73ca5552f868a9a986bcd86aecc63",
     "specs/007-project-onboarding-evidence-security/contracts/openapi/project-onboarding-evidence-api.v1.yaml": "sha256:844e0e057dd63c27e1e5e82951c54b381aa420426e2280161b12baeb2269ba1f",
-    "specs/007-project-onboarding-evidence-security/contracts/openapi/project-onboarding-api.v1.1.yaml": "sha256:75991a9831cb58f8bc86da3e3dc06c282f2a4bf2a2626f124842f968555cecc3",
+    "specs/007-project-onboarding-evidence-security/contracts/openapi/project-onboarding-api.v1.1.yaml": "sha256:8a139699310cd93d9fd8a49b1b73f7623bd856b11c74a4e1e1dbab4ed4269bf7",
     "specs/007-project-onboarding-evidence-security/contracts/openapi/project-reads-api.v1.yaml": "sha256:cdca2d71e54c016e2d84babdbc5711be829ede83d6f7e6119e523d40e6e7349b",
     "specs/001-extension-kernel-local-skeleton/contracts/schemas/commands/approval-subject.v1.schema.json": "sha256:dae54e16840c378995506b6dea79d79af20490316c9860190248a77837c767e4",
     "specs/001-extension-kernel-local-skeleton/contracts/schemas/commands/capability-command-intent.v1.schema.json": "sha256:902cfa3b137dbb4590d1ac9ec6c5365c8734380b1650a8719c7418ddc2ebe303",
@@ -75954,6 +76897,7 @@
     "specs/003-jira-operational-authority/contracts/schemas/jira/normalized-webhook-event.v1.schema.json": "sha256:25f445869021bf04f421010345e4f265242db33aff54d653eab2f4c1e8f68259",
     "specs/003-jira-operational-authority/contracts/schemas/jira/pilot-metadata-package.v1.schema.json": "sha256:4c52f20398aee2ca94a0409a4124e28b22a72e2b19ed9b097cacf252dc288404",
     "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v1.schema.json": "sha256:95fa37aa7a52b8aee52bc3df156bdcf3ccee127d7ac467b22bee41bf77400dc1",
+    "specs/003-jira-operational-authority/contracts/schemas/jira/qa-request-profile.v2.schema.json": "sha256:2199cbd68c851bd84fea1c39849ea9d242d248bc519d8b24991dfe223e4c5f18",
     "specs/003-jira-operational-authority/contracts/schemas/jira/secret-lease.v1.schema.json": "sha256:f44be7e4187db92f4395b8d170723f39832a48eed5b136e887a9a1a658cc349e",
     "specs/003-jira-operational-authority/contracts/schemas/jira/source-context-profile.v1.schema.json": "sha256:1276a07d1028e36328e43a911d3b76d8eea574b237b69ffb2f1ce41fea5c689f",
     "specs/003-jira-operational-authority/contracts/schemas/operational-authority/conflict.v1.schema.json": "sha256:5e09c0fa35334d5f9ca2137f86f2dac28117d6f1652e92647972a2f266ae0e58",
@@ -76061,6 +77005,7 @@
     "specs/007-project-onboarding-evidence-security/contracts/schemas/integration/binding-functional-acceptance.v2.schema.json": "sha256:90dbc0d1d0aab4c930a45046895928946a5c09af7aac467bd2033dd2272ac707",
     "specs/007-project-onboarding-evidence-security/contracts/schemas/integration/capability-probe-result.v1.schema.json": "sha256:b274a850cf89a5a1e0d186e580c67518938931a2cef47757a82b78e8ceffc85c",
     "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-entitlement-revision.v1.schema.json": "sha256:da2dc50ed5765f93fc8e7a6dce0de67954b0d34dca4d2284d8e313424b7cd92d",
+    "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-onboarding-dev-view.v1.schema.json": "sha256:3d67dd944a82e66c00a0e654737f57f9e4629a7fe5e72cc180a81bf236d93724",
     "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-onboarding-package.v1.schema.json": "sha256:d62517504f360963815f538d0a222d3e8a050a56ed97f685c820e0c28a7b8e0b",
     "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-operational-action.v1.schema.json": "sha256:13119a018aa8455d1c3eaaaa49c7891cf73874bb997ef045aec22118f7270d98",
     "specs/007-project-onboarding-evidence-security/contracts/schemas/qa/evidence-manifest.v2.schema.json": "sha256:48f3637c93ed77026322a9318663fbf582f2011088c30e1b1ac3a4667fad3489",

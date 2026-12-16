@@ -83,6 +83,7 @@ configMap:
   enabled: true
   config:
     PORT: "3000"
+    AWP_ENVIRONMENT: NON_PROD
     AWP_AUTH_CALLBACK_DIAGNOSTICS: dev
     AWP_SUPERADMIN_ENVIRONMENT: dev
     AWP_STEPUP_RELAXED_DEV: "true"

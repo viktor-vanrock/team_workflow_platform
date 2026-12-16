@@ -29,7 +29,10 @@ it("preserves every historical schema and adds offline pilot contracts", () => {
     schemaDocuments
       .filter(({ id, contributionOrder }) => contributionOrder < 800 && !historicalIds.has(id))
       .map(({ id }) => id),
-  ).toEqual(["urn:awp:schemas:007:binding-functional-acceptance:v2"]);
+  ).toEqual([
+    "urn:awp:schemas:007:binding-functional-acceptance:v2",
+    "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+  ]);
   expect(designContractRegistry.ids()).toContain(pilotSchemaIds.gateReport);
   expect(designContractRegistry.ids()).toContain(pilotSchemaIds.event);
 });

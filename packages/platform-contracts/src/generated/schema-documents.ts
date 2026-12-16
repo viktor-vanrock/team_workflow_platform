@@ -58216,6 +58216,195 @@ export const schemaDocuments = [
   {
     "contributionKey": "007-project-onboarding-evidence-security",
     "contributionOrder": 700,
+    "sourcePath": "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-onboarding-dev-view.v1.schema.json",
+    "id": "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+    "digest": "sha256:e82bb715487b7a556d9d06838943051848bd802985e5ff535418675a66f4c32d",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:awp:schemas:007:project-onboarding-dev-view:v1",
+      "title": "Development project onboarding view v1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "workspaceId",
+        "projectId",
+        "version",
+        "stage",
+        "qaCapabilityMode",
+        "operationalState",
+        "intendedCapabilityMode",
+        "projectRegistryRef",
+        "bindingRef",
+        "starterEntitlementSetHash",
+        "gateResultRefs",
+        "ownerSetHash",
+        "actor",
+        "reason",
+        "correlationId",
+        "createdAt",
+        "contentHash"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "workspaceId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/uuid"
+        },
+        "projectId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/uuid"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stage": {
+          "enum": [
+            "DRAFT",
+            "VALIDATING",
+            "NEEDS_FIX",
+            "SHADOW",
+            "PILOT_ACTIVE"
+          ]
+        },
+        "qaCapabilityMode": {
+          "enum": [
+            "MANUAL_ONLY",
+            "FULL_QA"
+          ]
+        },
+        "operationalState": {
+          "enum": [
+            "ACTIVE",
+            "SUSPENDED"
+          ]
+        },
+        "intendedCapabilityMode": {
+          "enum": [
+            "MANUAL_ONLY",
+            "FULL_QA"
+          ]
+        },
+        "projectRegistryRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+        },
+        "bindingRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version",
+            "contentHash",
+            "rowVersion"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "contentHash": {
+              "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+            },
+            "rowVersion": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "qaProjectContextRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+        },
+        "starterEntitlementSetHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        },
+        "gateResultRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:awp:schemas:007:common:v1#/$defs/exactRef"
+          },
+          "uniqueItems": true
+        },
+        "ownerSetHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        },
+        "incidentRef": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/nonEmpty"
+        },
+        "actor": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/humanActor"
+        },
+        "reasonCode": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/stableKey"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "correlationId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/correlationId"
+        },
+        "causationId": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/correlationId"
+        },
+        "createdAt": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/timestamp"
+        },
+        "contentHash": {
+          "$ref": "urn:awp:schemas:007:common:v1#/$defs/hash"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stage": {
+                "enum": [
+                  "SHADOW",
+                  "PILOT_ACTIVE"
+                ]
+              }
+            },
+            "required": [
+              "stage"
+            ]
+          },
+          "then": {
+            "required": [
+              "bindingRef",
+              "qaProjectContextRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operationalState": {
+                "const": "SUSPENDED"
+              }
+            },
+            "required": [
+              "operationalState"
+            ]
+          },
+          "then": {
+            "required": [
+              "incidentRef"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "contributionKey": "007-project-onboarding-evidence-security",
+    "contributionOrder": 700,
     "sourcePath": "specs/007-project-onboarding-evidence-security/contracts/schemas/project/project-onboarding-package.v1.schema.json",
     "id": "urn:awp:schemas:007:project-onboarding-package:v1",
     "digest": "sha256:28e2933ee5e0a8c4cff772948256158f2d9d99245f8ea8c94dee315d66be1f53",

@@ -45,7 +45,7 @@ export async function bootstrapWorkspaceApplication(env = process.env) {
     app.useGlobalFilters(new ProblemDetailsFilter());
     app.enableShutdownHooks();
     if (env.AWP_QA_API_ORIGIN) {
-      const proxy = createQaProxy(env.AWP_QA_API_ORIGIN, sessions);
+      const proxy = createQaProxy(env.AWP_QA_API_ORIGIN, sessions, env);
       app.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
         if ((req.url ?? "").startsWith("/qa-api/")) void proxy(req, res);
         else next();
