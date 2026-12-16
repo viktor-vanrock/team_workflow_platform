@@ -22,13 +22,16 @@ import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishDevMattermostNetworkChain } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
+import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
+import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { startJiraHttpFixture008 } from "../../support/008-jira-http-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
-const endpoints = vi.hoisted(() => ({ jiraPort: 0, vaultPort: 0 }));
+const endpoints = vi.hoisted(() => ({ jiraPort: 0, vaultPort: 0, mattermostPort: 0 }));
 
 // Only the transport in this test is redirected. The corporate origin, routes,
 // DNS/CIDR checks and all application authorization remain in use.
@@ -43,6 +46,8 @@ vi.mock("node:dns/promises", async (importOriginal) => {
           ? [{ address: "10.135.255.197", family: 4 }]
           : hostname === "vault.dev.sberdevices.ru"
             ? [{ address: "172.18.0.143", family: 4 }]
+            : hostname === "mm.sberdevices.ru"
+              ? [{ address: "172.20.10.109", family: 4 }]
             : await original.lookup(hostname, options),
   };
 });
@@ -58,6 +63,8 @@ vi.mock("node:https", async (importOriginal) => {
           ? endpoints.jiraPort
           : options.servername === "vault.dev.sberdevices.ru"
             ? endpoints.vaultPort
+            : options.servername === "mm.sberdevices.ru"
+              ? endpoints.mattermostPort
             : 0;
       if (!port) return Reflect.apply(original.request, undefined, args);
       return http.request(
@@ -136,19 +143,42 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           scenario:
             "runs DRAFT hook, validation, evidence and one Jira create before repeating hook",
         },
-      ]),
+        { image, lostResponse: false, crashAfterResponse: false, draftOnboarding: false,
+          mattermostEnabled: true, mattermostLostResponse: false,
+          scenario: "sends exactly one Mattermost notification after Jira creation despite confirm replay and two workers" },
+        { image, lostResponse: false, crashAfterResponse: false, draftOnboarding: false,
+          mattermostEnabled: true, mattermostLostResponse: true,
+          scenario: "does not retry Mattermost after a lost response and worker restart" },
+        { image, lostResponse: true, crashAfterResponse: false, draftOnboarding: false,
+          mattermostEnabled: true, mattermostLostResponse: false,
+          scenario: "does not notify Mattermost when Jira creation is uncertain" },
+      ].map((scenario) => ({ mattermostEnabled: false, mattermostLostResponse: false, ...scenario }))),
     )(
       "$scenario on $image",
-      async ({ image, lostResponse, crashAfterResponse, draftOnboarding }) => {
+      async ({ image, lostResponse, crashAfterResponse, draftOnboarding, mattermostEnabled = false, mattermostLostResponse = false }) => {
         const log =
-          lostResponse || crashAfterResponse
+          lostResponse || crashAfterResponse || mattermostLostResponse
             ? vi.spyOn(console, "error").mockImplementation(() => {})
             : undefined;
         const fixture = await startBindingHttpFixture(image, "SHADOW", { jira: true });
         let qa: Awaited<ReturnType<typeof startCorporateQaHost>> | undefined;
         let worker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
+        let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
         let jira: Awaited<ReturnType<typeof startJiraHttpFixture008>> | undefined;
         let restoreRecordCreated: (() => void) | undefined;
+        const mattermostPosts: { method: string | undefined; path: string | undefined; body: unknown }[] = [];
+        const mattermost = createServer((request, response) => {
+          void (async () => {
+            const observed = { method: request.method, path: request.url, body: undefined as unknown };
+            mattermostPosts.push(observed);
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk as Uint8Array));
+            observed.body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+            if (mattermostLostResponse) { response.destroy(); return; }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ id: "test-mattermost-post" }));
+          })().catch(() => response.destroy());
+        });
         const vault = createServer((request, response) => {
           response.setHeader("content-type", "application/json");
           if (request.method === "POST" && request.url === "/v1/auth/advosd/login") {
@@ -162,7 +192,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             response.end(
               JSON.stringify({
                 data: {
-                  data: { JIRA_TOKEN: "test-jira-token" },
+                  data: { JIRA_TOKEN: "test-jira-token", MATTERMOST_BOT_TOKEN: "test-mattermost-token" },
                   metadata: { version: 1, destroyed: false, deletion_time: "" },
                 },
               }),
@@ -177,6 +207,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             vault.listen(0, "127.0.0.1", resolve);
           });
           endpoints.vaultPort = (vault.address() as AddressInfo).port;
+          await new Promise<void>((resolve) => { mattermost.listen(0, "127.0.0.1", resolve); });
+          endpoints.mattermostPort = (mattermost.address() as AddressInfo).port;
           jira = await startJiraHttpFixture008(fixture.postgres.url);
           endpoints.jiraPort = Number(new URL(jira.origin).port);
           const source = fixture.source;
@@ -297,6 +329,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
             AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
             AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
+            ...(mattermostEnabled ? { AWP_DEV_MATTERMOST_ENABLED: "true" } : { AWP_DEV_MATTERMOST_ENABLED: undefined }),
           };
           await activateQaDemoCreateOnly(source, workspaceId, env);
           await publishGeneratedDevRuntime(source, env);
@@ -309,7 +342,15 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             binding.integrationBindingRef,
             draftOnboarding ? "DRAFT" : "PILOT_ACTIVE",
           );
-          const deployment = await publishGeneratedDevRuntime(source, env, binding);
+          let mm: Awaited<ReturnType<typeof publishDevMattermostConfiguration>> | undefined;
+          if (mattermostEnabled) {
+            await publishDevMattermostNetworkChain(source, env);
+            const evidence = await publishDevMattermostMembershipEvidence(source, env, {
+              workspaceId, projectId, channelId: "knqa7tsun7fht8stxzh6zifa9o",
+            });
+            mm = await publishDevMattermostConfiguration(source, env, evidence.ref);
+          }
+          const deployment = await publishGeneratedDevRuntime(source, env, binding, mm);
           const environment: Record<string, string | undefined> = {
             ...env,
             NODE_ENV: "test",
@@ -453,6 +494,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             });
             restoreRecordCreated = () => recordCreated.mockRestore();
           }
+          if (mattermostEnabled) {
+            secondWorker = await startCorporateWorkerHost();
+            expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
+          }
           const confirm = () =>
             controller.confirmDraft(
               requester,
@@ -462,6 +507,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               `qa-ui:${draft.draftId}`,
               response,
             );
+          expect(mattermostPosts).toHaveLength(0);
           const first = await confirm();
           const replay = await confirm();
           expect(replay.commandId).toBe(first.commandId);
@@ -571,6 +617,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               { timeout: 15_000, interval: 250 },
             );
             expect(await jira.createCalls()).toBe(1);
+            expect(mattermostPosts).toHaveLength(0);
             const issues = await jira.source.query(
               "SELECT fields FROM jira_mock_issues ORDER BY id",
             );
@@ -597,6 +644,43 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             { timeout: 30_000, interval: 500 },
           );
           expect(await jira.createCalls()).toBe(1);
+          if (mattermostEnabled) {
+            await vi.waitFor(() => expect(mattermostPosts).toHaveLength(1), { timeout: 30_000, interval: 250 });
+            expect(mattermostPosts[0]).toMatchObject({ method: "POST", path: "/api/v4/posts", body: {
+              channel_id: "knqa7tsun7fht8stxzh6zifa9o",
+              message: expect.stringMatching(/^Создана задача RNDB2C-[1-9][0-9]*: https:\/\/tasks\.sberdevices\.ru\/browse\/RNDB2C-[1-9][0-9]*$/u),
+            } });
+            const body = mattermostPosts[0]!.body as { message: string };
+            const match = /^Создана задача (RNDB2C-[1-9][0-9]*): https:\/\/tasks\.sberdevices\.ru\/browse\/(RNDB2C-[1-9][0-9]*)$/u.exec(body.message);
+            expect(match?.[1]).toBe(match?.[2]);
+            expect(body.message).not.toContain("DB worker end-to-end");
+            expect(JSON.stringify(body)).not.toMatch(/test-mattermost-token|test-jira-token|@/u);
+            if (mattermostLostResponse) {
+              let intentId = "";
+              await vi.waitFor(async () => {
+                const rows = await source.query("SELECT id,state FROM notification_intents WHERE workspace_id=$1 AND project_id=$2", [workspaceId, projectId]);
+                expect(rows).toHaveLength(1);
+                expect(rows[0].state).toBe("AMBIGUOUS");
+                intentId = rows[0].id;
+              }, { timeout: 75_000, interval: 500 });
+              await vi.waitFor(() => {
+                const lines = log!.mock.calls.filter(([message]) => typeof message === "string" && message.includes("code=MATTERMOST_DELIVERY_AMBIGUOUS "));
+                expect(lines).toEqual([[`code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=${match![1]}`]]);
+              }, { timeout: 10_000, interval: 250 });
+            }
+            await secondWorker?.close();
+            secondWorker = undefined;
+            await worker.close();
+            worker = await startCorporateWorkerHost();
+            secondWorker = await startCorporateWorkerHost();
+            expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
+            expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
+            expect((await confirm()).commandId).toBe(first.commandId);
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            expect(mattermostPosts).toHaveLength(1);
+          } else {
+            expect(mattermostPosts).toHaveLength(0);
+          }
           const issues = await jira.source.query("SELECT fields FROM jira_mock_issues ORDER BY id");
           expect(issues).toHaveLength(1);
           const fields = issues[0].fields as { labels: string[]; description: string };
@@ -622,6 +706,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             ).toEqual(cohortsBefore);
           }
         } finally {
+          await secondWorker?.close();
           await worker?.close();
           restoreRecordCreated?.();
           log?.mockRestore();
@@ -630,8 +715,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await new Promise<void>((resolve) => {
             vault.close(() => resolve());
           });
+          await new Promise<void>((resolve) => { mattermost.close(() => resolve()); });
           endpoints.jiraPort = 0;
           endpoints.vaultPort = 0;
+          endpoints.mattermostPort = 0;
           await fixture.close();
         }
       },

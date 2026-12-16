@@ -425,7 +425,11 @@ export async function publishDevRuntimeBundle(
           ...(devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })
             ? [{ ...expectedPolicy, connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "mattermost"),
               endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
-              networkPolicyRef: generateDevJiraNetworkPolicy(env).ref }] : []),
+              networkPolicyRef: generateDevJiraNetworkPolicy(env).ref },
+              { ...withoutJira, endpoints: withoutJira.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
+                networkPolicyRef: generateDevJiraNetworkPolicy(env).ref },
+              ...(legacyNetwork ? [{ ...withoutJira, endpoints: withoutJira.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
+                networkPolicyRef: legacyNetwork.ref }] : [])] : []),
         ];
         if (
           !samePolicy &&
