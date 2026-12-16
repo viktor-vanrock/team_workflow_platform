@@ -132,6 +132,23 @@ describe("corporate Mattermost worker", () => {
         message: "Создана задача RNDB2C-123: https://tasks.sberdevices.ru/browse/RNDB2C-123",
       }),
     );
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    post.mockRejectedValueOnce(new Error("token=secret email=user@example.com"));
+    await worker.dispatcher.run();
+    expect(await worker.commands.run()).toBe(0);
+    expect(log).not.toHaveBeenCalled();
+    const intentId = `notification:${"a".repeat(32)}`;
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "recoverExpired").mockResolvedValue([]);
+    vi.mocked(TypeOrmCommandDeliveryStore.prototype.load).mockResolvedValue({
+      ...command,
+      source: { notificationIntentId: intentId },
+      effectInvocationStartedAt: new Date(),
+    } as never);
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "fail").mockResolvedValue(command as never);
+    source.query.mockResolvedValueOnce([{ workspace_id: workspaceId, project_id: projectId, id: command.id }] as never);
+    expect(await worker.recovery.run()).toBe(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(`code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=RNDB2C-123`);
+    expect(post).toHaveBeenCalledTimes(2);
   });
   it("rejects missing actor authorization and non-dev profiles", () => {
     const source = { isInitialized: true };

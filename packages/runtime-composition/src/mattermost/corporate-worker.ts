@@ -235,7 +235,8 @@ export function createCorporateMattermostWorkerSteps(
           return 1;
         } catch {
           // After dispatch the outcome is uncertain; recovery never sends a second POST.
-          console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
+          if (!devMattermostEnabled(input.env ?? {}, command))
+            console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
           return 0;
         }
       },
