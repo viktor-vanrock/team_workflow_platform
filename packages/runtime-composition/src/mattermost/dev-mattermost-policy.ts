@@ -1,7 +1,17 @@
+import { createHash } from "node:crypto";
+
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 
 export const devMattermostChannelId = "knqa7tsun7fht8stxzh6zifa9o";
+export const devMattermostTeamId = "auo8bm3x37bytxx1e3temen9fe";
+export const devMattermostBotUserId = "19f3tquumty7f8k1tdo6wu845o";
+export const devMattermostBotUsername = "awp-bot";
 export const devMattermostCredentialField = "MATTERMOST_BOT_TOKEN";
+
+export function devMattermostCredentialIdentityFingerprint(): string {
+  const identity = ["mm.sberdevices.ru", devMattermostBotUserId, devMattermostTeamId].join("\n");
+  return `sha256:${createHash("sha256").update(identity, "utf8").digest("hex")}`;
+}
 
 export function devMattermostEnabled(
   env: Readonly<Record<string, string | undefined>>,

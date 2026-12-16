@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  devMattermostBotUserId,
+  devMattermostBotUsername,
   devMattermostChannelId,
   devMattermostCredentialField,
+  devMattermostCredentialIdentityFingerprint,
   devMattermostEnabled,
   devMattermostEndpoint,
+  devMattermostTeamId,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 
 const scope = {
@@ -39,5 +43,11 @@ describe("dev Mattermost policy", () => {
     });
     expect(devMattermostChannelId).toBe("knqa7tsun7fht8stxzh6zifa9o");
     expect(devMattermostCredentialField).toBe("MATTERMOST_BOT_TOKEN");
+    expect(devMattermostTeamId).toBe("auo8bm3x37bytxx1e3temen9fe");
+    expect(devMattermostBotUserId).toBe("19f3tquumty7f8k1tdo6wu845o");
+    expect(devMattermostBotUsername).toBe("awp-bot");
+    expect(devMattermostCredentialIdentityFingerprint()).toBe(
+      "sha256:825061641018dd1aff67734874257a6e752b1a80e0ddece3c08e08997025bc9b",
+    );
   });
 });
