@@ -9,14 +9,19 @@ export const devMattermostTeamId = devMattermostProfileIdentity.teamId;
 export const devMattermostBotUserId = devMattermostProfileIdentity.botUserId;
 export const devMattermostBotUsername = "awp-bot";
 export const devMattermostCredentialField = "MATTERMOST_BOT_TOKEN";
-export const devMattermostServerVersionRange: string | undefined = undefined;
+export const devMattermostServerVersionRange = ">=10.3.5 <11.0.0";
 export const devMattermostNotificationLimits = Object.freeze({
   channelKind: "PRIVATE" as const,
   classificationCeiling: "INTERNAL" as const,
+  audience: "QA_PROJECT_MEMBERS" as const,
   requestTimeoutMs: 10_000,
   maxAttempts: 1,
+  baseBackoffMs: 1,
+  maxBackoffMs: 1,
+  honorRetryAfter: true,
   maxRequestsPerMinute: 10,
   maxMessageCharacters: 512,
+  mentionMode: "NONE" as const,
   messageExpirySeconds: 900,
 });
 

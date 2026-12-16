@@ -48,14 +48,19 @@ describe("dev Mattermost policy", () => {
     expect(devMattermostTeamId).toBe("auo8bm3x37bytxx1e3temen9fe");
     expect(devMattermostBotUserId).toBe("19f3tquumty7f8k1tdo6wu845o");
     expect(devMattermostBotUsername).toBe("awp-bot");
-    expect(devMattermostServerVersionRange).toBeUndefined();
+    expect(devMattermostServerVersionRange).toBe(">=10.3.5 <11.0.0");
     expect(devMattermostNotificationLimits).toEqual({
       channelKind: "PRIVATE",
       classificationCeiling: "INTERNAL",
+      audience: "QA_PROJECT_MEMBERS",
       requestTimeoutMs: 10_000,
       maxAttempts: 1,
+      baseBackoffMs: 1,
+      maxBackoffMs: 1,
+      honorRetryAfter: true,
       maxRequestsPerMinute: 10,
       maxMessageCharacters: 512,
+      mentionMode: "NONE",
       messageExpirySeconds: 900,
     });
     expect(devMattermostCredentialIdentityFingerprint()).toBe(
