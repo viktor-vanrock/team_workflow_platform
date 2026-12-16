@@ -79,3 +79,36 @@ export function prepareDevJiraNotification(
     message: `Создана задача ${input.jiraKey}: ${input.jiraUrl}`,
   });
 }
+
+export function renderDevJiraNotification(
+  input: Readonly<{
+    env: Readonly<Record<string, string | undefined>>;
+    workspaceId: string;
+    projectId: string;
+    target: unknown;
+    variables: unknown;
+  }>,
+) {
+  if (!devMattermostEnabled(input.env, input)) throw new Error("DEV_MATTERMOST_SCOPE_DENIED");
+  const target = input.target;
+  if (
+    !target ||
+    typeof target !== "object" ||
+    Array.isArray(target) ||
+    Object.keys(target).sort().join(",") !== "kind,purpose" ||
+    (target as Record<string, unknown>).kind !== "PROJECT_CHANNEL" ||
+    (target as Record<string, unknown>).purpose !== "REQUEST_STATUS"
+  )
+    throw new Error("DEV_MATTERMOST_TARGET_DENIED");
+  try {
+    validateDevJiraNotificationVariables(input.variables);
+  } catch {
+    throw new Error("DEV_MATTERMOST_JIRA_REFERENCE_INVALID");
+  }
+  const variables = input.variables as { jiraIssueId: string; jiraKey: string; jiraUrl: string };
+  const prepared = prepareDevJiraNotification({ ...input, ...variables });
+  return Object.freeze({
+    ...prepared,
+    bytes: new TextEncoder().encode(JSON.stringify({ message: prepared.message, actions: [] })),
+  });
+}

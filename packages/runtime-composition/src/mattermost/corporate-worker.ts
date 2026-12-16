@@ -15,6 +15,8 @@ import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import type { CorporateWorkerCommandContext } from "../pilot/worker-command-context.ts";
 import { resolveCorporateMattermostChannel } from "./corporate-channel.ts";
+import { renderDevJiraNotification } from "./dev-jira-notification.ts";
+import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
 import { DurableMattermostNotificationLifecycle } from "./notification-worker.ts";
 
 export interface CorporateMattermostCommandAuthority {
@@ -41,6 +43,7 @@ export function createCorporateMattermostWorkerSteps(
     commands: CorporateWorkerCommandContext;
     authority: CorporateMattermostCommandAuthority;
     templates: CorporateMattermostTemplateAuthority;
+    env?: Readonly<Record<string, string | undefined>>;
   }>,
 ) {
   const deployment = input.environment.deployment;
@@ -111,6 +114,7 @@ export function createCorporateMattermostWorkerSteps(
       target: command.target as MessagingLogicalTarget,
       classificationKey: command.dataClassificationKey,
       profile,
+      ...(input.env ? { env: input.env } : {}),
     });
     return {
       channelId,
@@ -168,12 +172,23 @@ export function createCorporateMattermostWorkerSteps(
           const gate = await input.authority.revalidate(command);
           const { client, channelId } = await resolve(command);
           const payload = command.payload as Record<string, unknown>;
-          const rendered = renderMattermostNotification({
-            target: command.target as MessagingLogicalTarget,
-            template: String(payload.template ?? "DELIVERY_HEALTH") as
-              "QA_REQUEST_CONFIRMED" | "CANDIDATE_DISCOVERED" | "DELIVERY_HEALTH",
-            variables: (payload.variables ?? {}) as Record<string, unknown>,
-          });
+          const devDemo = devMattermostEnabled(input.env ?? {}, command);
+          if (devDemo && payload.template !== "DEV_JIRA_CREATED")
+            throw new Error("DEV_MATTERMOST_TEMPLATE_DENIED");
+          const rendered = devDemo
+            ? renderDevJiraNotification({
+                env: input.env ?? {},
+                workspaceId: command.workspaceId,
+                projectId: command.projectId,
+                target: command.target,
+                variables: payload.variables,
+              })
+            : renderMattermostNotification({
+                target: command.target as MessagingLogicalTarget,
+                template: String(payload.template ?? "DELIVERY_HEALTH") as
+                  "QA_REQUEST_CONFIRMED" | "CANDIDATE_DISCOVERED" | "DELIVERY_HEALTH",
+                variables: (payload.variables ?? {}) as Record<string, unknown>,
+              });
           const now = new Date();
           const dispatched = await delivery.markDispatched(
             scope,

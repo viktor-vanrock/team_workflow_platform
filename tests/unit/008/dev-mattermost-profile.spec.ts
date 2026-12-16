@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
+import { resolveCorporateMattermostChannel } from "../../../packages/runtime-composition/src/mattermost/corporate-channel.ts";
 import { generateDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-membership-evidence.mts";
 import { generateDevMattermostProfile } from "../../../tools/deploy/dev-mattermost-profile.mts";
 
@@ -85,5 +86,30 @@ describe("dev Mattermost profile generation", () => {
         ],
       }),
     ).toThrow("MATTERMOST_PROFILE_ACTIVE_ALIAS_CONFLICT");
+  });
+
+  it("routes only the fixed dev channel with all opt-in flags", () => {
+    const profile = generateDevMattermostProfile(input);
+    const request = {
+      env,
+      ...scope,
+      target: { kind: "PROJECT_CHANNEL" as const, purpose: "REQUEST_STATUS" },
+      classificationKey: "INTERNAL",
+      profile,
+    };
+    expect(resolveCorporateMattermostChannel(request)).toBe(scope.channelId);
+    for (const flag of Object.keys(env))
+      expect(() =>
+        resolveCorporateMattermostChannel({ ...request, env: { ...env, [flag]: undefined } }),
+      ).toThrow("MATTERMOST_CORPORATE_TEMPLATE_REQUIRED");
+    expect(() =>
+      resolveCorporateMattermostChannel({
+        ...request,
+        profile: {
+          ...profile,
+          channelBindings: [{ ...profile.channelBindings[0]!, channelId: "other" }],
+        },
+      }),
+    ).toThrow("MATTERMOST_CORPORATE_CHANNEL_INVALID");
   });
 });

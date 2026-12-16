@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   devJiraNotificationVariablesSchemaRef,
   prepareDevJiraNotification,
+  renderDevJiraNotification,
   validateDevJiraNotificationVariables,
 } from "../../../packages/runtime-composition/src/mattermost/dev-jira-notification.ts";
 
@@ -79,5 +80,39 @@ describe("dev Jira notification", () => {
     expect(() =>
       validateDevJiraNotificationVariables({ ...value, jiraUrl: "https://other/" }),
     ).toThrow();
+  });
+
+  it("renders only the checked issue and URL for the project-channel target", () => {
+    const variables = {
+      schemaVersion: 1,
+      jiraIssueId: input.jiraIssueId,
+      jiraKey: input.jiraKey,
+      jiraUrl: input.jiraUrl,
+    };
+    const request = {
+      ...input,
+      target: { kind: "PROJECT_CHANNEL", purpose: "REQUEST_STATUS" },
+      variables,
+    };
+    const rendered = renderDevJiraNotification(request);
+    expect(JSON.parse(new TextDecoder().decode(rendered.bytes))).toEqual({
+      message: "Создана задача RNDB2C-123: https://tasks.sberdevices.ru/browse/RNDB2C-123",
+      actions: [],
+    });
+    expect(() => renderDevJiraNotification({ ...request, env: {} })).toThrow(
+      "DEV_MATTERMOST_SCOPE_DENIED",
+    );
+    expect(() => renderDevJiraNotification({ ...request, target: { kind: "DIRECT" } })).toThrow(
+      "DEV_MATTERMOST_TARGET_DENIED",
+    );
+    expect(() =>
+      renderDevJiraNotification({ ...request, variables: { ...variables, title: "secret" } }),
+    ).toThrow("DEV_MATTERMOST_JIRA_REFERENCE_INVALID");
+    expect(() =>
+      renderDevJiraNotification({
+        ...request,
+        variables: { ...variables, jiraUrl: "https://tasks.sberdevices.ru/browse/RNDB2C-124" },
+      }),
+    ).toThrow("DEV_MATTERMOST_JIRA_REFERENCE_INVALID");
   });
 });
