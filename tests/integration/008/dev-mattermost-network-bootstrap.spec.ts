@@ -81,6 +81,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const after = await snapshot();
           expect(after).toHaveLength(2);
           expect(after[0]).toEqual(before[0]);
+          expect(after[0].semantic_body.document.deadlineMs).toBe(5000);
+          expect(after[1].semantic_body.document.deadlineMs).toBe(10_000);
           expect(after[1].semantic_body.document.endpoints).toContainEqual({
             origin: "https://mm.sberdevices.ru",
             addressRanges: ["172.20.10.109/32"],

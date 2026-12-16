@@ -25,6 +25,7 @@ export function generateDevMattermostNetworkPolicy(env: NodeJS.ProcessEnv) {
   const previous = generateDevJiraNetworkPolicy(env);
   const document = {
     ...previous.document,
+    deadlineMs: 10_000,
     endpoints: [...previous.document.endpoints, devMattermostEndpoint()],
   };
   return {
