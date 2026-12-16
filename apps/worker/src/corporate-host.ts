@@ -129,7 +129,7 @@ async function startCorporateDevWorkerHost(
         policyValidation,
       ).load(deployment, AbortSignal.timeout(5000));
       markStep("binding");
-      await assertDevJiraBinding(source, deployment, approved.publications);
+      await assertDevJiraBinding(source, deployment, approved.publications, process.env);
       const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY");
       const tokens = identity?.document.tokens as
         { issuer?: unknown; audience?: unknown } | undefined;
