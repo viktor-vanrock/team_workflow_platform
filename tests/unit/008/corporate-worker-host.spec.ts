@@ -5,6 +5,24 @@ import * as standardHost from "../../../apps/worker/src/corporate-host-standard.
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 
 describe("corporate worker host", () => {
+  it("logs the step and a safe error class for an unexpected dev startup failure", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.stubEnv("AWP_DEV_WORKER_CONFIG_SOURCE", "DB");
+    const source = { isInitialized: false, initialize: async () => { throw new TypeError("secret@example.com"); } };
+    vi.spyOn(runtime, "prepareDevQaDatabase").mockReturnValue({ source, assertUnchanged: () => undefined } as never);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(startCorporateWorkerHost()).rejects.toThrow("CORPORATE_WORKER_DEV_STARTUP_FAILED");
+      expect(log).toHaveBeenCalledWith("worker.startup.step=database_connect");
+      expect(errorLog).toHaveBeenCalledWith("CORPORATE_WORKER_DEV_STARTUP_FAILED step=database_connect errorClass=TypeError");
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("secret@example.com");
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
   it("rejects local, production or incomplete configuration before opening the database", async () => {
     const load = vi.spyOn(runtime, "loadEnvironment");
     const source = vi.spyOn(runtime, "createWorkspaceInstallationDataSource");

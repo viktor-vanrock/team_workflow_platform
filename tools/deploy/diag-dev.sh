@@ -21,7 +21,7 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
-      } else if (match($0, /^DEV_PILOT_COHORT_MEMBER_DENIED$/)) {
+      } else if (match($0, /(CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_[A-Z_]+|worker\.startup\.step=[a-z_]+|framework\.error)( step=[a-z_]+ errorClass=[A-Za-z]+)?/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"reasonCode"[[:space:]]*:[[:space:]]*"[A-Z0-9_]+"/)) {
         print substr($0, RSTART, RLENGTH)
@@ -65,11 +65,17 @@ for pod in $pods; do
     echo "--- $pod / $container: previous ---"
     oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 2>&1 | safe_logs || true
   done
-  echo "--- $pod: last 50 matching current log lines ---"
-  oc -n "$namespace" logs "$pod" --all-containers=true --tail=200 --timestamps=true 2>&1 \
-    | mask_sensitive_lines \
-    | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus' \
-    | tail -n 50 || true
+  for container in $containers; do
+    for log_kind in current previous; do
+      echo "--- $pod / $container: last 50 matching $log_kind log lines ---"
+      previous=
+      [ "$log_kind" = previous ] && previous=--previous
+      oc -n "$namespace" logs "$pod" -c "$container" $previous --tail=200 --timestamps=true 2>&1 \
+        | mask_sensitive_lines \
+        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|framework\.error' \
+        | tail -n 50 || true
+    done
+  done
 done
 
 echo '=== Exec permissions ==='

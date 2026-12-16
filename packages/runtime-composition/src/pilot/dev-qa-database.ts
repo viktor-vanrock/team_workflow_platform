@@ -60,7 +60,7 @@ export function prepareDevQaDatabase(
   const tls = env.AWP_WORKSPACE_DATABASE_TLS ?? "verify-full";
   const caPath = env.AWP_WORKSPACE_DATABASE_CA_PATH;
   const ca = caPath && tls !== "disable" ? readFileSync(caPath, "utf8") : undefined;
-  const source = createWorkspaceInstallationDataSource(snapshot);
+  const source = createWorkspaceInstallationDataSource(snapshot, component === "worker" ? 30_000 : undefined);
   return {
     source,
     assertUnchanged(current: NodeJS.ProcessEnv): void {

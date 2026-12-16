@@ -67,6 +67,11 @@ describe("dev QA database boundary", () => {
   it("limits DB-backed worker mode to both dev flags and the DB source", async () => {
     const workerEnv = { ...env, AWP_QA_WITHOUT_PROVIDERS_DEV: undefined, AWP_DEV_WORKER_CONFIG_SOURCE: "DB" };
     const prepared = prepareDevQaDatabase(workerEnv, "worker");
+    expect(prepared.source.options).toMatchObject({
+      connectTimeoutMS: 30_000,
+      extra: { statement_timeout: 30_000, query_timeout: 30_000 },
+    });
+    expect(prepareDevQaDatabase(env).source.options).not.toHaveProperty("connectTimeoutMS");
     expect(() => prepared.assertUnchanged(workerEnv)).not.toThrow();
     for (const patch of [
       { AWP_ENVIRONMENT: "PLATFORM_PROD" },

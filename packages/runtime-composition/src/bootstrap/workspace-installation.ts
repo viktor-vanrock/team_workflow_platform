@@ -33,7 +33,7 @@ export function loadWorkspaceInstallationConfig(env = process.env): WorkspaceIns
     throw new Error("WORKSPACE_CORPORATE_CONFIGURATION_REQUIRED");
   return value;
 }
-export function createWorkspaceInstallationDataSource(env = process.env): DataSource {
+export function createWorkspaceInstallationDataSource(env = process.env, databaseTimeoutMs?: number): DataSource {
   if (env.AWP_WORKSPACE_DATABASE_URL && env.AWP_WORKSPACE_DATABASE_URL_FILE)
     throw new Error("WORKSPACE_DATABASE_CONFIGURATION_CONFLICT");
   const url = env.AWP_WORKSPACE_DATABASE_URL ?? read(env.AWP_WORKSPACE_DATABASE_URL_FILE);
@@ -53,6 +53,10 @@ export function createWorkspaceInstallationDataSource(env = process.env): DataSo
     migrationsRun: false,
     synchronize: false,
     logging: false,
+    ...(databaseTimeoutMs === undefined ? {} : {
+      connectTimeoutMS: databaseTimeoutMs,
+      extra: { statement_timeout: databaseTimeoutMs, query_timeout: databaseTimeoutMs },
+    }),
     ssl:
       env.AWP_WORKSPACE_DATABASE_TLS === "disable"
         ? false
