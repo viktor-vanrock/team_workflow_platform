@@ -44,15 +44,25 @@ import { bootstrapWorker } from "./main.ts";
 export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {}) {
   const policyValidation = { component: "worker" as const, env: process.env };
   if (!devJiraOnlyWorker(policyValidation)) return await startCorporateWorkerHostStandard(ports);
+  let step = "database_connect";
+  const markStep = (value: string) => {
+    step = value;
+    console.log(`worker.startup.step=${value}`);
+  };
   try {
-    return await startCorporateDevWorkerHost(ports);
+    return await startCorporateDevWorkerHost(ports, markStep);
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const codes: Record<string, string> = {
       DEV_PILOT_FENCE_SCOPE_DENIED: "CORPORATE_WORKER_DEV_FENCE_SCOPE_DENIED",
       DEV_PILOT_FENCE_RUNTIME_DENIED: "CORPORATE_WORKER_DEV_FENCE_RUNTIME_DENIED",
       DEV_PILOT_FENCE_DEPLOYMENT_DENIED: "CORPORATE_WORKER_DEV_FENCE_DEPLOYMENT_DENIED",
-      DEV_PILOT_FENCE_COHORT_DENIED: "CORPORATE_WORKER_DEV_FENCE_COHORT_DENIED",
+      DEV_PILOT_FENCE_COHORT_NOT_FOUND: "CORPORATE_WORKER_DEV_FENCE_COHORT_NOT_FOUND",
+      DEV_PILOT_FENCE_COHORT_PROOF_INVALID: "CORPORATE_WORKER_DEV_FENCE_COHORT_PROOF_INVALID",
+      DEV_PILOT_FENCE_COHORT_EXPIRED: "CORPORATE_WORKER_DEV_FENCE_COHORT_EXPIRED",
+      DEV_PILOT_FENCE_COHORT_CONTENT_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_COHORT_CONTENT_MISMATCH",
+      DEV_PILOT_FENCE_ONBOARDING_NOT_ACTIVE: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_NOT_ACTIVE",
+      DEV_PILOT_FENCE_ONBOARDING_PIN_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_PIN_MISMATCH",
       DEV_PILOT_FENCE_MEMBER_DENIED: "CORPORATE_WORKER_DEV_FENCE_MEMBER_DENIED",
       DEV_PILOT_FENCE_CONFLICT: "CORPORATE_WORKER_DEV_FENCE_CONFLICT",
       DEV_PILOT_FENCE_SERVICE_DENIED: "CORPORATE_WORKER_DEV_FENCE_SERVICE_DENIED",
@@ -68,14 +78,34 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       CORPORATE_QA_DATABASE_URL_MISMATCH: "CORPORATE_WORKER_DEV_DATABASE_INVALID",
     };
     const code = codes[message] ?? "CORPORATE_WORKER_DEV_STARTUP_FAILED";
-    console.error(code);
+    const errorClass =
+      error instanceof Error &&
+      [
+        "Error",
+        "TypeError",
+        "RangeError",
+        "AggregateError",
+        "QueryFailedError",
+        "DatabaseError",
+      ].includes(error.constructor.name)
+        ? error.constructor.name
+        : "UnknownError";
+    console.error(
+      code === "CORPORATE_WORKER_DEV_STARTUP_FAILED"
+        ? `${code} step=${step} errorClass=${errorClass}`
+        : code,
+    );
     throw new Error(code);
   }
 }
 
-async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
+async function startCorporateDevWorkerHost(
+  ports: CorporateWorkerPorts,
+  markStep: (step: string) => void,
+) {
   const policyValidation = { component: "worker" as const, env: process.env };
   const devMode = true;
+  markStep("database_connect");
   const prepared = devMode ? prepareDevQaDatabase(process.env, "worker") : undefined;
   const source = prepared?.source ?? createWorkspaceInstallationDataSource();
   let telemetry: TelemetryRuntime | undefined;
@@ -84,6 +114,7 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
     let approved;
     if (prepared) {
       await source.initialize();
+      markStep("deployment");
       const deployment = await loadDevQaDeployment(
         source,
         { workspaceId: devQaWorkspaceId, projectId: devQaProjectId },
@@ -97,6 +128,7 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
         5000,
         policyValidation,
       ).load(deployment, AbortSignal.timeout(5000));
+      markStep("binding");
       await assertDevJiraBinding(source, deployment, approved.publications);
       const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY");
       const tokens = identity?.document.tokens as
@@ -143,6 +175,7 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
       ? readFileSync(process.env.AWP_CORPORATE_CA_PATH, "utf8")
       : undefined;
     const network = new PinnedNetworkTransport(policy, ca ? { tls: { ca } } : {});
+    markStep("vault_config");
     const vaultConfig = devMode
       ? parseCorporateVaultConfig(
           await generateDevCorporateVaultConfig(source, deploymentPolicy, process.env, "worker"),
@@ -231,38 +264,44 @@ async function startCorporateDevWorkerHost(ports: CorporateWorkerPorts) {
         shutdown: async () => await (shutdown ??= underlying.shutdown()),
       };
     }
-    const app = await bootstrapWorker(telemetry, {
-      source,
-      composition,
-      ...(devMode ? { environment } : {}),
-      contributions: ({ connectors: factories, deployment }) => {
-        const fences = new PublishedPilotFence(
-          source,
-          deploymentPolicy.workspaceId,
-          deploymentPolicy.projectIds,
-        );
-        const effectGuard = new PilotEffectGuard(
-          new TypeOrmProjectEffectGuard(source),
-          fences,
-          deployment.instanceId,
-          Date.now,
-          deployment,
-        );
-        liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
-        return createCorporateWorkerContributions({
-          source,
-          environment,
-          grants: vaultConfig.connectors.map(({ grant }) => grant),
-          factories,
-          commands,
-          connectorAuthority: connectors.authority,
-          fences,
-          effectGuard,
-          allowValidatedIncomplete: process.env.AWP_GITLAB_VALIDATED_INCOMPLETE === "true",
-          ports,
-        });
+    const app = await bootstrapWorker(
+      telemetry,
+      {
+        source,
+        composition,
+        ...(devMode ? { environment } : {}),
+        contributions: ({ connectors: factories, deployment }) => {
+          const fences = new PublishedPilotFence(
+            source,
+            deploymentPolicy.workspaceId,
+            deploymentPolicy.projectIds,
+            "qa.request.confirm",
+            policyValidation,
+          );
+          const effectGuard = new PilotEffectGuard(
+            new TypeOrmProjectEffectGuard(source),
+            fences,
+            deployment.instanceId,
+            Date.now,
+            deployment,
+          );
+          liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
+          return createCorporateWorkerContributions({
+            source,
+            environment,
+            grants: vaultConfig.connectors.map(({ grant }) => grant),
+            factories,
+            commands,
+            connectorAuthority: connectors.authority,
+            fences,
+            effectGuard,
+            allowValidatedIncomplete: process.env.AWP_GITLAB_VALIDATED_INCOMPLETE === "true",
+            ports,
+          });
+        },
       },
-    });
+      markStep,
+    );
     console.log(
       `source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`,
     );

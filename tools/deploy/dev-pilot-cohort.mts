@@ -12,6 +12,7 @@ import {
   TypeOrmCorporateScopedAccessRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
+import { matchesDevOnboardingPin } from "../../packages/runtime-composition/src/pilot/dev-onboarding-pin.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,
@@ -120,6 +121,8 @@ export async function publishDevPilotCohort(
     onboardingBody.operationalState !== current.current_operational_state
   )
     throw new Error("DEV_PILOT_COHORT_ONBOARDING_UNAVAILABLE");
+  if (current.current_operational_state !== "ACTIVE")
+    throw new Error("DEV_PILOT_COHORT_ONBOARDING_UNAVAILABLE");
   const cohortBody = {
     schema: "urn:awp:demo:pilot-cohort:v1",
     cohortId: demoCohortId,
@@ -154,13 +157,36 @@ export async function publishDevPilotCohort(
   }[];
   if (existing.length) {
     const row = existing[0]!;
+    const existingBody = row.semantic_body.body as unknown as {
+      projects?: {
+        workspaceId: string;
+        projectId: string;
+        onboardingRef: Parameters<typeof matchesDevOnboardingPin>[2];
+      }[];
+    };
+    const existingProject =
+      Array.isArray(existingBody?.projects) && existingBody.projects.length === 1
+        ? existingBody.projects[0]
+        : undefined;
     if (
       existing.length !== 1 ||
       row.record_id !== demoCohortId ||
       row.current_version !== 1 ||
       pilotContentHash(row.semantic_body) !== row.current_hash ||
       row.semantic_body.actorRef !== actor.id ||
-      pilotContentHash(row.semantic_body.body) !== pilotContentHash(cohort)
+      !existingProject ||
+      existingProject.workspaceId !== scope.workspaceId ||
+      existingProject.projectId !== scope.projectId ||
+      !(await matchesDevOnboardingPin(manager, scope, existingProject.onboardingRef, input.env)) ||
+      pilotContentHash(row.semantic_body.body) !==
+        pilotContentHash({
+          ...cohortBody,
+          projects: [{ ...scope, onboardingRef: existingProject.onboardingRef }],
+          contentHash: pilotContentHash({
+            ...cohortBody,
+            projects: [{ ...scope, onboardingRef: existingProject.onboardingRef }],
+          }),
+        })
     )
       throw new Error("DEV_PILOT_COHORT_CONFLICT");
     const proofs = (await manager.query(

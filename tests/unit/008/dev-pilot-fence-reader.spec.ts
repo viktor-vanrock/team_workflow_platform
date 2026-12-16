@@ -95,7 +95,7 @@ function proof(row: typeof cohortRow) {
     identity_subject: "dev-runtime-configuration",
   };
 }
-function fixture() {
+function fixture(stage = "PILOT_ACTIVE") {
   const query = vi.fn(async (sql: string, args: string[]) => {
     if (sql.includes("h.kind='FENCE'")) return [fenceRow];
     if (sql.includes("h.kind='COHORT'")) return [cohortRow];
@@ -109,7 +109,7 @@ function fixture() {
           revision_id: revisionId,
           current_version: 1,
           content_hash: onboardingHash,
-          semantic_body: { ...onboardingBody, contentHash: onboardingHash },
+          semantic_body: { ...onboardingBody, stage, contentHash: onboardingHash },
         },
       ];
     throw new Error("unexpected query");
@@ -120,6 +120,87 @@ function fixture() {
 }
 afterEach(() => vi.unstubAllEnvs());
 describe("dev pilot fence SERVICE proof", () => {
+  it("accepts a newer verified dev-worker onboarding while the standard reader rejects it", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const next = { ...onboardingBody, version: 2, revisionId: deploymentId, stage: "VALIDATING" };
+    const nextHash = pilotContentHash(next);
+    const query = vi.fn(async (sql: string, args: string[]) => {
+      if (sql.includes("h.kind='FENCE'")) return [fenceRow];
+      if (sql.includes("h.kind='COHORT'")) return [cohortRow];
+      if (sql.includes("FROM platform_actions")) return [];
+      if (sql.includes("FROM approvals ap"))
+        return [proof(args[2] === cohortRow.semantic_body.correlationId ? cohortRow : fenceRow)];
+      if (sql.includes("p.revision_id AS pinned_id"))
+        return [
+          {
+            onboarding_id: onboardingId,
+            current_version: 2,
+            current_stage: "VALIDATING",
+            current_operational_state: "ACTIVE",
+            revision_id: deploymentId,
+            content_hash: nextHash,
+            semantic_body: { ...next, contentHash: nextHash },
+            pinned_id: revisionId,
+            pinned_version: 1,
+            pinned_hash: onboardingHash,
+            pinned_body: { ...onboardingBody, contentHash: onboardingHash },
+          },
+        ];
+      if (sql.includes("FROM project_onboarding_headers"))
+        return [
+          {
+            onboarding_id: onboardingId,
+            revision_id: deploymentId,
+            current_version: 2,
+            content_hash: nextHash,
+            semantic_body: { ...next, contentHash: nextHash },
+          },
+        ];
+      throw new Error("unexpected query");
+    });
+    const source = { isInitialized: true, query } as never;
+    const flags = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+    const worker = new PublishedPilotFence(
+      source,
+      scope.workspaceId,
+      [scope.projectId],
+      "qa.request.confirm",
+      { component: "worker", env: flags },
+    );
+    expect(await worker.current(scope)).toMatchObject({ runtimeInstanceId: instanceId });
+    const api = new PublishedPilotFence(
+      source,
+      scope.workspaceId,
+      [scope.projectId],
+      "qa.request.confirm",
+      { component: "api", env: flags },
+    );
+    expect(await api.current(scope)).toMatchObject({ runtimeInstanceId: instanceId });
+    for (const deniedFlags of [
+      { ...flags, AWP_ENVIRONMENT: "PROD" },
+      { ...flags, AWP_SUPERADMIN_ENVIRONMENT: "prod" },
+    ]) {
+      const denied = new PublishedPilotFence(
+        source,
+        scope.workspaceId,
+        [scope.projectId],
+        "qa.request.confirm",
+        { component: "api", env: deniedFlags },
+      );
+      expect(await denied.current(scope)).toBeUndefined();
+    }
+    expect(
+      await api.current({ ...scope, projectId: "00000000-0000-4000-8000-000000000099" }),
+    ).toBeUndefined();
+    const standard = new PublishedPilotFence(source, scope.workspaceId, [scope.projectId]);
+    expect(await standard.current(scope)).toBeUndefined();
+  });
+  it("does not relax the stage for a reader without the worker-only option", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    expect(await fixture("DRAFT").current(scope)).toBeUndefined();
+  });
   it("loads the independently proven cohort and fence only under both dev flags", async () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");

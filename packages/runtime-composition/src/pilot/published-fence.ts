@@ -26,6 +26,8 @@ import {
   pilotFenceCohortRecord,
 } from "./fence-action.ts";
 import { matchesPilotOnboardingPin } from "./onboarding-pin.ts";
+import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
+import { devJiraOnlyWorker } from "./deployment-config.ts";
 
 /** V1 body of an immutable FENCE pilot record. Its own ref is the record's hash. */
 export interface PublishedPilotFenceV1 {
@@ -69,6 +71,10 @@ export class PublishedPilotFence implements PilotFencePort {
     private readonly workspaceId: string,
     private readonly projectIds: readonly string[],
     private readonly permission = "qa.request.confirm",
+    private readonly devAdmission?: Readonly<{
+      component: "worker" | "api";
+      env: NodeJS.ProcessEnv;
+    }>,
   ) {
     if (
       !source.isInitialized ||
@@ -79,6 +85,14 @@ export class PublishedPilotFence implements PilotFencePort {
     )
       fail();
     this.#access = new TypeOrmCorporateScopedAccessRepository(source);
+  }
+
+  private isDevAdmission(scope: ProjectScope): boolean {
+    return (
+      !!this.devAdmission &&
+      devPilotScope(scope, this.devAdmission.env) &&
+      (this.devAdmission.component === "api" || devJiraOnlyWorker(this.devAdmission))
+    );
   }
 
   async current(scope: ProjectScope): Promise<PilotFenceSnapshot | undefined> {
@@ -250,12 +264,12 @@ export class PublishedPilotFence implements PilotFencePort {
       (value) => value.projectId === scope.projectId,
     )!;
     assertExactRevisionRef(project.onboardingRef);
+    const devOnboarding = demoProof && this.isDevAdmission(scope);
     const heads = (await this.source.query(
       `SELECT h.onboarding_id,h.current_version,r.revision_id,r.content_hash,r.semantic_body
        FROM project_onboarding_headers h JOIN project_onboarding_revisions r
        ON (r.workspace_id,r.project_id,r.onboarding_id,r.version)=(h.workspace_id,h.project_id,h.onboarding_id,h.current_version)
-       WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.current_stage='PILOT_ACTIVE'
-         AND h.current_operational_state='ACTIVE'`,
+       WHERE h.workspace_id=$1 AND h.project_id=$2${devOnboarding ? "" : " AND h.current_stage='PILOT_ACTIVE' AND h.current_operational_state='ACTIVE'"}`,
       [scope.workspaceId, scope.projectId],
     )) as readonly {
       onboarding_id: string;
@@ -275,19 +289,21 @@ export class PublishedPilotFence implements PilotFencePort {
       onboarding.version !== head.current_version ||
       onboarding.revisionId !== head.revision_id ||
       onboarding.onboardingId !== head.onboarding_id ||
-      onboarding.stage !== "PILOT_ACTIVE" ||
+      (!devOnboarding && onboarding.stage !== "PILOT_ACTIVE") ||
       onboarding.operationalState !== "ACTIVE"
     )
       return undefined;
     const { contentHash: onboardingHash, ...onboardingBody } = onboarding;
     if (pilotContentHash(onboardingBody) !== onboardingHash) return undefined;
     if (
-      !(await matchesPilotOnboardingPin(
-        this.source,
-        scope,
-        project.onboardingRef,
-        onboarding as unknown as Parameters<typeof matchesPilotOnboardingPin>[3],
-      ))
+      !(await (devOnboarding
+        ? matchesDevOnboardingPin(this.source, scope, project.onboardingRef, this.devAdmission!.env)
+        : matchesPilotOnboardingPin(
+            this.source,
+            scope,
+            project.onboardingRef,
+            onboarding as unknown as Parameters<typeof matchesPilotOnboardingPin>[3],
+          )))
     )
       return undefined;
     const startsAt = new Date(
@@ -340,7 +356,7 @@ export class PublishedPilotFence implements PilotFencePort {
         workspace?.state !== "ACTIVE" ||
         project?.state !== "ACTIVE" ||
         onboarding.length !== 1 ||
-        onboarding[0]!.current_stage !== "PILOT_ACTIVE" ||
+        (!this.isDevAdmission(scope) && onboarding[0]!.current_stage !== "PILOT_ACTIVE") ||
         onboarding[0]!.current_operational_state !== "ACTIVE"
       )
         return false;

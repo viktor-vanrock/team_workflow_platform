@@ -421,6 +421,8 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
           qaSource,
           environment.deployment!.workspaceId,
           environment.deployment!.projectIds,
+          "qa.request.confirm",
+          { component: "api", env: process.env },
         );
         const sessionFences = new PublishedPilotFence(
           qaSource,

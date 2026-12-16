@@ -42,6 +42,7 @@ export interface PilotNonLocalWorkerEntrypoint {
 export async function bootstrapWorker(
   approvedTelemetry?: TelemetryRuntime,
   nonLocal?: PilotNonLocalWorkerEntrypoint,
+  startupStep?: (step: string) => void,
 ): Promise<Awaited<ReturnType<typeof NestFactory.create>>> {
   if (nonLocal?.environment && !devJiraOnlyWorker({ component: "worker", env: process.env }))
     throw new Error("CORPORATE_WORKER_DEV_ENVIRONMENT_DENIED");
@@ -87,10 +88,12 @@ export async function bootstrapWorker(
       QaLocalWorkerAppModule,
     } = await import("./app.module.ts");
     if (corporate) {
+      startupStep?.("network_dns");
       await corporate.deployment.start();
       if (devJiraOnlyWorker({ component: "worker", env: process.env }))
-        await publishDevWorkerFence(nonLocal!.source, corporate.deployment);
+        await publishDevWorkerFence(nonLocal!.source, corporate.deployment, process.env, startupStep);
     }
+    startupStep?.("nest_init");
     const module = corporate
       ? PilotNonLocalWorkerAppModule.register(
           nonLocal!.source,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
-import { pilotContentHash,type PilotRecord } from "@awp/platform-core";
+import { pilotContentHash, type PilotRecord } from "@awp/platform-core";
 import { PilotRepository } from "@awp/platform-persistence-typeorm";
 
 import { devJiraOnlyWorker } from "./deployment-config.ts";
@@ -14,7 +14,7 @@ import {
   devPilotServiceProofSchema,
   verifyDevPilotServiceProof,
 } from "./dev-pilot-proof.ts";
-import { matchesPilotOnboardingPin } from "./onboarding-pin.ts";
+import { matchesDevOnboardingPin } from "./dev-onboarding-pin.ts";
 import { PublishedPilotFence } from "./published-fence.ts";
 import { assertDeploymentStartupBinding, type DeploymentStartup } from "./startup.ts";
 
@@ -34,6 +34,7 @@ export async function publishDevWorkerFence(
   source: DataSource,
   startup: DeploymentStartup,
   env: NodeJS.ProcessEnv = process.env,
+  startupStep?: (step: string) => void,
 ): Promise<void> {
   const policy = startup.policy;
   const scope = { workspaceId: policy.workspaceId, projectId: policy.projectIds[0] ?? "" };
@@ -82,27 +83,31 @@ export async function publishDevWorkerFence(
       version: deployed.current_version,
       contentHash: deployed.current_hash as `sha256:${string}`,
     };
+    startupStep?.("cohort");
     const cohorts = await read("COHORT"),
       cohortRow = cohorts[0];
-    if (
-      cohorts.length !== 1 ||
-      !cohortRow ||
-      !(await verifyDevPilotServiceProof(manager, decode(cohortRow), env))
-    )
-      throw new Error("DEV_PILOT_FENCE_COHORT_DENIED");
+    if (!cohortRow) throw new Error("DEV_PILOT_FENCE_COHORT_NOT_FOUND");
+    if (cohorts.length !== 1) throw new Error("DEV_PILOT_FENCE_COHORT_CONTENT_MISMATCH");
+    if (!(await verifyDevPilotServiceProof(manager, decode(cohortRow), env)))
+      throw new Error("DEV_PILOT_FENCE_COHORT_PROOF_INVALID");
     const cohort = cohortRow.semantic_body.body as Record<string, unknown>;
     if (
+      !cohort ||
+      typeof cohort !== "object" ||
       cohort.schema !== "urn:awp:demo:pilot-cohort:v1" ||
       cohort.cohortId !== devPilotCohortId ||
       cohort.version !== 1 ||
       cohort.state !== "CURRENT" ||
+      !Array.isArray(cohort.userIds) ||
       pilotContentHash(cohort.userIds) !== pilotContentHash([devPilotPrincipalId]) ||
       !Array.isArray(cohort.projects) ||
       cohort.projects.length !== 1 ||
+      !cohort.projects[0] ||
+      typeof cohort.projects[0] !== "object" ||
       (cohort.projects[0] as Record<string, unknown>).workspaceId !== scope.workspaceId ||
       (cohort.projects[0] as Record<string, unknown>).projectId !== scope.projectId
     )
-      throw new Error("DEV_PILOT_FENCE_COHORT_DENIED");
+      throw new Error("DEV_PILOT_FENCE_COHORT_CONTENT_MISMATCH");
     const { contentHash: cohortHash, ...cohortBody } = cohort;
     if (
       pilotContentHash(cohortBody) !== cohortHash ||
@@ -110,42 +115,48 @@ export async function publishDevWorkerFence(
       typeof cohort.endAt !== "string" ||
       !Number.isFinite(Date.parse(cohort.startAt)) ||
       !Number.isFinite(Date.parse(cohort.endAt)) ||
-      Date.parse(cohort.startAt) > Date.now() ||
-      Date.parse(cohort.endAt) <= Date.now()
+      Date.parse(cohort.startAt) >= Date.parse(cohort.endAt)
     )
-      throw new Error("DEV_PILOT_FENCE_COHORT_DENIED");
+      throw new Error("DEV_PILOT_FENCE_COHORT_CONTENT_MISMATCH");
+    if (
+      Date.parse(cohort.startAt as string) > Date.now() ||
+      Date.parse(cohort.endAt as string) <= Date.now()
+    )
+      throw new Error("DEV_PILOT_FENCE_COHORT_EXPIRED");
     const onboarding = (await manager.query(
       `SELECT r.semantic_body FROM project_onboarding_headers h JOIN project_onboarding_revisions r
        ON (r.workspace_id,r.project_id,r.onboarding_id,r.version)=(h.workspace_id,h.project_id,h.onboarding_id,h.current_version)
-       WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.current_stage='PILOT_ACTIVE' AND h.current_operational_state='ACTIVE' FOR SHARE OF h,r`,
+       WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.current_operational_state='ACTIVE' FOR SHARE OF h,r`,
       [scope.workspaceId, scope.projectId],
-    )) as { semantic_body: Parameters<typeof matchesPilotOnboardingPin>[3] }[];
+    )) as { semantic_body: unknown }[];
     const pin = (
-      cohort.projects[0] as { onboardingRef: Parameters<typeof matchesPilotOnboardingPin>[2] }
+      cohort.projects[0] as { onboardingRef: Parameters<typeof matchesDevOnboardingPin>[2] }
     ).onboardingRef;
-    if (
-      onboarding.length !== 1 ||
-      !(await matchesPilotOnboardingPin(manager, scope, pin, onboarding[0]!.semantic_body))
-    )
-      throw new Error("DEV_PILOT_FENCE_COHORT_DENIED");
+    if (onboarding.length !== 1) throw new Error("DEV_PILOT_FENCE_ONBOARDING_NOT_ACTIVE");
+    if (!(await matchesDevOnboardingPin(manager, scope, pin, env)))
+      throw new Error("DEV_PILOT_FENCE_ONBOARDING_PIN_MISMATCH");
     const cohortRef = {
       id: cohortRow.record_id,
       version: cohortRow.current_version,
       contentHash: cohortRow.current_hash as `sha256:${string}`,
     };
     if (
-      !(await new PublishedPilotFence(source, scope.workspaceId, [scope.projectId]).authorize(
-        scope,
-        {
-          principalId: devPilotPrincipalId,
-          purpose: "BUSINESS",
-          deploymentRef,
-          cohortRef,
-          fenceRef: cohortRef,
-        },
-      ))
+      !(await new PublishedPilotFence(
+        source,
+        scope.workspaceId,
+        [scope.projectId],
+        "qa.request.confirm",
+        { component: "worker", env },
+      ).authorize(scope, {
+        principalId: devPilotPrincipalId,
+        purpose: "BUSINESS",
+        deploymentRef,
+        cohortRef,
+        fenceRef: cohortRef,
+      }))
     )
       throw new Error("DEV_PILOT_FENCE_MEMBER_DENIED");
+    startupStep?.("fence");
     const fences = await read("FENCE"),
       prior = fences[0];
     if (fences.length > 1) throw new Error("DEV_PILOT_FENCE_CONFLICT");

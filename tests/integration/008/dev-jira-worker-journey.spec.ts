@@ -110,25 +110,36 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           image,
           lostResponse: false,
           crashAfterResponse: false,
+          draftOnboarding: false,
           scenario: "validates, confirms idempotently and exposes the Jira link",
         },
         {
           image,
           lostResponse: true,
           crashAfterResponse: false,
+          draftOnboarding: false,
           scenario: "quarantines a lost Jira response without another POST",
         },
         {
           image,
           lostResponse: false,
           crashAfterResponse: true,
+          draftOnboarding: false,
           scenario:
             "leaves a returned Jira create unfinished after worker restart without another POST",
+        },
+        {
+          image,
+          lostResponse: false,
+          crashAfterResponse: false,
+          draftOnboarding: true,
+          scenario:
+            "runs DRAFT hook, validation, evidence and one Jira create before repeating hook",
         },
       ]),
     )(
       "$scenario on $image",
-      async ({ image, lostResponse, crashAfterResponse }) => {
+      async ({ image, lostResponse, crashAfterResponse, draftOnboarding }) => {
         const log =
           lostResponse || crashAfterResponse
             ? vi.spyOn(console, "error").mockImplementation(() => {})
@@ -292,7 +303,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await publishDevJiraNetworkPolicy(source, env);
           const refs = await publishDevJiraConfiguration(source, env);
           const binding = await publishDevJiraProjectBinding(source, env, refs);
-          await seedDevPilotFixture(source, env, binding.integrationBindingRef);
+          await seedDevPilotFixture(
+            source,
+            env,
+            binding.integrationBindingRef,
+            draftOnboarding ? "DRAFT" : "PILOT_ACTIVE",
+          );
           const deployment = await publishGeneratedDevRuntime(source, env, binding);
           const environment: Record<string, string | undefined> = {
             ...env,
@@ -374,7 +390,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             authorize: (permission: string) => authorize(admin, permission),
             session: async () => ({ principalId: admin, binding: "demo-test-session" }),
           };
-          const fences = new PublishedPilotFence(source, workspaceId, [projectId]);
+          const fences = new PublishedPilotFence(
+            source,
+            workspaceId,
+            [projectId],
+            "qa.request.confirm",
+            { component: "api", env },
+          );
           const fenceBeforeValidation = await fences.current({ workspaceId, projectId });
           expect(fenceBeforeValidation).toBeDefined();
           const [onboardingBefore] = await source.query(
@@ -397,7 +419,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             "SELECT current_version,current_stage FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
             [workspaceId, projectId],
           );
-          expect(onboardingAfter).toEqual(onboardingBefore);
+          if (draftOnboarding) {
+            expect(onboardingBefore.current_stage).toBe("DRAFT");
+            expect(onboardingAfter).toMatchObject({
+              current_stage: "VALIDATING",
+              current_version: onboardingBefore.current_version + 1,
+            });
+          } else expect(onboardingAfter).toEqual(onboardingBefore);
           expect(await fences.current({ workspaceId, projectId })).toEqual(fenceBeforeValidation);
           await vi.waitFor(
             async () => {
@@ -578,6 +606,20 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             "https://workflow-platform.dev.sberdevices.ru/qa/new?",
           );
           expect(fields.description).not.toContain("localhost");
+          if (draftOnboarding) {
+            const cohortsBefore = await source.query(
+              "SELECT current_version,current_hash FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND kind='COHORT'",
+              [workspaceId, projectId],
+            );
+            expect(cohortsBefore).toHaveLength(1);
+            await publishGeneratedDevRuntime(source, env, binding);
+            expect(
+              await source.query(
+                "SELECT current_version,current_hash FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND kind='COHORT'",
+                [workspaceId, projectId],
+              ),
+            ).toEqual(cohortsBefore);
+          }
         } finally {
           await worker?.close();
           restoreRecordCreated?.();

@@ -28,7 +28,7 @@ export async function seedDevPilotFixture(
   source: DataSource,
   env: NodeJS.ProcessEnv,
   bindingRef: ExactRevisionRef,
-  stage: "SHADOW" | "PILOT_ACTIVE" = "PILOT_ACTIVE",
+  stage: "DRAFT" | "SHADOW" | "PILOT_ACTIVE" = "PILOT_ACTIVE",
 ): Promise<void> {
   const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
   const seed = localPersonaIds["requester.alpha"];
