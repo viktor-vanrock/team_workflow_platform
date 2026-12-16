@@ -36,9 +36,6 @@ variables:
 get_version:
   extends: .getversion
   tags: [d-rndml-build]
-  before_script: []
-  script:
-    - printf '%s\n' "$CI_COMMIT_SHA-$CI_PIPELINE_IID" > version.txt
 
 verify:
   stage: verify
@@ -66,19 +63,24 @@ verify_deploy:
     - git clone --depth 1 --branch master "https://gitlab-ci-token:$CI_JOB_TOKEN@git.sberdevices.ru/rndml/devops/helm-template.git" /tmp/helm-template
     - sh tools/deploy/check-kubernetes.sh /tmp/helm-template
 
-# One image contains API/web, Hermes and the one-shot bootstrap entry point.
-build_workspace:
+.build_image:
   extends: .kaniko
   stage: pack
   tags: [d-rndml-build]
   dependencies: [get_version]
-  artifacts:
-    reports:
-      dotenv: build.env
   variables:
-    PROJECT_NAME: workspace
     DOCKERFILE: ${CI_PROJECT_DIR}/infra/deploy/workspace.Dockerfile
     KANIKO_CACHE_ENABLED: "true"
+
+build_workspace:
+  extends: .build_image
+  rules:
+    - !reference [.rules, rules-dev]
+    - !reference [.rules, rules-main]
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+  variables:
+    PROJECT_NAME: workspace
     DOCKER_ADDITION_ARGS_LIST: >-
       --cache-repo=${CI_REGISTRY_IMAGE}/workspace/cache
       --build-arg NPM_REGISTRY=${NPM_REGISTRY}
@@ -89,3 +91,17 @@ build_workspace:
         digest=$(tr -d '[:space:]' < "$CI_PROJECT_DIR/image-digest.txt")
         printf 'IMAGE_DIGEST=%s\n' "$digest" >> build.env
       fi
+
+build_service:
+  extends: .build_image
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  parallel:
+    matrix:
+      - PROJECT_NAME: hermes
+      - PROJECT_NAME: worker
+      - PROJECT_NAME: qa-api
+  variables:
+    DOCKER_ADDITION_ARGS_LIST: >-
+      --cache-repo=${CI_REGISTRY_IMAGE}/${PROJECT_NAME}/cache
+      --build-arg NPM_REGISTRY=${NPM_REGISTRY}

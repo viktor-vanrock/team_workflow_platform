@@ -18,15 +18,15 @@
    отсутствовать. Если hash network изменился, его версия увеличится на 1;
    identity ref изменится только при изменении identity-документа.
    Файлы держите вне репозитория. DevOps обновляет в Vault `WORKSPACE_CONFIG`
-   содержимым нового файла и задаёт `AWP_DEV_BOOTSTRAP_SSO_CIDRS` в том же KV:
-   список разрешённых CIDR для `sso.sberdevices.ru` через запятую, без пробелов
-   внутри CIDR. Digest образа `build_workspace` передаётся через Helm;
+   содержимым нового файла. Список CIDR для `sso.sberdevices.ru` задаётся в
+   `envs/dev/qa-api.yaml` как `AWP_DEV_BOOTSTRAP_SSO_CIDRS`: через запятую, без
+   пробелов внутри CIDR. Digest образа `build_workspace` передаётся через Helm;
    пустое или некорректное значение останавливает deploy.
    Нужны также существующий `DATABASE_URL`, применённые миграции и созданные
    workspace/project.
 2. Задеплойте workspace с обновлённым `WORKSPACE_CONFIG`, затем запустите
    `deploy_dev_qa_api`. Его отдельный Helm pre-install/pre-upgrade Job получает
-   из Vault `DATABASE_URL`, `WORKSPACE_CONFIG`, CIDR и из Helm digest; публикует policy,
+   из Vault `DATABASE_URL` и `WORKSPACE_CONFIG`, CIDR из ConfigMap и digest из Helm; публикует policy,
    deployment и SERVICE grants. Он не записывает значения в Vault.
 3. Попросите DevOps получить лог **Kubernetes Job**, а не рассчитывать, что он
    целиком попадёт в лог GitLab. Имя Job оканчивается на `-qa-runtime-bootstrap`;
@@ -78,22 +78,23 @@ Jira может самостоятельно превращать голые а�
 провайдера. Без обоих флагов действуют обычные строгие требования.
 
 Нужны также существующие `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
-`OIDC_CLIENT_SECRET`, `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE`, миграции,
+`OIDC_CLIENT_SECRET`, миграции,
 актуальные опубликованные policy/binding в БД, полномочия, сеть и TLS. Issuer,
 audience, browser/callback и identity policy должны совпадать с workspace config.
 Для signing нужен защищённый постоянный writable volume для публичной истории
-ключей; в текущем `envs/qa-api-advosd-dev.yaml` он не смонтирован. Vault Transit,
+ключей; в текущем `envs/dev/qa-api.yaml` он не смонтирован. Vault Transit,
 Kubernetes auth, политики Vault и SERVICE grants подготавливаются отдельно.
 
 ## Ключи для запуска без провайдеров
 
 Обязательны в KV `rndml/team-workflow-platform/workspace`:
 
-- `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS`,
-  `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` — конфигурация БД и входа.
+- `DATABASE_URL`, `WORKSPACE_CONFIG`, `SESSION_KEYS` — конфигурация БД и входа.
 - `OIDC_CLIENT_SECRET` — нужен для входа, если OIDC client использует secret;
   host читает его при запросе токена, а не при старте.
-- `AWP_DEV_BOOTSTRAP_SSO_CIDRS` — список CIDR для SSO, необходимый hook.
+
+`AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` и `AWP_DEV_BOOTSTRAP_SSO_CIDRS`
+заданы в ConfigMap `envs/dev/qa-api.yaml`, не в Vault.
 
 `AWP_DEPLOYMENT_CONFIG`, `CORPORATE_QA_CONFIG` и `CORPORATE_AGENT_CONFIG`
 в этом режиме из Vault не читаются: deployment выбирается из БД по scope и
@@ -112,7 +113,7 @@ deployment запуск завершается ошибкой, fallback на Vau
   `AWP_DEPLOYMENT_CONFIG`. Соответствующие policy и deployment должны быть
   опубликованы в БД до старта, одного заполнения Vault недостаточно.
 
-Манифест `envs/qa-api-advosd-dev.yaml` получает digest из Helm; отдельно
+Манифест `envs/dev/qa-api.yaml` получает digest из Helm; отдельно
 telemetry policy и endpoint в нём не задаются. Опциональные пути mTLS задаются переменными окружения при включении
 экспорта, а не в самой policy.
 

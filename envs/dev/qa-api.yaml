@@ -82,11 +82,6 @@ qaApiBootstrapPodAnnotations:
     {{- with secret "rndml/team-workflow-platform/workspace" -}}
     {{ .Data.data.WORKSPACE_CONFIG }}
     {{- end -}}
-  vault.hashicorp.com/agent-inject-secret-sso_cidrs: rndml/team-workflow-platform/workspace
-  vault.hashicorp.com/agent-inject-template-sso_cidrs: |
-    {{- with secret "rndml/team-workflow-platform/workspace" -}}
-    {{ .Data.data.AWP_DEV_BOOTSTRAP_SSO_CIDRS }}
-    {{- end -}}
 securityContext:
   runAsNonRoot: true
   allowPrivilegeEscalation: false

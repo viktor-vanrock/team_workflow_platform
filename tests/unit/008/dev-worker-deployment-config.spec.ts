@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const worker = readFileSync("envs/worker-advosd-dev.yaml", "utf8");
+const worker = readFileSync("envs/dev/worker.yaml", "utf8");
 const ci = readFileSync(".deploy.yml", "utf8");
 
 describe("dev worker deployment configuration", () => {
@@ -34,5 +34,18 @@ describe("dev worker deployment configuration", () => {
     expect(section).toContain("deploy_dev_qa_api");
     expect(section).toContain(`AWP_RUNTIME_IMAGE_DIGEST=\${IMAGE_DIGEST}`);
     expect(section).not.toContain("dev-runtime-bootstrap.job.tpl");
+  });
+  it("passes SSO and Vault CIDRs from values to the qa-api bootstrap job", () => {
+    const values = parse(readFileSync("envs/dev/qa-api.yaml", "utf8")) as {
+      qaApiBootstrapVaultCidrs: string;
+      qaApiBootstrapPodAnnotations: Record<string, string>;
+      configMap: { config: Record<string, string> };
+    };
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    expect(values.qaApiBootstrapVaultCidrs).toBeTruthy();
+    expect(values.configMap.config.AWP_DEV_BOOTSTRAP_SSO_CIDRS).toBeTruthy();
+    expect(template).toContain(".Values.configMap.config.AWP_DEV_BOOTSTRAP_SSO_CIDRS");
+    expect(template).toContain(".Values.qaApiBootstrapVaultCidrs");
+    expect(Object.keys(values.qaApiBootstrapPodAnnotations).join(" ")).not.toContain("sso_cidrs");
   });
 });

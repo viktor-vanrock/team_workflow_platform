@@ -7,13 +7,13 @@ trap 'rm -rf "$check_dir"' EXIT
 mkdir "$check_dir/chart"
 cp "$chart/Chart.yaml" "$chart/values.yaml" "$check_dir/chart/"
 cp -R "$chart/templates" "$check_dir/chart/"
-helm lint "$check_dir/chart" -f envs/hermes-advosp-prod.yaml
-helm template hermes "$check_dir/chart" -f envs/hermes-advosp-prod.yaml >/dev/null
+helm lint "$check_dir/chart" -f envs/prod/hermes.yaml
+helm template hermes "$check_dir/chart" -f envs/prod/hermes.yaml >/dev/null
 cp tools/deploy/hermes-dev-config.tpl "$check_dir/chart/templates/hermes-dev-config.yaml"
-checksum=$(sh tools/deploy/hermes-config-checksum.sh envs/hermes-advosd-dev.yaml)
-helm lint "$check_dir/chart" -f envs/hermes-advosd-dev.yaml \
+checksum=$(sh tools/deploy/hermes-config-checksum.sh envs/dev/hermes.yaml)
+helm lint "$check_dir/chart" -f envs/dev/hermes.yaml \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum"
-helm template hermes "$check_dir/chart" -f envs/hermes-advosd-dev.yaml \
+helm template hermes "$check_dir/chart" -f envs/dev/hermes.yaml \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum" > "$check_dir/hermes.yaml"
 awk -v checksum="$checksum" '
   function reset() { deployment=0; in_template=0; in_metadata=0; in_annotations=0; found_checksum=0; found_vault=0; found_hermes_token=0; found_model_token=0; found_mount=0; found_configmap=0; found_readonly=0 }
@@ -54,7 +54,7 @@ awk '
 ' "$check_dir/hermes.yaml" > "$check_dir/hermes-config.json"
 rendered_checksum=$(sha256sum "$check_dir/hermes-config.json" | cut -d ' ' -f 1)
 [ "$rendered_checksum" = "$checksum" ] || { echo "Hermes ConfigMap checksum mismatch" >&2; exit 1; }
-sed 's/"modelTimeoutMs": 20000/"modelTimeoutMs": 19999/' envs/hermes-advosd-dev.yaml > "$check_dir/hermes-changed.yaml"
+sed 's/"modelTimeoutMs": 20000/"modelTimeoutMs": 19999/' envs/dev/hermes.yaml > "$check_dir/hermes-changed.yaml"
 changed_checksum=$(sh tools/deploy/hermes-config-checksum.sh "$check_dir/hermes-changed.yaml")
 [ "$changed_checksum" != "$checksum" ] || { echo "Hermes CONFIG change did not change checksum" >&2; exit 1; }
 helm template hermes "$check_dir/chart" -f "$check_dir/hermes-changed.yaml" \
@@ -62,7 +62,7 @@ helm template hermes "$check_dir/chart" -f "$check_dir/hermes-changed.yaml" \
 grep -F "$changed_checksum" "$check_dir/hermes-changed-rendered.yaml" >/dev/null
 rm "$check_dir/chart/templates/hermes-dev-config.yaml"
 cp infra/deploy/workspace-bootstrap.job.tpl "$check_dir/chart/templates/workspace-bootstrap.yaml"
-for values in envs/workspace-advosd-dev.yaml envs/workspace-advosp-prod.yaml; do
+for values in envs/dev/workspace.yaml envs/prod/workspace.yaml; do
   helm lint "$check_dir/chart" -f "$values"
   helm template workspace "$check_dir/chart" -f "$values" \
     --set-string ingress.route.host=awp.example.internal >/dev/null
@@ -93,8 +93,8 @@ check_pod_annotations() {
     END { finish(); if (!found) { print "Deployment pod annotations must include image digest and Vault annotations" > "/dev/stderr"; exit 1 } }
   ' "$1"
 }
-helm lint "$check_dir/chart" -f envs/qa-api-advosd-dev.yaml --set-string "runtimeImageDigest=$digest"
-helm template qa-api "$check_dir/chart" -f envs/qa-api-advosd-dev.yaml \
+helm lint "$check_dir/chart" -f envs/dev/qa-api.yaml --set-string "runtimeImageDigest=$digest"
+helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
   --set-string "runtimeImageDigest=$digest" \
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/qa-api.yaml"
@@ -115,7 +115,7 @@ if grep -F 'runtime_image_digest' "$check_dir/qa-api.yaml" >/dev/null; then
   exit 1
 fi
 rm "$check_dir/chart/templates/qa-api-dev-runtime-bootstrap.yaml"
-helm template worker "$check_dir/chart" -f envs/worker-advosd-dev.yaml \
+helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker.yaml"
 check_pod_annotations "$check_dir/worker.yaml"

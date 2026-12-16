@@ -1,5 +1,9 @@
 # Входные данные dev worker для Vault
 
+Ниже описан полный корпоративный режим, а не текущий Jira-only dev demo.
+В demo worker берёт deployment, identity и конфигурацию Vault из БД; порядок
+деплоя и необходимые входные данные описаны в [qa-api-dev-vault.md](../qa-api-dev-vault.md).
+
 Шаблоны намеренно не проходят проверку: `null` и `<...>` нужно заменить
 согласованными значениями. Они не содержат токенов. Храните заполненные значения
 в Vault, а не в git. Путь доставки в манифесте — KV
@@ -69,28 +73,20 @@ write — `GITLAB_TRIGGER_TOKEN`, webhook — `STANDARD_WEBHOOK_HMAC`. Знач�
 
 В текущем workspace они лежат в JSON `WORKSPACE_CONFIG` в полях `tokens.issuer`
 и `tokens.audience`: пример `infra/deploy/workspace.config.example.json:2`,
-реальный файл поступает из Vault через `envs/workspace-advosd-dev.yaml`.
-Для worker использовать те же значения **если команда IAM подтверждает общий
-realm и audience**: в манифесте это отдельные поля Vault `AWP_IDENTITY_ISSUER`
-и `AWP_IDENTITY_AUDIENCE`, не чтение этих полей автоматически из workspace JSON.
+реальный файл поступает из Vault через `envs/dev/workspace.yaml`.
+Для полного worker использовать те же значения **если команда IAM подтверждает
+общий realm и audience**: они передаются как `AWP_IDENTITY_ISSUER` и
+`AWP_IDENTITY_AUDIENCE`, а не читаются автоматически из workspace JSON.
 Реальные значения в репозитории не видны. Issuer должен точно совпасть с URL
 endpoint `identity` в DeploymentPolicy; audience обязателен, но не сравнивается
 здесь с workspace: `packages/runtime-composition/src/pilot/deployment-config.ts:250`.
 
 ## Digest образа
 
-CI `build_workspace` собирает образ Kaniko из `infra/deploy/workspace.Dockerfile`
-(`.gitlab-ci.yml:70`), а `get_version` пишет tag из commit и pipeline IID
-(`.gitlab-ci.yml:44`). В имеющемся проектном job не видно файла digest или способа
-его передачи worker: внешняя `.kaniko` реализация находится в отдельном CI-шаблоне.
-Владелец CI должен выяснить реальный tag/registry и получить **manifest digest
-именно опубликованного образа**, например `crane digest <repository>:<tag>` при
-наличии `crane` и доступа к registry, либо через digest artifact Kaniko, если
-внешний шаблон его создаёт. Сверить с фактическим `imageID` pod в целевом
-кластере, учитывая возможную разницу index/manifest для multi-arch. Не брать
-commit SHA или hash Dockerfile за digest. Записать подтверждённый
-`sha256:<64 lowercase hex>` в `AWP_RUNTIME_IMAGE_DIGEST` и `imageDigest` policy;
-доставку при каждом новом релизе и совпадение нужно автоматизировать и проверить.
+CI `build_workspace` пишет digest образа в `IMAGE_DIGEST`. `deploy_dev_worker` и
+`deploy_dev_qa_api` передают его в ConfigMap как `AWP_RUNTIME_IMAGE_DIGEST`.
+В Vault это поле не читается. `imageDigest` внутри Vault `AWP_DEPLOYMENT_CONFIG`
+должен совпадать с digest того же релиза.
 Проверки: `packages/runtime-composition/src/pilot/deployment-config.ts:143`,
 `packages/runtime-composition/src/pilot/corporate-startup-composition.ts:19`.
 
@@ -130,8 +126,7 @@ API нужно отдельно подключить и развернуть. Bo
 ## Заявка DevOps
 
 В `rndml/team-workflow-platform/workspace` добавьте подготовленные командой поля
-`AWP_DEPLOYMENT_CONFIG`, `CORPORATE_VAULT_CONFIG`, `AWP_IDENTITY_ISSUER`,
-`AWP_IDENTITY_AUDIENCE`, `AWP_RUNTIME_IMAGE_DIGEST`; сохраните уже имеющиеся
+`AWP_DEPLOYMENT_CONFIG`, `CORPORATE_VAULT_CONFIG`; сохраните уже имеющиеся
 `DATABASE_URL` и `WORKSPACE_CONFIG`. Согласуйте с владельцами и разместите токены
 Jira, Mattermost и GitLab в отдельных KV v2 путях; сообщите нам пути, имена полей
 и номера версий без передачи значений в git. Разрешите service account `vault`
@@ -224,9 +219,9 @@ cohort. После перезапуска worker его instance ID меняет
 `rndml/team-workflow-platform/workspace` дополнительно разместить подготовленные
 командой JSON-тексты `AWP_DEPLOYMENT_CONFIG`, `CORPORATE_VAULT_CONFIG`,
 `CORPORATE_QA_CONFIG`, `CORPORATE_AGENT_CONFIG`, `CORPORATE_SIGNING_CONFIG`,
-`CORPORATE_REPORT_LOCATORS`, `CORPORATE_REPORT_POLICY`, `QA_ACCOUNT_INVENTORY`,
-а также `AWP_IDENTITY_ISSUER`, `AWP_IDENTITY_AUDIENCE` и подтверждённый
-`AWP_RUNTIME_IMAGE_DIGEST`. Для signing нужен постоянный архив публичных ключей,
+`CORPORATE_REPORT_LOCATORS`, `CORPORATE_REPORT_POLICY`, `QA_ACCOUNT_INVENTORY`.
+Issuer, audience и CIDR SSO лежат в ConfigMap `envs/dev/qa-api.yaml` и
+`envs/dev/worker.yaml`. Digest образа передаёт CI через Helm. Для signing нужен постоянный архив публичных ключей,
 указанный в signing config, и Vault Transit; его volume нужно согласовать.
 Нужны исходящие DNS, БД, Vault, Keycloak, Jira, GitLab, Mattermost и telemetry;
 адреса, порты и CA подтверждают владельцы. Ingress остаётся выключенным, пока
