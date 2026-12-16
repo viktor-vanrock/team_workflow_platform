@@ -17,6 +17,7 @@ import type { CorporateWorkerCommandContext } from "../pilot/worker-command-cont
 import { resolveCorporateMattermostChannel } from "./corporate-channel.ts";
 import { renderDevJiraNotification } from "./dev-jira-notification.ts";
 import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
+import { reserveDevMattermostRateSlot } from "./dev-mattermost-rate-limit.ts";
 import { DurableMattermostNotificationLifecycle } from "./notification-worker.ts";
 
 export interface CorporateMattermostCommandAuthority {
@@ -195,7 +196,12 @@ export function createCorporateMattermostWorkerSteps(
             now,
             30_000,
             gate,
-            async (manager, current) => await lifecycle.mark(manager, current, now),
+            async (manager, current) => {
+              const invocationAt = devDemo
+                ? await reserveDevMattermostRateSlot(manager, current, input.env ?? {})
+                : now;
+              await lifecycle.mark(manager, current, invocationAt);
+            },
           );
           const response = await input.commands.run(dispatched, async () => {
             await input.authority.revalidate(dispatched);
@@ -263,6 +269,25 @@ export function createCorporateMattermostWorkerSteps(
               async (manager, command) =>
                 await lifecycle.settle(manager, command, "AMBIGUOUS", "LOOKUP_UNSUPPORTED"),
             );
+            if (devMattermostEnabled(input.env ?? {}, current)) {
+              const intentId = current.source.notificationIntentId;
+              const payload = current.payload as Record<string, unknown>;
+              try {
+                const rendered = renderDevJiraNotification({
+                  env: input.env ?? {},
+                  workspaceId: current.workspaceId,
+                  projectId: current.projectId,
+                  target: current.target,
+                  variables: payload.variables,
+                });
+                if (typeof intentId === "string" && /^notification:[a-f0-9]{32}$/u.test(intentId))
+                  console.error(
+                    `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=${rendered.issueKey}`,
+                  );
+              } catch {
+                console.error("code=MATTERMOST_DELIVERY_AMBIGUOUS_DIAGNOSTIC_INVALID");
+              }
+            }
             count++;
             continue;
           }

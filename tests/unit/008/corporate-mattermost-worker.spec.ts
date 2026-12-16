@@ -227,6 +227,62 @@ describe("corporate Mattermost worker", () => {
     );
     expect(factories.mattermost).not.toHaveBeenCalled();
   });
+  it("reports a recovered dev ambiguity without leaking provider content", async () => {
+    const env = {
+      AWP_ENVIRONMENT: "NON_PROD",
+      AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_MATTERMOST_ENABLED: "true",
+    };
+    const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const intentId = `notification:${"a".repeat(32)}`;
+    const command = {
+      ...InMemoryDurableCommandStore.readyFixture().command(),
+      workspaceId,
+      projectId,
+      recoveryPolicy: "NONE_AMBIGUOUS" as const,
+      effectInvocationStartedAt: new Date("2026-01-01T00:00:00Z"),
+      source: { notificationIntentId: intentId },
+      target: { kind: "PROJECT_CHANNEL", purpose: "REQUEST_STATUS" },
+      payload: {
+        template: "DEV_JIRA_CREATED",
+        variables: {
+          schemaVersion: 1,
+          jiraIssueId: "12345",
+          jiraKey: "RNDB2C-123",
+          jiraUrl: "https://tasks.sberdevices.ru/browse/RNDB2C-123",
+        },
+      },
+    };
+    const source = {
+      isInitialized: true,
+      query: vi.fn(async () => [
+        { workspace_id: workspaceId, project_id: projectId, id: command.id },
+      ]),
+    };
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "recoverExpired").mockResolvedValue([]);
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "fail").mockResolvedValue(command as never);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const worker = createCorporateMattermostWorkerSteps({
+      source,
+      env,
+      environment: {
+        profile: "non-local",
+        environmentScope: "NON_PROD",
+        deployment: { workspaceId, projectIds: [projectId] },
+      },
+      grants: [],
+      factories: {},
+      commands: {},
+      authority: { revalidate: vi.fn() },
+      templates: { verify: vi.fn() },
+    } as never);
+    expect(await worker.recovery.run()).toBe(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=RNDB2C-123`,
+    );
+  });
   it("leaves lookup-required commands pending without a provider lookup", async () => {
     const command = {
       ...InMemoryDurableCommandStore.readyFixture().command(),
