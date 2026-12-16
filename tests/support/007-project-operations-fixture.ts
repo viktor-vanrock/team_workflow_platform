@@ -25,7 +25,7 @@ export async function startProjectOperationsFixture(
 ) {
   const f = await startEvidenceHttpFixture(image, {
     validationCapability: options.validationCapability ?? false,
-    jira: options.jira,
+    ...(options.jira === undefined ? {} : { jira: options.jira }),
   });
   try {
     const scope = f.scope,

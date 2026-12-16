@@ -84,7 +84,7 @@ export async function startBindingHttpFixture(
   const f = await startProjectOperationsFixture(image, {
     stage,
     validationCapability: options.validationCapability ?? false,
-    jira: options.jira,
+    ...(options.jira === undefined ? {} : { jira: options.jira }),
   });
   let app: NestExpressApplication | undefined,
     origin = "";
