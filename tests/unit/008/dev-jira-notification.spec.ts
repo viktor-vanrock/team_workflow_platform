@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import { prepareDevJiraNotification } from "../../../packages/runtime-composition/src/mattermost/dev-jira-notification.ts";
 
 const input = {
-  env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
+  env: {
+    AWP_ENVIRONMENT: "NON_PROD",
+    AWP_SUPERADMIN_ENVIRONMENT: "dev",
+    AWP_DEV_MATTERMOST_ENABLED: "true",
+  },
   workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
   projectId: "014a1180-bd9d-4904-9b77-91e917967aaa",
   jiraIssueId: "12345",

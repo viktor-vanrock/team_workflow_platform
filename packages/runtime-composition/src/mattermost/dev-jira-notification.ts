@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
+
 export function prepareDevJiraNotification(
   input: Readonly<{
     env: Readonly<Record<string, string | undefined>>;
@@ -10,13 +12,7 @@ export function prepareDevJiraNotification(
     jiraUrl: string;
   }>,
 ): Readonly<{ dedupeKey: string; issueKey: string; message: string }> {
-  if (
-    input.env.AWP_ENVIRONMENT !== "NON_PROD" ||
-    input.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
-    input.workspaceId !== "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" ||
-    input.projectId !== "014a1180-bd9d-4904-9b77-91e917967aaa"
-  )
-    throw new Error("DEV_MATTERMOST_SCOPE_DENIED");
+  if (!devMattermostEnabled(input.env, input)) throw new Error("DEV_MATTERMOST_SCOPE_DENIED");
   if (
     !/^[1-9][0-9]{0,19}$/u.test(input.jiraIssueId) ||
     !/^RNDB2C-[1-9][0-9]*$/u.test(input.jiraKey) ||
