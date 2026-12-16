@@ -75,7 +75,7 @@ describe("dev Jira notification", () => {
     };
     expect(schemaRef.digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
     expect(validateDevJiraNotificationVariables(value)).toEqual(value);
-    for (const extra of [{ title: "title" }, { description: "description" }, { email: "a@b.c" }])
+    for (const extra of [{ title: "title" }, { description: "description" }, { email: "a@b.c" }, { token: "secret" }])
       expect(() => validateDevJiraNotificationVariables({ ...value, ...extra })).toThrow();
     expect(() =>
       validateDevJiraNotificationVariables({ ...value, jiraUrl: "https://other/" }),
