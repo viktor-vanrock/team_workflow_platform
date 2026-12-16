@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
 import { publishDevMattermostNetworkPolicy } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
@@ -106,6 +107,49 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(audits[1]).toMatchObject({
             actor: { kind: "SERVICE" },
             attributes: { kind: "NETWORK_POLICY", ref },
+          });
+          const scope = { workspaceId, projectId, channelId: "knqa7tsun7fht8stxzh6zifa9o" };
+          for (const override of [
+            { AWP_ENVIRONMENT: undefined },
+            { AWP_SUPERADMIN_ENVIRONMENT: undefined },
+            { AWP_DEV_MATTERMOST_ENABLED: undefined },
+          ])
+            await expect(
+              publishDevMattermostMembershipEvidence(
+                fixture.source,
+                { ...env, ...override },
+                scope,
+              ),
+            ).rejects.toThrow("DEV_MATTERMOST_MEMBERSHIP_SCOPE_DENIED");
+          await expect(
+            publishDevMattermostMembershipEvidence(fixture.source, env, {
+              ...scope,
+              channelId: "other",
+            }),
+          ).rejects.toThrow("DEV_MATTERMOST_MEMBERSHIP_SCOPE_DENIED");
+          const evidence = await publishDevMattermostMembershipEvidence(fixture.source, env, scope);
+          expect(evidence.document).toMatchObject({
+            attestedBy: "SERVICE",
+            apiVerified: false,
+            humanAcceptance: false,
+          });
+          expect(evidence.document.assertion).toContain("2026-12-16");
+          expect(await publishDevMattermostMembershipEvidence(fixture.source, env, scope)).toEqual(
+            evidence,
+          );
+          const evidenceRows = await fixture.source.query(
+            "SELECT version FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2",
+            [workspaceId, evidence.ref.id],
+          );
+          const evidenceAudits = await fixture.source.query(
+            "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action='mattermost-demo-membership.bootstrap'",
+            [workspaceId, projectId],
+          );
+          expect(evidenceRows).toHaveLength(1);
+          expect(evidenceAudits).toHaveLength(1);
+          expect(evidenceAudits[0]).toMatchObject({
+            actor: { kind: "SERVICE" },
+            attributes: { ref: evidence.ref },
           });
         } finally {
           rmSync(directory, { recursive: true, force: true });

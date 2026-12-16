@@ -23,11 +23,15 @@ describe("dev Mattermost membership evidence", () => {
       apiVerified: false,
       humanAcceptance: false,
       assertion:
-        "членство бота в канале проверено оператором вручную в день записи, worker это не проверяет",
+        "членство бота проверено оператором вручную 2026-12-16; recordedAt — время записи hook; worker членство не проверяет",
       recordedAt: input.recordedAt,
     });
     expect(evidence.hash).toMatch(/^sha256:[a-f0-9]{64}$/u);
     expect(generateDevMattermostMembershipEvidence(input)).toEqual(evidence);
+    expect(
+      generateDevMattermostMembershipEvidence({ ...input, recordedAt: "2027-02-01T00:00:00.000Z" })
+        .document.assertion,
+    ).toContain("2026-12-16");
   });
 
   it("rejects missing flags, other scopes and invalid dates", () => {
@@ -48,6 +52,9 @@ describe("dev Mattermost membership evidence", () => {
       );
     expect(() =>
       generateDevMattermostMembershipEvidence({ ...input, recordedAt: "unknown" }),
+    ).toThrow("DEV_MATTERMOST_MEMBERSHIP_DATE_INVALID");
+    expect(() =>
+      generateDevMattermostMembershipEvidence({ ...input, recordedAt: "2026-12-15T20:59:59.000Z" }),
     ).toThrow("DEV_MATTERMOST_MEMBERSHIP_DATE_INVALID");
   });
 });

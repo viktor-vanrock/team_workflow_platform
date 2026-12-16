@@ -10,6 +10,7 @@ export const devMattermostBotUserId = devMattermostProfileIdentity.botUserId;
 export const devMattermostBotUsername = "awp-bot";
 export const devMattermostCredentialField = "MATTERMOST_BOT_TOKEN";
 export const devMattermostServerVersionRange = ">=10.3.5 <11.0.0";
+export const devMattermostMembershipVerifiedDate = "2026-12-16";
 export const devMattermostNotificationLimits = Object.freeze({
   channelKind: "PRIVATE" as const,
   classificationCeiling: "INTERNAL" as const,

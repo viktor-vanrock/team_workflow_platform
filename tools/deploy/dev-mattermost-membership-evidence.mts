@@ -3,6 +3,7 @@ import {
   devMattermostBotUserId,
   devMattermostChannelId,
   devMattermostEnabled,
+  devMattermostMembershipVerifiedDate,
   devMattermostTeamId,
 } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
@@ -27,7 +28,11 @@ export function generateDevMattermostMembershipEvidence(
   )
     throw new Error("DEV_MATTERMOST_MEMBERSHIP_SCOPE_DENIED");
   const date = new Date(input.recordedAt);
-  if (!Number.isFinite(date.getTime()) || date.toISOString() !== input.recordedAt)
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString() !== input.recordedAt ||
+    date.getTime() < Date.parse(`${devMattermostMembershipVerifiedDate}T00:00:00+03:00`)
+  )
     throw new Error("DEV_MATTERMOST_MEMBERSHIP_DATE_INVALID");
   const document = Object.freeze({
     schemaVersion: 1,
@@ -36,8 +41,7 @@ export function generateDevMattermostMembershipEvidence(
     verificationMethod: "OPERATOR_MANUAL",
     apiVerified: false,
     humanAcceptance: false,
-    assertion:
-      "членство бота в канале проверено оператором вручную в день записи, worker это не проверяет",
+    assertion: `членство бота проверено оператором вручную ${devMattermostMembershipVerifiedDate}; recordedAt — время записи hook; worker членство не проверяет`,
     recordedAt: input.recordedAt,
     workspaceId: input.workspaceId,
     projectId: input.projectId,
