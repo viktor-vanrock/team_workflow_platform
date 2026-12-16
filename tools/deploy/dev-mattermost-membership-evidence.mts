@@ -36,7 +36,8 @@ export function generateDevMattermostMembershipEvidence(
     verificationMethod: "OPERATOR_MANUAL",
     apiVerified: false,
     humanAcceptance: false,
-    assertion: "членство проверено оператором вручную",
+    assertion:
+      "членство бота в канале проверено оператором вручную в день записи, worker это не проверяет",
     recordedAt: input.recordedAt,
     workspaceId: input.workspaceId,
     projectId: input.projectId,

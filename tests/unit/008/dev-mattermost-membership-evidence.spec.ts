@@ -22,7 +22,8 @@ describe("dev Mattermost membership evidence", () => {
       verificationMethod: "OPERATOR_MANUAL",
       apiVerified: false,
       humanAcceptance: false,
-      assertion: "членство проверено оператором вручную",
+      assertion:
+        "членство бота в канале проверено оператором вручную в день записи, worker это не проверяет",
       recordedAt: input.recordedAt,
     });
     expect(evidence.hash).toMatch(/^sha256:[a-f0-9]{64}$/u);
