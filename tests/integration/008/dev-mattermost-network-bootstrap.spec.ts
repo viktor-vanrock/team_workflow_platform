@@ -12,6 +12,7 @@ import {
   publishDevMattermostNetworkChain,
   publishDevMattermostNetworkPolicy,
 } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
+import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -163,6 +164,74 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             actor: { kind: "SERVICE" },
             attributes: { ref: evidence.ref },
           });
+          for (const override of [
+            { AWP_ENVIRONMENT: undefined },
+            { AWP_SUPERADMIN_ENVIRONMENT: undefined },
+            { AWP_DEV_MATTERMOST_ENABLED: undefined },
+          ])
+            await expect(
+              publishDevMattermostConfiguration(
+                fixture.source,
+                { ...env, ...override },
+                evidence.ref,
+              ),
+            ).rejects.toThrow("DEV_MATTERMOST_PUBLICATION_SCOPE_DENIED");
+          await expect(
+            publishDevMattermostConfiguration(fixture.source, env, {
+              ...evidence.ref,
+              contentHash: `sha256:${"f".repeat(64)}`,
+            }),
+          ).rejects.toThrow();
+          const configuration = await publishDevMattermostConfiguration(
+            fixture.source,
+            env,
+            evidence.ref,
+          );
+          const configurationSnapshot = async () =>
+            fixture.source.query(
+              "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action='mattermost-configuration.bootstrap' ORDER BY attributes->>'id'",
+              [workspaceId, projectId],
+            );
+          const configurationAudits = await configurationSnapshot();
+          expect(configuration.document).toMatchObject({
+            provider: "mattermost",
+            projects: [{ projectId, endpoint: "https://mm.sberdevices.ru", integrationBindingRef: configuration.integrationBindingRef }],
+          });
+          const bindingAudits = await fixture.source.query(
+            "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
+            [workspaceId, projectId],
+          );
+          expect(bindingAudits).toHaveLength(2);
+          expect(bindingAudits.every((entry: { actor: { kind: string } }) => entry.actor.kind === "SERVICE")).toBe(true);
+          expect(configurationAudits).toHaveLength(2);
+          expect(
+            configurationAudits.every(
+              (entry: { actor: { kind: string } }) => entry.actor.kind === "SERVICE",
+            ),
+          ).toBe(true);
+          expect(
+            await publishDevMattermostConfiguration(fixture.source, env, evidence.ref),
+          ).toEqual(configuration);
+          expect(await configurationSnapshot()).toEqual(configurationAudits);
+          expect(await fixture.source.query(
+            "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
+            [workspaceId, projectId],
+          )).toEqual(bindingAudits);
+          const published = await fixture.source.query(
+            "SELECT r.content FROM connector_profile_revisions r WHERE r.workspace_id=$1 AND r.header_id=$2 AND r.version=1",
+            [workspaceId, configuration.profile.id],
+          );
+          expect(published[0].content.profileConfiguration.value).toMatchObject({
+            bot: { membershipEvidenceHash: evidence.ref.contentHash },
+            connectionRef: { digest: configuration.connection.contentHash },
+          });
+          await fixture.source.query(
+            "UPDATE connector_profile_headers SET key='drifted' WHERE workspace_id=$1 AND id=$2",
+            [workspaceId, configuration.profile.id],
+          );
+          await expect(
+            publishDevMattermostConfiguration(fixture.source, env, evidence.ref),
+          ).rejects.toThrow("DEV_MATTERMOST_PUBLICATION_CONFLICT");
         } finally {
           rmSync(directory, { recursive: true, force: true });
           await stopUs3DatabaseFixture(fixture);

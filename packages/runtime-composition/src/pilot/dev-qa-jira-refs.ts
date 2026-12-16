@@ -3,6 +3,7 @@ import type { DataSource } from "typeorm";
 import { qaAggregateSnapshotHash } from "@awp/competency-qa/node";
 import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
+import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import { type DeploymentPolicy, devJiraOnlyWorker } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
@@ -18,6 +19,18 @@ export async function loadDevQaJiraRefs(
   const fail = (): never => {
     throw new Error("CORPORATE_QA_DEV_JIRA_REFS_INVALID");
   };
+  const jiraBindings = deployment.connectorBindings.filter((entry) => entry.provider === "jira");
+  const mattermostBindings = deployment.connectorBindings.filter(
+    (entry) => entry.provider === "mattermost",
+  );
+  const jiraOnly = deployment.connectorBindings.length === 1;
+  const jiraAndMattermost =
+    deployment.connectorBindings.length === 2 &&
+    mattermostBindings.length === 1 &&
+    devMattermostEnabled(env, {
+      workspaceId: deployment.workspaceId,
+      projectId: deployment.projectIds[0] ?? "",
+    });
   if (
     env.AWP_ENVIRONMENT !== "NON_PROD" ||
     env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
@@ -25,16 +38,18 @@ export async function loadDevQaJiraRefs(
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    deployment.connectorBindings.length !== 1 ||
-    deployment.connectorBindings[0]?.provider !== "jira" ||
-    deployment.connectorBindings[0]?.ref.id !== "qa-jira-binding"
+    (!jiraOnly && !jiraAndMattermost) ||
+    jiraBindings.length !== 1 ||
+    jiraBindings[0]?.ref.id !== "qa-jira-binding"
   )
     return fail();
   const approved = await new PublishedDeploymentReferences(source, deployment, 5000, {
     component,
     env,
   }).load(deployment, AbortSignal.timeout(5000));
-  const bindings = approved.publications.filter((row) => row.kind === "CONNECTOR_BINDING");
+  const bindings = approved.publications.filter(
+    (row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === jiraBindings[0]!.ref.id,
+  );
   const projects = bindings[0]?.document.projects;
   if (bindings.length !== 1 || !Array.isArray(projects) || projects.length !== 1) return fail();
   const project = projects[0] as Record<string, unknown>;

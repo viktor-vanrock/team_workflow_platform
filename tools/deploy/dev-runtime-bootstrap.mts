@@ -29,8 +29,13 @@ import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
-import { publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
+import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
+import { publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
+import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
+import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { devMattermostChannelId, devMattermostEnabled } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
@@ -204,8 +209,9 @@ export async function publishDevRuntimeBundle(
           validUntil: networkPolicy.publication.validUntil,
         });
         if (
-          policy.connectorBindings.length === 1 &&
-          policy.connectorBindings[0]?.provider === "jira"
+          (policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira" ||
+            policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
+            policy.connectorBindings.some((entry) => entry.provider === "jira") && policy.connectorBindings.some((entry) => entry.provider === "mattermost"))
         ) {
           const insertedConnector = (await manager.query(
             "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-jira-connector','SERVICE','Dev Jira demo connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",
@@ -392,6 +398,10 @@ export async function publishDevRuntimeBundle(
         const legacyPolicies = [
           withoutJira,
           ...(legacyNetwork ? [{ ...withoutJira, networkPolicyRef: legacyNetwork.ref }] : []),
+          ...(devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })
+            ? [{ ...expectedPolicy, connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "mattermost"),
+              endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
+              networkPolicyRef: generateDevJiraNetworkPolicy(env).ref }] : []),
         ];
         if (
           !samePolicy &&
@@ -441,8 +451,9 @@ export async function publishDevRuntimeBundle(
     }
     if (
       generated &&
-      policy.connectorBindings.length === 1 &&
-      policy.connectorBindings[0]?.provider === "jira"
+      (policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira" ||
+        policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
+        policy.connectorBindings.some((entry) => entry.provider === "jira") && policy.connectorBindings.some((entry) => entry.provider === "mattermost"))
     ) {
       await publishDevPilotCohort(source, manager, {
         workspaceId: policy.workspaceId,
@@ -462,12 +473,13 @@ export async function publishGeneratedDevRuntime(
   source: ReturnType<typeof createWorkspaceInstallationDataSource>,
   env: NodeJS.ProcessEnv,
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
+  mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
 ) {
   const {
     deployment: requestedDeployment,
     policies,
     identityDocument,
-  } = generateDevBootstrapDeployment(env, jira);
+  } = generateDevBootstrapDeployment(env, jira, mattermost);
   if (jira) await publishDevQaPolicies(source, env);
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
@@ -572,16 +584,26 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     stage = "DATABASE_CONNECT";
     await source.initialize();
     let jira: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
+    let mattermost: Awaited<ReturnType<typeof publishDevMattermostConfiguration>> | undefined;
     if (generate) {
       stage = "PUBLISH_JIRA_NETWORK";
-      await publishDevJiraNetworkPolicy(source, process.env);
+      const scope = { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId, channelId: devMattermostChannelId };
+      const enableMattermost = devMattermostEnabled(process.env, scope);
+      if (enableMattermost) await publishDevMattermostNetworkChain(source, process.env);
+      else await publishDevJiraNetworkPolicy(source, process.env);
       stage = "PUBLISH_JIRA_CONFIGURATION";
       const refs = await publishDevJiraConfiguration(source, process.env);
       stage = "PUBLISH_JIRA_BINDING";
       jira = await publishDevJiraProjectBinding(source, process.env, refs);
+      if (enableMattermost) {
+        stage = "PUBLISH_MATTERMOST_EVIDENCE";
+        const evidence = await publishDevMattermostMembershipEvidence(source, process.env, scope);
+        stage = "PUBLISH_MATTERMOST_CONFIGURATION";
+        mattermost = await publishDevMattermostConfiguration(source, process.env, evidence.ref);
+      }
     }
     stage = "PUBLISH";
-    if (generate) await publishGeneratedDevRuntime(source, process.env, jira);
+    if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost);
     else await publishDevRuntimeBundle(source, bundle, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {

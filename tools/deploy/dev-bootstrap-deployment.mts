@@ -9,6 +9,9 @@ import {
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
+import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
+import type { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { devMattermostEnabled, devMattermostEndpoint } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
@@ -21,8 +24,11 @@ export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
 export function generateDevBootstrapDeployment(
   env: NodeJS.ProcessEnv,
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
+  mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
 ) {
-  const jiraNetwork = generateDevJiraNetworkPolicy(env);
+  if (mattermost && (!jira || !devMattermostEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+  const jiraNetwork = mattermost ? { kind: "NETWORK_POLICY" as const, ...generateDevMattermostNetworkPolicy(env) } : generateDevJiraNetworkPolicy(env);
   const policies = [
     ...generateDevBootstrapPolicies(env).map((policy) =>
       policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,
@@ -37,6 +43,8 @@ export function generateDevBootstrapDeployment(
           },
         ]
       : []),
+    ...(mattermost ? [{ kind: "CONNECTOR_BINDING" as const, ref: mattermost.ref,
+      document: mattermost.document, validUntil: mattermost.validUntil }] : []),
   ];
   const imageDigest = readDevBootstrapImageDigest(env);
   const workspace = readDevBootstrapWorkspace(env);
@@ -78,7 +86,10 @@ export function generateDevBootstrapDeployment(
       artifactPolicyRef: ref("ARTIFACT_POLICY"),
       modelPolicyRef: ref("MODEL_POLICY"),
       recoveryPolicyRef: ref("RECOVERY_POLICY"),
-      connectorBindings: jira ? [{ provider: "jira", ref: jira.ref }] : [],
+      connectorBindings: [
+        ...(jira ? [{ provider: "jira", ref: jira.ref }] : []),
+        ...(mattermost ? [{ provider: "mattermost", ref: mattermost.ref }] : []),
+      ],
       endpoints: [
         ...(jira
           ? [
@@ -94,6 +105,8 @@ export function generateDevBootstrapDeployment(
               },
             ]
           : []),
+        ...(mattermost ? [{ purpose: "mattermost", url: devMattermostEndpoint().origin,
+          allowedOrigin: devMattermostEndpoint().origin }] : []),
         { purpose: "browser", url: browser, allowedOrigin: browser },
         { purpose: "callback", url: `${browser}/api/v1/auth/callback`, allowedOrigin: browser },
         { purpose: "identity", url: identity, allowedOrigin: "https://sso.sberdevices.ru" },

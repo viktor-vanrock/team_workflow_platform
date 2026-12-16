@@ -109,6 +109,10 @@ describe("dev QA configuration builder", () => {
       maximumProjectionAgeMs: 30000,
     };
     const result = buildDevQaConfigs(bound, "service-id", env, pins);
+    const withMattermost = { ...bound, connectorBindings: [...bound.connectorBindings,
+      { provider: "mattermost", ref: ref("qa-mattermost-binding") }] } as DeploymentPolicy;
+    expect(() => buildDevQaConfigs(withMattermost, "service-id", env, pins)).toThrow("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
+    expect(buildDevQaConfigs(withMattermost, "service-id", { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" }, pins).qaConfig.readinessPins[0]?.bindingRef).toEqual(pins.bindingRef);
     expect(result.qaConfig.readinessPins[0]).toMatchObject({
       bindingRef: pins.bindingRef,
       profileRef: pins.profileRef,
