@@ -23,7 +23,7 @@ import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/
 import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
-import { ensureDevJiraConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
+import { ensureDevJiraConnectorGrants, ensureDevMattermostConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
@@ -244,6 +244,30 @@ export async function publishDevRuntimeBundle(
             validUntil: networkPolicy.publication.validUntil,
             env,
           });
+          if (policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })) {
+            const createdMattermost = (await manager.query(
+              "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-mattermost-connector','SERVICE','Dev Mattermost demo connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",
+              [randomUUID()],
+            )) as { id: string }[];
+            const identities = (await manager.query(
+              "SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-mattermost-connector' FOR SHARE",
+            )) as { id: string; kind: string }[];
+            if (identities.length !== 1 || identities[0]!.kind !== "SERVICE")
+              throw new Error("DEV_RUNTIME_BOOTSTRAP_MATTERMOST_IDENTITY_CONFLICT");
+            if (createdMattermost.length) {
+              const correlation = randomUUID();
+              await manager.query(
+                "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'runtime-bootstrap.mattermost-identity.create','SUCCEEDED','DEV_BOOTSTRAP',$5,$5,NULL,'INTERNAL',$6)",
+                [randomUUID(), policy.workspaceId, policy.projectIds[0],
+                  { kind: "SERVICE", principalId: actorId, serviceKey: "dev-runtime-bootstrap" }, correlation,
+                  { demo: true, principalId: identities[0]!.id }],
+              );
+            }
+            await ensureDevMattermostConnectorGrants(source, manager, {
+              workspaceId: policy.workspaceId, projectId: policy.projectIds[0]!, principalId: identities[0]!.id,
+              actorId, validUntil: networkPolicy.publication.validUntil, env,
+            });
+          }
         }
       }
     }

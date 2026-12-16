@@ -1,10 +1,12 @@
 import type { DataSource } from "typeorm";
 
-import { pilotContentHash } from "@awp/platform-core";
+import { assertExactRevisionRef, pilotContentHash, type ExactRevisionRef } from "@awp/platform-core";
 
+import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";
 import { devBootstrapJiraEndpoint } from "./dev-jira-network.ts";
 import { loadDevQaJiraRefs } from "./dev-qa-jira-refs.ts";
+import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 
 export const devVaultFields = Object.freeze({
   JIRA: "JIRA_TOKEN",
@@ -94,6 +96,58 @@ export async function generateDevCorporateVaultConfig(
       approvedMappingHash: pilotContentHash(mapping),
     };
   });
+  const mattermostPin = deployment.connectorBindings.find((entry) => entry.provider === "mattermost");
+  let mattermostConnector;
+  if (mattermostPin) {
+    if (!devMattermostEnabled(env, { workspaceId, projectId }) || mattermostPin.ref.id !== "qa-mattermost-binding")
+      throw new Error("DEV_VAULT_CONFIG_MATTERMOST_SCOPE_DENIED");
+    const publications = await new PublishedDeploymentReferences(source, deployment, 5000, { component, env })
+      .load(deployment, AbortSignal.timeout(5000));
+    const rows = publications.publications.filter((row) => row.kind === "CONNECTOR_BINDING" &&
+      row.ref.id === mattermostPin.ref.id && row.document.provider === "mattermost");
+    const projects = rows[0]?.document.projects;
+    if (rows.length !== 1 || !Array.isArray(projects) || projects.length !== 1 ||
+      !projects[0] || typeof projects[0] !== "object" || Array.isArray(projects[0]))
+      throw new Error("DEV_VAULT_CONFIG_MATTERMOST_BINDING_INVALID");
+    const project = projects[0] as Record<string, unknown>;
+    const integrationBindingRef = project.integrationBindingRef as ExactRevisionRef;
+    const profileRef = project.profileRef as ExactRevisionRef;
+    const connectionRef = project.connectionRef as ExactRevisionRef;
+    try { [integrationBindingRef, profileRef, connectionRef].forEach(assertExactRevisionRef); }
+    catch { throw new Error("DEV_VAULT_CONFIG_MATTERMOST_BINDING_INVALID"); }
+    if (project.projectId !== projectId || project.endpoint !== devMattermostEndpoint().origin ||
+      integrationBindingRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149204" ||
+      profileRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149203" ||
+      connectionRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149201" ||
+      [integrationBindingRef, profileRef, connectionRef].some((ref) => ref.version !== 1))
+      throw new Error("DEV_VAULT_CONFIG_MATTERMOST_BINDING_INVALID");
+    const identities = (await source.query(
+      "SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-mattermost-connector'",
+    )) as { id: string; kind: string }[];
+    if (identities.length !== 1 || identities[0]!.kind !== "SERVICE")
+      throw new Error("DEV_VAULT_CONFIG_MATTERMOST_IDENTITY_REQUIRED");
+    const principalId = identities[0]!.id;
+    const use = { workspaceId, projectId, servicePrincipalId: principalId, purpose: "CONNECTOR_WRITE" as const,
+      profileRef, connectionRef, policyRef: deployment.secretResolverPolicyRef };
+    const body = { secretRef: "secretref://dev/mattermost-write", use, mount: "rndml",
+      path: "team-workflow-platform/workspace", field: devVaultFields.MATTERMOST,
+      sharedCredential: true as const, maximumLeaseMs: 1000 };
+    const mapping = { ref: { id: "dev-mattermost-vault-connector_write", version: 1,
+      contentHash: pilotContentHash(body) }, ...body };
+    mattermostConnector = {
+      grant: {
+        binding: { workspaceId, projectId, servicePrincipalId: principalId, provider: "MATTERMOST",
+          ref: integrationBindingRef, profileRef, connectionRef, policyRef: deployment.secretResolverPolicyRef,
+          mode: "CORPORATE", endpoint: devMattermostEndpoint().origin,
+          expiresAt: network[0]!.semantic_body.validUntil,
+          routes: [{ method: "POST", path: "/api/v4/posts", match: "EXACT", purpose: "CONNECTOR_WRITE" }] },
+        integrationBindingRef,
+        serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-mattermost-connector", serviceKey: "dev-mattermost-connector" },
+        permissions: { CONNECTOR_WRITE: "notification.send" },
+      },
+      credentials: [{ credential: { authentication: "BEARER", mapping }, approvedMappingHash: pilotContentHash(mapping) }],
+    };
+  }
   return {
     schemaVersion: 1,
     deploymentPolicyHash: pilotContentHash(deployment),
@@ -123,6 +177,7 @@ export async function generateDevCorporateVaultConfig(
         },
         credentials,
       },
+      ...(mattermostConnector ? [mattermostConnector] : []),
     ],
   };
 }

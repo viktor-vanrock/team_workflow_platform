@@ -20,7 +20,7 @@
 
 После перезапуска worker незавершённое создание ожидает ручного разрешения суперадминистратором; разрешение пока не реализовано. При истёкшем lease эффект `EFFECT_IN_PROGRESS` отображается в журнале одной строкой `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=... effectId=... state=EFFECT_IN_PROGRESS` без тела ответа и секретов.
 
-Worker использует только Jira binding фиксированного демо-проекта. Vault KV v2 возвращает весь объект указанного пути; программный resolver выбирает из него только `JIRA_TOKEN`. Отдельный Kubernetes Vault Agent читает `DATABASE_URL`. Изоляция отдельных полей внутри одного KV-объекта политикой Vault не обеспечивается.
+Worker использует Jira binding фиксированного демо-проекта и, только при включённом `AWP_DEV_MATTERMOST_ENABLED`, Mattermost binding этого же проекта. Vault KV v2 возвращает весь объект указанного пути; программный resolver выбирает из него `JIRA_TOKEN` для Jira или `MATTERMOST_BOT_TOKEN` для Mattermost. Отдельный Kubernetes Vault Agent читает `DATABASE_URL`. Выбор поля в resolver не изолирует остальные поля: изоляция отдельных полей внутри одного KV-объекта политикой Vault не обеспечивается.
 
 Для демо-cohort hook qa-api публикует SERVICE-доказательство с аудитом; worker публикует отдельный fence для своего экземпляра. Через worker подтверждает только участник `816449ad-e01d-44da-a2db-2df4622fd45a` с уже имеющимся правом `qa.request.confirm`; права не выдаются. При отсутствии права или действующего onboarding запуск закрывается с ошибкой.
 

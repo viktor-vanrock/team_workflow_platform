@@ -9,10 +9,24 @@ import {
 import { ProjectEntitlementRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 
-const membershipId = "82d3b226-9328-4b6e-b67b-0a291b45f311";
-const roleId = "82d3b226-9328-4b6e-b67b-0a291b45f312";
-const entitlementId = "82d3b226-9328-4b6e-b67b-0a291b45f313";
-const permissions = ["integration.validate", "work-item.create"];
+const jiraGrant = {
+  membershipId: "82d3b226-9328-4b6e-b67b-0a291b45f311",
+  roleId: "82d3b226-9328-4b6e-b67b-0a291b45f312",
+  entitlementId: "82d3b226-9328-4b6e-b67b-0a291b45f313",
+  permissions: ["integration.validate", "work-item.create"],
+  subject: "dev-jira-connector",
+  reason: "Dev Jira connector demo read and create",
+  action: "runtime-bootstrap.jira-grants.create",
+};
+const mattermostGrant = {
+  membershipId: "82d3b226-9328-4b6e-b67b-0a291b45f321",
+  roleId: "82d3b226-9328-4b6e-b67b-0a291b45f322",
+  entitlementId: "82d3b226-9328-4b6e-b67b-0a291b45f323",
+  permissions: ["notification.send"],
+  subject: "dev-mattermost-connector",
+  reason: "Dev Mattermost connector demo notification write",
+  action: "runtime-bootstrap.mattermost-grants.create",
+};
 
 type GrantRow = {
   id: string;
@@ -32,18 +46,32 @@ type GrantRow = {
   current_version?: number;
 };
 
-export async function ensureDevJiraConnectorGrants(
+type GrantInput = Readonly<{
+  workspaceId: string;
+  projectId: string;
+  principalId: string;
+  actorId: string;
+  validUntil: string;
+  env: NodeJS.ProcessEnv;
+}>;
+
+export async function ensureDevJiraConnectorGrants(source: DataSource, manager: EntityManager, input: GrantInput) {
+  return ensureDevConnectorGrants(source, manager, input, jiraGrant);
+}
+
+export async function ensureDevMattermostConnectorGrants(source: DataSource, manager: EntityManager, input: GrantInput) {
+  if (input.env.AWP_DEV_MATTERMOST_ENABLED !== "true")
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
+  return ensureDevConnectorGrants(source, manager, input, mattermostGrant);
+}
+
+async function ensureDevConnectorGrants(
   source: DataSource,
   manager: EntityManager,
-  input: Readonly<{
-    workspaceId: string;
-    projectId: string;
-    principalId: string;
-    actorId: string;
-    validUntil: string;
-    env: NodeJS.ProcessEnv;
-  }>,
+  input: GrantInput,
+  grant: typeof jiraGrant,
 ): Promise<void> {
+  const { membershipId, roleId, entitlementId, permissions } = grant;
   if (
     input.env.AWP_ENVIRONMENT !== "NON_PROD" ||
     input.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
@@ -60,7 +88,7 @@ export async function ensureDevJiraConnectorGrants(
   )) as { id: string; issuer: string; subject: string; kind: string }[];
   if (
     identities.length !== 2 ||
-    !identities.some((row) => row.id === input.principalId && row.kind === "SERVICE" && row.issuer === "urn:awp:bootstrap" && row.subject === "dev-jira-connector") ||
+    !identities.some((row) => row.id === input.principalId && row.kind === "SERVICE" && row.issuer === "urn:awp:bootstrap" && row.subject === grant.subject) ||
     !identities.some((row) => row.id === input.actorId && row.kind === "SERVICE" && row.issuer === "urn:awp:bootstrap" && row.subject === "dev-runtime-configuration")
   ) throw new Error("DEV_RUNTIME_BOOTSTRAP_JIRA_IDENTITY_CONFLICT");
   const scope = [input.workspaceId, input.projectId, input.principalId];
@@ -110,7 +138,7 @@ export async function ensureDevJiraConnectorGrants(
       membership.state !== "ACTIVE" ||
       !matches(role, roleId) ||
       role.project_id !== input.projectId ||
-      role.role_key !== "dev-jira-connector" ||
+      role.role_key !== grant.subject ||
       role.effect !== "ALLOW" ||
       role.project_access_scope !== "SELECTED_PROJECTS" ||
       role.classification_ceiling_key !== "INTERNAL" ||
@@ -198,8 +226,8 @@ export async function ensureDevJiraConnectorGrants(
     [membershipId, input.workspaceId, input.principalId, now, input.validUntil],
   );
   await manager.query(
-    "INSERT INTO role_assignments(id,workspace_id,project_id,principal_id,role_key,effect,permissions,valid_from,valid_until,project_access_scope,classification_ceiling_key) VALUES($1,$2,$3,$4,'dev-jira-connector','ALLOW',$5,$6,$7,'SELECTED_PROJECTS','INTERNAL')",
-    [roleId, ...scope, JSON.stringify(permissions), now, input.validUntil],
+    "INSERT INTO role_assignments(id,workspace_id,project_id,principal_id,role_key,effect,permissions,valid_from,valid_until,project_access_scope,classification_ceiling_key) VALUES($1,$2,$3,$4,$5,'ALLOW',$6,$7,$8,'SELECTED_PROJECTS','INTERNAL')",
+    [roleId, ...scope, grant.subject, JSON.stringify(permissions), now, input.validUntil],
   );
   const correlation = randomUUID();
   const actor = {
@@ -223,13 +251,13 @@ export async function ensureDevJiraConnectorGrants(
       validFrom: now,
       validUntil: input.validUntil,
       actor,
-      reason: "Dev Jira connector demo read and create",
+      reason: grant.reason,
       correlationId: correlation,
       createdAt: now,
     }),
   );
   await manager.query(
-    "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,$4,$5,'runtime-bootstrap.jira-grants.create','SUCCEEDED','DEV_BOOTSTRAP',$6,$6,NULL,'INTERNAL',$7)",
+    "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,$4,$5,$8,'SUCCEEDED','DEV_BOOTSTRAP',$6,$6,NULL,'INTERNAL',$7)",
     [
       randomUUID(),
       input.workspaceId,
@@ -245,6 +273,7 @@ export async function ensureDevJiraConnectorGrants(
         entitlementId,
         permissions,
       },
+      grant.action,
     ],
   );
 }
