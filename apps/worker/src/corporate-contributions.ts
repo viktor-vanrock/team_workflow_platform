@@ -37,6 +37,7 @@ import {
   createTypeOrmGitLabAutomationResultSyncConsumer,
   createWorkerRetryAdmission,
   devJiraOnlyWorker,
+  devMattermostEnabled,
   type Feature005AutomationEventPublisher,
   feature005AutomationEventTypes,
   pilotNonLocalWorkerKeys,
@@ -63,9 +64,13 @@ export async function reportDevAmbiguousJiraEffects(
   for (const row of rows) {
     if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
     if (row.state === "AMBIGUOUS")
-      console.error(`code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`);
+      console.error(
+        `code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`,
+      );
     else if (row.state === "EFFECT_IN_PROGRESS")
-      console.error(`code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`);
+      console.error(
+        `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`,
+      );
   }
 }
 
@@ -138,7 +143,7 @@ export function createCorporateWorkerContributions(
       validForMs: 120_000,
       deploymentScope: deployment,
     });
-    return Object.freeze([
+    const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
         ...jira,
         commands: {
@@ -155,7 +160,48 @@ export function createCorporateWorkerContributions(
         },
       }),
       closeDispatcherOnlyWorkerContribution("project-onboarding-probes", probes),
-    ]);
+    ];
+    if (
+      deployment.projectIds.length === 1 &&
+      deployment.connectorBindings?.some(({ provider }) => provider === "mattermost") &&
+      devMattermostEnabled(process.env, {
+        workspaceId: deployment.workspaceId,
+        projectId: deployment.projectIds[0]!,
+      })
+    ) {
+      const mattermost = createCorporateMattermostWorkerSteps({
+        ...input,
+        env: process.env,
+        authority: createCorporateQaConfirmationNotificationAuthority(
+          input.source,
+          input.environment,
+          process.env,
+        ),
+        templates: createCorporateMattermostTemplateAuthority(input.source, process.env),
+      });
+      const producer = createCorporateQaNotificationProducer({
+        ...input,
+        env: process.env,
+        guard: input.commands.guard,
+      });
+      contributions.push(
+        closeWorkerLoopContribution("mattermost", {
+          recovery: mattermost.recovery,
+          dispatcher: {
+            run: async () => {
+              try {
+                await producer.run();
+              } catch {
+                console.error("CORPORATE_NOTIFICATION_PROJECTION_DEFERRED");
+              }
+              return await mattermost.dispatcher.run();
+            },
+          },
+          commands: mattermost.commands,
+        }),
+      );
+    }
+    return Object.freeze(contributions);
   }
   const jiraRead = createCorporateJiraAuthoritativeReadWorker({
     ...input,
