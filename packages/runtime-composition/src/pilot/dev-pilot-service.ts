@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { pilotContentHash, type PilotRecord } from "@awp/platform-core";
 import { PilotRepository } from "@awp/platform-persistence-typeorm";
@@ -25,8 +25,63 @@ type RecordRow = {
   semantic_body: Omit<PilotRecord, "contentHash">;
 };
 
+type FenceRef = { id: string; version: number; contentHash: string };
+
+export function validateDevPreviousFence(
+  record: PilotRecord,
+  head: { recordId: string; version: number },
+  scope: { workspaceId: string; projectId: string },
+  expected: { deploymentRef: FenceRef; cohortRef: FenceRef; startsAt: unknown; expiresAt: unknown },
+): { deploymentStale: boolean; cohortStale: boolean; instanceId: string } {
+  const body = record.body as Record<string, unknown>;
+  const validRef = (value: unknown): value is FenceRef => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const ref = value as Record<string, unknown>;
+    return Object.keys(ref).sort().join(",") === "contentHash,id,version" &&
+      typeof ref.id === "string" && ref.id.length > 0 &&
+      typeof ref.version === "number" && Number.isSafeInteger(ref.version) && ref.version > 0 &&
+      typeof ref.contentHash === "string" && /^sha256:[a-f0-9]{64}$/u.test(ref.contentHash);
+  };
+  if (
+    !body || typeof body !== "object" || Array.isArray(body) ||
+    record.id !== devPilotFenceId || head.recordId !== record.id || head.version !== record.version ||
+    record.kind !== "FENCE" || record.schemaVersion !== 1 ||
+    record.workspaceId !== scope.workspaceId || record.projectId !== scope.projectId ||
+    typeof body.runtimeInstanceId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(body.runtimeInstanceId) ||
+    !validRef(body.deploymentRef) || !validRef(body.cohortRef) ||
+    pilotContentHash(body) !== pilotContentHash({
+      schemaVersion: 1, mode: "COHORT_WRITES", environment: "NON_PROD",
+      deploymentRef: body.deploymentRef, cohortRef: body.cohortRef,
+      runtimeInstanceId: body.runtimeInstanceId, startsAt: expected.startsAt,
+      expiresAt: expected.expiresAt, revoked: false,
+    })
+  ) throw new Error("DEV_PILOT_FENCE_CONTENT_MISMATCH");
+  return {
+    deploymentStale: pilotContentHash(body.deploymentRef) !== pilotContentHash(expected.deploymentRef),
+    cohortStale: pilotContentHash(body.cohortRef) !== pilotContentHash(expected.cohortRef),
+    instanceId: body.runtimeInstanceId,
+  };
+}
+
 function decode(row: RecordRow): PilotRecord {
   return { ...row.semantic_body, contentHash: row.current_hash };
+}
+
+export async function loadDevPreviousFence(
+  manager: Pick<EntityManager, "query">,
+  fences: RecordRow[],
+  scope: { workspaceId: string; projectId: string },
+  expected: { deploymentRef: FenceRef; cohortRef: FenceRef; startsAt: unknown; expiresAt: unknown },
+  env: NodeJS.ProcessEnv,
+) {
+  if (fences.length > 1) throw new Error("DEV_PILOT_FENCE_MULTIPLE_HEADS");
+  const prior = fences[0];
+  if (!prior) return undefined;
+  const old = decode(prior);
+  if (!(await verifyDevPilotServiceProof(manager, old, env)))
+    throw new Error("DEV_PILOT_FENCE_PROOF_INVALID");
+  return validateDevPreviousFence(old, { recordId: prior.record_id, version: prior.current_version }, scope, expected);
 }
 
 /** Called only after the worker is registered and before its health server starts. */
@@ -45,7 +100,7 @@ export async function publishDevWorkerFence(
   )
     throw new Error("DEV_PILOT_FENCE_SCOPE_DENIED");
   assertDeploymentStartupBinding(startup, "worker", policy);
-  await source.transaction("SERIALIZABLE", async (manager) => {
+  const stale = await source.transaction("SERIALIZABLE", async (manager) => {
     const registrations = (await manager.query(
       `SELECT instance_id FROM pilot_runtime_registrations WHERE instance_id=$1 AND workspace_id=$2
        AND deployment_id=$3 AND deployment_version=$4 AND component='worker' AND state='ACTIVE'
@@ -159,33 +214,10 @@ export async function publishDevWorkerFence(
     startupStep?.("fence");
     const fences = await read("FENCE"),
       prior = fences[0];
-    if (fences.length > 1) throw new Error("DEV_PILOT_FENCE_CONFLICT");
-    if (prior) {
-      const old = decode(prior),
-        body = old.body as Record<string, unknown>;
-      const expectedPrevious = {
-        schemaVersion: 1,
-        mode: "COHORT_WRITES",
-        environment: "NON_PROD",
-        deploymentRef,
-        cohortRef,
-        runtimeInstanceId: body.runtimeInstanceId,
-        startsAt: cohort.startAt,
-        expiresAt: cohort.endAt,
-        revoked: false,
-      };
-      if (
-        !(await verifyDevPilotServiceProof(manager, old, env)) ||
-        old.id !== devPilotFenceId ||
-        typeof body.runtimeInstanceId !== "string" ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
-          body.runtimeInstanceId,
-        ) ||
-        pilotContentHash(body) !== pilotContentHash(expectedPrevious)
-      )
-        throw new Error("DEV_PILOT_FENCE_CONFLICT");
-      if (body.runtimeInstanceId === startup.instanceId) return;
-    }
+    const staleRefs = await loadDevPreviousFence(manager, fences, scope, {
+      deploymentRef, cohortRef, startsAt: cohort.startAt, expiresAt: cohort.endAt,
+    }, env);
+    if (staleRefs && !staleRefs.deploymentStale && !staleRefs.cohortStale && staleRefs.instanceId === startup.instanceId) return;
     const actors = (await manager.query(
       "SELECT id FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-runtime-configuration' AND kind='SERVICE' FOR SHARE",
     )) as { id: string }[];
@@ -260,5 +292,8 @@ export async function publishDevWorkerFence(
         },
       ],
     );
+    return staleRefs;
   });
+  if (stale?.deploymentStale) console.log("DEV_PILOT_FENCE_STALE_DEPLOYMENT_REF");
+  if (stale?.cohortStale) console.log("DEV_PILOT_FENCE_STALE_COHORT_REF");
 }

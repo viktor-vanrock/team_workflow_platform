@@ -3,10 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import {
   devPilotCohortId,
+  devPilotFenceId,
   devPilotServiceProofSchema,
   verifyDevPilotServiceProof,
 } from "../../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
-import { publishDevWorkerFence } from "../../../packages/runtime-composition/src/pilot/dev-pilot-service.ts";
+import { loadDevPreviousFence, publishDevWorkerFence, validateDevPreviousFence } from "../../../packages/runtime-composition/src/pilot/dev-pilot-service.ts";
 import { PilotEffectGuard } from "../../../packages/runtime-composition/src/pilot/effect-guard.ts";
 
 const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
@@ -135,5 +136,55 @@ describe("dev pilot SERVICE confirmation", () => {
         deploymentRef: ref,
       }),
     ).rejects.toThrow("PILOT_EFFECT_FENCED");
+  });
+});
+
+describe("dev previous fence validation", () => {
+  const ref = { id: "deployment", version: 1, contentHash: `sha256:${"a".repeat(64)}` };
+  const cohortRef = { id: devPilotCohortId, version: 1, contentHash: `sha256:${"b".repeat(64)}` };
+  const instanceId = "00000000-0000-4000-8000-000000000010";
+  const fenceBody = {
+    schemaVersion: 1, mode: "COHORT_WRITES", environment: "NON_PROD",
+    deploymentRef: ref, cohortRef, runtimeInstanceId: instanceId,
+    startsAt: "2026-01-01T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z", revoked: false,
+  };
+  const old = { ...record, id: devPilotFenceId, kind: "FENCE" as const, body: fenceBody };
+  const head = { recordId: devPilotFenceId, version: 1 };
+  const expected = { deploymentRef: ref, cohortRef, startsAt: fenceBody.startsAt, expiresAt: fenceBody.expiresAt };
+  it("accepts stale exact deployment and cohort refs for publication", () => {
+    expect(validateDevPreviousFence(old, head, scope, {
+      ...expected, deploymentRef: { ...ref, version: 2 }, cohortRef: { ...cohortRef, version: 2 },
+    })).toEqual({ deploymentStale: true, cohortStale: true, instanceId });
+  });
+  it.each([
+    { ...fenceBody, revoked: true },
+    { ...fenceBody, mode: "DENY" },
+    { ...fenceBody, startsAt: "2025-01-01T00:00:00.000Z" },
+    { ...fenceBody, unexpected: true },
+    { ...fenceBody, deploymentRef: { ...ref, extra: true } },
+    { ...fenceBody, runtimeInstanceId: "invalid" },
+  ])("rejects non-reference content changes", (body) => {
+    expect(() => validateDevPreviousFence({ ...old, body }, head, scope, expected))
+      .toThrow("DEV_PILOT_FENCE_CONTENT_MISMATCH");
+  });
+  it("rejects a foreign scope or different head", () => {
+    expect(() => validateDevPreviousFence(old, { ...head, version: 2 }, scope, expected))
+      .toThrow("DEV_PILOT_FENCE_CONTENT_MISMATCH");
+    expect(() => validateDevPreviousFence(old, head, { ...scope, projectId: "foreign" }, expected))
+      .toThrow("DEV_PILOT_FENCE_CONTENT_MISMATCH");
+  });
+  it("rejects multiple heads before checking proofs", async () => {
+    const { contentHash, ...semantic_body } = old;
+    const row = { record_id: old.id, current_version: 1, current_hash: contentHash, semantic_body };
+    const query = vi.fn();
+    await expect(loadDevPreviousFence({ query }, [row, row], scope, expected, env))
+      .rejects.toThrow("DEV_PILOT_FENCE_MULTIPLE_HEADS");
+    expect(query).not.toHaveBeenCalled();
+  });
+  it("rejects an invalid SERVICE proof", async () => {
+    const { contentHash: _unused, ...semantic_body } = old;
+    const row = { record_id: old.id, current_version: 1, current_hash: pilotContentHash(semantic_body), semantic_body };
+    await expect(loadDevPreviousFence({ query: vi.fn().mockResolvedValue([]) }, [row], scope, expected, env))
+      .rejects.toThrow("DEV_PILOT_FENCE_PROOF_INVALID");
   });
 });

@@ -21,7 +21,7 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
-      } else if (match($0, /(CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_[A-Z_]+|worker\.startup\.step=[a-z_]+|framework\.error)( step=[a-z_]+ errorClass=[A-Za-z]+)?/)) {
+      } else if (match($0, /(CORPORATE_WORKER_DEV_FENCE_(MULTIPLE_HEADS|PROOF_INVALID|STALE_DEPLOYMENT_REF|STALE_COHORT_REF|CONTENT_MISMATCH)|DEV_PILOT_FENCE_(MULTIPLE_HEADS|PROOF_INVALID|STALE_DEPLOYMENT_REF|STALE_COHORT_REF|CONTENT_MISMATCH)|CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_[A-Z_]+|worker\.startup\.step=[a-z_]+|framework\.error)( step=[a-z_]+ errorClass=[A-Za-z]+)?/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /"reasonCode"[[:space:]]*:[[:space:]]*"[A-Z0-9_]+"/)) {
         print substr($0, RSTART, RLENGTH)

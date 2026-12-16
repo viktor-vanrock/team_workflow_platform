@@ -295,12 +295,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             PORT: "0",
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+          let jiraBinding: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
           const installJiraFixture = async () => {
             await publishDevJiraNetworkPolicy(fixture.source, qaEnv);
             const refs = await publishDevJiraConfiguration(fixture.source, qaEnv);
-            const jira = await publishDevJiraProjectBinding(fixture.source, qaEnv, refs);
-            await seedDevPilotFixture(fixture.source, qaEnv, jira.integrationBindingRef);
-            deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv, jira);
+            jiraBinding = await publishDevJiraProjectBinding(fixture.source, qaEnv, refs);
+            await seedDevPilotFixture(fixture.source, qaEnv, jiraBinding.integrationBindingRef);
+            deployment = await publishGeneratedDevRuntime(fixture.source, qaEnv, jiraBinding);
           };
           if (credentials === "absent") {
             vi.stubEnv("AWP_DATABASE_URL", "invalid-database-url");
@@ -432,6 +433,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             const startup = vi.spyOn(runtime.DeploymentStartup.prototype, "start");
             const worker = await startCorporateWorkerHost();
             let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
+            let revisedWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
             try {
               const scope = { workspaceId, projectId };
               const fences = new runtime.PublishedPilotFence(fixture.source, workspaceId, [
@@ -477,9 +479,48 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               );
               expect(configurationPublish).not.toHaveBeenCalled();
               expect(integrationPublish).not.toHaveBeenCalled();
+              const nextDigest = `sha256:${"b".repeat(64)}`;
+              const nextDeployment = await publishGeneratedDevRuntime(
+                fixture.source, { ...qaEnv, AWP_RUNTIME_IMAGE_DIGEST: nextDigest }, jiraBinding,
+              );
+              expect(nextDeployment.version).toBe(deployment.version + 1);
+              vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", nextDigest);
+              revisedWorker = await startCorporateWorkerHost();
+              const revisedFence = await fences.current(scope);
+              expect(revisedFence?.fenceRef.version).toBe(currentFence!.fenceRef.version + 1);
+              expect(revisedFence?.deploymentRef.version).toBe(nextDeployment.version);
+              expect(await fixture.source.query(
+                "SELECT count(*)::int AS count FROM pilot_record_headers WHERE workspace_id=$1 AND project_id=$2 AND kind='FENCE'",
+                [workspaceId, projectId],
+              )).toEqual([{ count: 1 }]);
+              await expect(oldGuard.assertEffectsAllowed(scope, 1, {
+                principalId: oldFence!.principalIds[0]!, purpose: "BUSINESS",
+                fenceRef: oldFence!.fenceRef, deploymentRef: oldFence!.deploymentRef,
+                cohortRef: oldFence!.cohortRef,
+              })).rejects.toThrow();
+              const fenceOnlyOldGuard = new runtime.PilotEffectGuard(
+                new runtime.TypeOrmProjectEffectGuard(fixture.source), fences,
+                oldStartup.instanceId, Date.now, { assertReady: async () => {} },
+              );
+              await expect(fenceOnlyOldGuard.assertEffectsAllowed(scope, 1, {
+                principalId: oldFence!.principalIds[0]!, purpose: "BUSINESS",
+                fenceRef: oldFence!.fenceRef, deploymentRef: oldFence!.deploymentRef,
+                cohortRef: oldFence!.cohortRef,
+              })).rejects.toThrow("PILOT_EFFECT_FENCED");
+              const fenceOnlyNewGuard = new runtime.PilotEffectGuard(
+                new runtime.TypeOrmProjectEffectGuard(fixture.source), fences,
+                revisedFence!.runtimeInstanceId, Date.now, { assertReady: async () => {} },
+              );
+              await expect(fenceOnlyNewGuard.assertEffectsAllowed(scope, 1, {
+                principalId: oldFence!.principalIds[0]!, purpose: "BUSINESS",
+                fenceRef: oldFence!.fenceRef, deploymentRef: revisedFence!.deploymentRef,
+                cohortRef: revisedFence!.cohortRef,
+              })).rejects.toThrow("PILOT_PIN_CONFLICT");
             } finally {
+              await revisedWorker?.close();
               await secondWorker?.close();
               await worker.close();
+              vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", digest);
               resolveSecret.mockRestore();
               pilotPublish.mockRestore();
               configurationPublish.mockRestore();
