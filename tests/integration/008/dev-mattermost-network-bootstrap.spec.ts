@@ -8,7 +8,10 @@ import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-compo
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
-import { publishDevMattermostNetworkPolicy } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
+import {
+  publishDevMattermostNetworkChain,
+  publishDevMattermostNetworkPolicy,
+} from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -73,7 +76,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               [workspaceId, originalRef.id],
             );
           const before = await snapshot();
-          const ref = await publishDevMattermostNetworkPolicy(fixture.source, env);
+          const ref = await publishDevMattermostNetworkChain(fixture.source, env);
           expect(ref).toMatchObject({ id: originalRef.id, version: 2 });
           const after = await snapshot();
           expect(after).toHaveLength(2);
@@ -84,6 +87,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             routes: [{ path: "/api/v4/posts", match: "EXACT", methods: ["POST"], queryKeys: [] }],
           });
           expect(await publishDevMattermostNetworkPolicy(fixture.source, env)).toEqual(ref);
+          expect(await publishDevMattermostNetworkChain(fixture.source, env)).toEqual(ref);
           await expect(
             publishDevMattermostNetworkPolicy(fixture.source, {
               ...env,
@@ -98,6 +102,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             await expect(
               publishDevMattermostNetworkPolicy(fixture.source, { ...env, ...override }),
             ).rejects.toThrow("DEV_MATTERMOST_NETWORK_ENVIRONMENT_DENIED");
+          await expect(
+            publishDevMattermostNetworkChain(fixture.source, {
+              ...env,
+              AWP_DEV_MATTERMOST_ENABLED: "false",
+            }),
+          ).rejects.toThrow("DEV_MATTERMOST_NETWORK_ENVIRONMENT_DENIED");
           expect(await snapshot()).toEqual(after);
           const audits = await fixture.source.query(
             "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap' ORDER BY occurred_at",

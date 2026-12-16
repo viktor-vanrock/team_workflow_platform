@@ -9,7 +9,10 @@ import {
   devMattermostEndpoint,
 } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
-import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
+import {
+  generateDevJiraNetworkPolicy,
+  publishDevJiraNetworkPolicy,
+} from "./dev-jira-network-bootstrap.mts";
 
 export function generateDevMattermostNetworkPolicy(env: NodeJS.ProcessEnv) {
   if (
@@ -34,6 +37,18 @@ export function generateDevMattermostNetworkPolicy(env: NodeJS.ProcessEnv) {
       contentHash: pilotContentHash(document) as `sha256:${string}`,
     },
   };
+}
+
+export async function publishDevMattermostNetworkChain(source: DataSource, env: NodeJS.ProcessEnv) {
+  const { ref } = generateDevMattermostNetworkPolicy(env);
+  const heads = (await source.query(
+    "SELECT current_version FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2",
+    [devBootstrapWorkspaceId, ref.id],
+  )) as { current_version: number }[];
+  if (heads.length > 1) throw new Error("DEV_MATTERMOST_NETWORK_POLICY_CONFLICT");
+  if (!heads.length || heads[0]!.current_version === 1)
+    await publishDevJiraNetworkPolicy(source, env);
+  return await publishDevMattermostNetworkPolicy(source, env);
 }
 
 export async function publishDevMattermostNetworkPolicy(
