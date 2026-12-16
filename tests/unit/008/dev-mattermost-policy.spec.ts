@@ -8,6 +8,8 @@ import {
   devMattermostCredentialIdentityFingerprint,
   devMattermostEnabled,
   devMattermostEndpoint,
+  devMattermostNotificationLimits,
+  devMattermostServerVersionRange,
   devMattermostTeamId,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 
@@ -46,6 +48,16 @@ describe("dev Mattermost policy", () => {
     expect(devMattermostTeamId).toBe("auo8bm3x37bytxx1e3temen9fe");
     expect(devMattermostBotUserId).toBe("19f3tquumty7f8k1tdo6wu845o");
     expect(devMattermostBotUsername).toBe("awp-bot");
+    expect(devMattermostServerVersionRange).toBeUndefined();
+    expect(devMattermostNotificationLimits).toEqual({
+      channelKind: "PRIVATE",
+      classificationCeiling: "INTERNAL",
+      requestTimeoutMs: 10_000,
+      maxAttempts: 1,
+      maxRequestsPerMinute: 10,
+      maxMessageCharacters: 512,
+      messageExpirySeconds: 900,
+    });
     expect(devMattermostCredentialIdentityFingerprint()).toBe(
       "sha256:825061641018dd1aff67734874257a6e752b1a80e0ddece3c08e08997025bc9b",
     );

@@ -43,4 +43,27 @@ describe("Mattermost profile publication", () => {
       }),
     ).toThrow(/SCOPE/u);
   });
+
+  it("still rejects a profile without reconciliation lookup evidence", () => {
+    const pilot = validateMattermostPilotMetadataPackage(metadata);
+    expect(() =>
+      validateMattermostProfile({
+        metadata: {
+          ...pilot,
+          validatedServerLimits: {
+            ...pilot.validatedServerLimits,
+            pendingPostIdLookupSupported: false,
+            effectMarkerLookupSupported: false,
+          },
+        },
+        profile: {
+          workspaceId: pilot.workspaceId,
+          projectId: pilot.projectId,
+          teamId: pilot.teamId,
+          botUserId: pilot.botUserId,
+          channelIds: pilot.channelIds,
+        },
+      }),
+    ).toThrow("MATTERMOST_PROFILE_RECONCILIATION_UNSUPPORTED");
+  });
 });

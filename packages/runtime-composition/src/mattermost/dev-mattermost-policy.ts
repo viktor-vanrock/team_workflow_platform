@@ -1,12 +1,24 @@
 import { createHash } from "node:crypto";
 
+import { devMattermostProfileIdentity } from "@awp/connector-mattermost";
+
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 
-export const devMattermostChannelId = "knqa7tsun7fht8stxzh6zifa9o";
-export const devMattermostTeamId = "auo8bm3x37bytxx1e3temen9fe";
-export const devMattermostBotUserId = "19f3tquumty7f8k1tdo6wu845o";
+export const devMattermostChannelId = devMattermostProfileIdentity.channelId;
+export const devMattermostTeamId = devMattermostProfileIdentity.teamId;
+export const devMattermostBotUserId = devMattermostProfileIdentity.botUserId;
 export const devMattermostBotUsername = "awp-bot";
 export const devMattermostCredentialField = "MATTERMOST_BOT_TOKEN";
+export const devMattermostServerVersionRange: string | undefined = undefined;
+export const devMattermostNotificationLimits = Object.freeze({
+  channelKind: "PRIVATE" as const,
+  classificationCeiling: "INTERNAL" as const,
+  requestTimeoutMs: 10_000,
+  maxAttempts: 1,
+  maxRequestsPerMinute: 10,
+  maxMessageCharacters: 512,
+  messageExpirySeconds: 900,
+});
 
 export function devMattermostCredentialIdentityFingerprint(): string {
   const identity = ["mm.sberdevices.ru", devMattermostBotUserId, devMattermostTeamId].join("\n");
