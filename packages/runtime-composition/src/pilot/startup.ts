@@ -12,13 +12,13 @@ import {
   RuntimeRegistrationRepository,
 } from "@awp/platform-persistence-typeorm";
 
+import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 import {
   type DeploymentPolicy,
   type DeploymentPolicyValidationOptions,
   parseDeploymentPolicy,
 } from "./deployment-config.ts";
 import { PinnedNetworkTransport } from "./network-policy.ts";
-import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 
 export interface DeploymentStartupPort {
   assertReady(scope: ProjectScope, deploymentRef: ExactRevisionRef): Promise<void>;

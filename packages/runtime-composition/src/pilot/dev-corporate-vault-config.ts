@@ -1,6 +1,6 @@
 import type { DataSource } from "typeorm";
 
-import { assertExactRevisionRef, pilotContentHash, type ExactRevisionRef } from "@awp/platform-core";
+import { assertExactRevisionRef, type ExactRevisionRef, pilotContentHash } from "@awp/platform-core";
 
 import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";

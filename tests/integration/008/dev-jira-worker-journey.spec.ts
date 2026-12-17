@@ -11,8 +11,8 @@ import { currentAuthority } from "../../../apps/api/src/extensions/onboarding/du
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
-import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
 import { TypeOrmJiraRepository } from "../../../apps/mock-hub/src/jira/jira.repository.ts";
+import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
 import { JiraEffectRepository } from "../../../packages/connector-jira-persistence-typeorm/src/jira-effect.repository.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
@@ -23,8 +23,8 @@ import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
-import { publishDevMattermostNetworkChain } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
+import { publishDevMattermostNetworkChain } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
@@ -156,7 +156,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
       ].map((scenario) => ({ mattermostEnabled: false, mattermostLostResponse: false, ...scenario }))),
     )(
       "$scenario on $image",
-      async ({ image, lostResponse, crashAfterResponse, draftOnboarding, mattermostEnabled = false, mattermostLostResponse = false }) => {
+      async ({ image, lostResponse, crashAfterResponse, draftOnboarding, mattermostEnabled, mattermostLostResponse }) => {
         const log =
           lostResponse || crashAfterResponse || mattermostLostResponse
             ? vi.spyOn(console, "error").mockImplementation(() => {})
@@ -212,7 +212,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await new Promise<void>((resolve) => { mattermost.listen(0, "127.0.0.1", resolve); });
           endpoints.mattermostPort = (mattermost.address() as AddressInfo).port;
           jira = await startJiraHttpFixture008(fixture.postgres.url);
-          const originalIssue = TypeOrmJiraRepository.prototype.issue;
+          const originalIssue = Object.getOwnPropertyDescriptor(TypeOrmJiraRepository.prototype, "issue")!.value as TypeOrmJiraRepository["issue"];
           const issue = vi.spyOn(TypeOrmJiraRepository.prototype, "issue").mockImplementation(
             async function (this: TypeOrmJiraRepository, id: string) {
               const result = await originalIssue.call(this, id);
@@ -684,7 +684,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
             expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
             expect((await confirm()).commandId).toBe(first.commandId);
-            await new Promise((resolve) => setTimeout(resolve, 3000));
+            await new Promise<void>((resolve) => { setTimeout(resolve, 3000); });
             expect(mattermostPosts).toHaveLength(1);
           } else {
             expect(mattermostPosts).toHaveLength(0);

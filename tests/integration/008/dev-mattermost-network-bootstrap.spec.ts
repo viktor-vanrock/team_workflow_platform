@@ -188,19 +188,19 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             evidence.ref,
           );
           const configurationSnapshot = async () =>
-            fixture.source.query(
+            (await fixture.source.query(
               "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action='mattermost-configuration.bootstrap' ORDER BY attributes->>'id'",
               [workspaceId, projectId],
-            );
+            )) as { actor: { kind: string } }[];
           const configurationAudits = await configurationSnapshot();
           expect(configuration.document).toMatchObject({
             provider: "mattermost",
             projects: [{ projectId, endpoint: "https://mm.sberdevices.ru", integrationBindingRef: configuration.integrationBindingRef }],
           });
-          const bindingAudits = await fixture.source.query(
+          const bindingAudits = (await fixture.source.query(
             "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
             [workspaceId, projectId],
-          );
+          )) as { actor: { kind: string } }[];
           expect(bindingAudits).toHaveLength(2);
           expect(bindingAudits.every((entry: { actor: { kind: string } }) => entry.actor.kind === "SERVICE")).toBe(true);
           expect(configurationAudits).toHaveLength(2);

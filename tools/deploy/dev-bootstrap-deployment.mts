@@ -1,5 +1,6 @@
 import { pilotContentHash, samePilotRef } from "../../packages/platform-core/src/index.ts";
 import { workspaceIdentityPolicyDocument } from "../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
+import { devMattermostEnabled, devMattermostEndpoint } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { parseDeploymentPolicy } from "../../packages/runtime-composition/src/pilot/deployment-config.ts";
 import {
   devBootstrapProjectId,
@@ -11,7 +12,6 @@ import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
 import type { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
-import { devMattermostEnabled, devMattermostEndpoint } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();

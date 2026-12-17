@@ -79,7 +79,7 @@ describe("corporate Mattermost worker", () => {
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "acknowledgeEnqueued").mockResolvedValue(
       command as never,
     );
-    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+    const load = vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "markDispatched").mockResolvedValue(
       command as never,
     );
@@ -139,7 +139,7 @@ describe("corporate Mattermost worker", () => {
     expect(log).not.toHaveBeenCalled();
     const intentId = `notification:${"a".repeat(32)}`;
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "recoverExpired").mockResolvedValue([]);
-    vi.mocked(TypeOrmCommandDeliveryStore.prototype.load).mockResolvedValue({
+    load.mockResolvedValue({
       ...command,
       source: { notificationIntentId: intentId },
       effectInvocationStartedAt: new Date(),

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { createCorporateStartupComposition } from "../../../packages/runtime-composition/src/pilot/corporate-startup-composition.ts";
-import { PinnedNetworkTransport, type OutboundNetworkPolicy } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
+import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { DeploymentStartup } from "../../../packages/runtime-composition/src/pilot/startup.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 

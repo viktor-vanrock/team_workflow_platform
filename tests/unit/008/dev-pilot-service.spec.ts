@@ -182,7 +182,7 @@ describe("dev previous fence validation", () => {
     expect(query).not.toHaveBeenCalled();
   });
   it("rejects an invalid SERVICE proof", async () => {
-    const { contentHash: _unused, ...semantic_body } = old;
+    const semantic_body = { ...recordBody, id: devPilotFenceId, kind: "FENCE" as const, body: fenceBody };
     const row = { record_id: old.id, current_version: 1, current_hash: pilotContentHash(semantic_body), semantic_body };
     await expect(loadDevPreviousFence({ query: vi.fn().mockResolvedValue([]) }, [row], scope, expected, env))
       .rejects.toThrow("DEV_PILOT_FENCE_PROOF_INVALID");

@@ -18,6 +18,7 @@ import {
   createWorkspaceInstallationDataSource,
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
+import { devMattermostChannelId, devMattermostEnabled } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
@@ -25,17 +26,15 @@ import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { ensureDevJiraConnectorGrants, ensureDevMattermostConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
-import { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
+import { devBootstrapProjectId, devBootstrapWorkspaceId, generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
-import { publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
+import { publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
-import { devMattermostChannelId, devMattermostEnabled } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
-import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
