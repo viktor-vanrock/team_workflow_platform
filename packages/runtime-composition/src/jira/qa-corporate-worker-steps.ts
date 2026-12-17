@@ -53,6 +53,28 @@ const stableUuid = (value: string) => {
   return `${hash.slice(0, 8).join("")}-${hash.slice(8, 12).join("")}-${hash.slice(12, 16).join("")}-${hash.slice(16, 20).join("")}-${hash.slice(20).join("")}`;
 };
 
+export function logDevJiraCreateStage(draftId: unknown, code: string): void {
+  if (
+    !devJiraOnlyWorker({ component: "worker", env: process.env }) ||
+    typeof draftId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId) ||
+    !new Set([
+      "JIRA_CREATED",
+      "RECORD_CREATED_FAILED",
+      "READ_BACK_STARTED",
+      "READ_BACK_SUCCEEDED",
+      "READ_BACK_FAILED",
+      "MATERIALIZATION_STARTED",
+      "MATERIALIZATION_SUCCEEDED",
+      "MATERIALIZATION_FAILED",
+      "LEASE_EXPIRED",
+      "FENCE_REJECTED",
+    ]).has(code)
+  )
+    return;
+  console.info(`DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}`);
+}
+
 export interface CorporateJiraCreateObservationAuthority {
   read(
     command: ConnectorCommand,
@@ -137,6 +159,10 @@ export function createQaJiraCorporateWorkerSteps(
         if (!scope) return 0;
         const command = await delivery.load(scope);
         if (!command) throw new Error("CORPORATE_JIRA_COMMAND_NOT_FOUND");
+        let stage: "OTHER" | "RECORD_CREATED" | "READ_BACK" | "MATERIALIZATION" = "OTHER";
+        let leaseExpiresAt: Date | undefined;
+        const logStage = (code: string) =>
+          logDevJiraCreateStage(command.source.intakeDraftId, code);
         try {
           await input.commands.guard.assertCommandAllowed(command);
           const grant = bindingFor(command);
@@ -149,6 +175,7 @@ export function createQaJiraCorporateWorkerSteps(
           const gate = await revalidateQaJiraRequestCreateEffect(input.source, command, pins);
           const dispatched = await delivery.markDispatched(scope, gate.evaluatedAt, 30_000, gate);
           if (!dispatched.executionLeaseExpiresAt) throw new Error("CORPORATE_JIRA_LEASE_REQUIRED");
+          leaseExpiresAt = dispatched.executionLeaseExpiresAt;
           await effects.ensure({
             id: stableUuid(`jira-effect:${dispatched.effectIdempotencyKey}`),
             commandId: dispatched.id,
@@ -174,7 +201,20 @@ export function createQaJiraCorporateWorkerSteps(
               createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId),
               effects,
               claim,
-              { ambiguousOnCreateFailure: devJiraOnlyWorker({ component: "worker", env: process.env }) },
+              {
+                ambiguousOnCreateFailure: devJiraOnlyWorker({
+                  component: "worker",
+                  env: process.env,
+                }),
+                onCreated: () => {
+                  logStage("JIRA_CREATED");
+                  stage = "RECORD_CREATED";
+                },
+                onObserve: () => {
+                  stage = "READ_BACK";
+                  logStage("READ_BACK_STARTED");
+                },
+              },
             ),
             receipts: new PersistentJiraRequestSubEffectStore(effects, claim),
           });
@@ -205,11 +245,18 @@ export function createQaJiraCorporateWorkerSteps(
                 dispatched.payload as OperationalRequestCreateInput,
               ),
           );
+          if ((stage as string) !== "READ_BACK") {
+            stage = "READ_BACK";
+            logStage("READ_BACK_STARTED");
+          }
           const observation = await input.createObservation.read(
             dispatched,
             pins,
             result as QaOperationalRequestCreateResult,
           );
+          logStage("READ_BACK_SUCCEEDED");
+          stage = "MATERIALIZATION";
+          logStage("MATERIALIZATION_STARTED");
           await delivery.confirmWith(
             scope,
             result,
@@ -229,8 +276,22 @@ export function createQaJiraCorporateWorkerSteps(
               leaseExpiresAt: dispatched.executionLeaseExpiresAt,
             },
           );
+          logStage("MATERIALIZATION_SUCCEEDED");
           return 1;
-        } catch {
+        } catch (error) {
+          const fenceRejected =
+            error instanceof Error &&
+            (error.message === "COMMAND_EXECUTION_FENCE_REJECTED" ||
+              error.message === "JIRA_EFFECT_FENCE_REJECTED");
+          if (fenceRejected)
+            logStage(
+              leaseExpiresAt && leaseExpiresAt.getTime() <= Date.now()
+                ? "LEASE_EXPIRED"
+                : "FENCE_REJECTED",
+            );
+          if (stage === "READ_BACK") logStage("READ_BACK_FAILED");
+          if ((stage as string) === "RECORD_CREATED") logStage("RECORD_CREATED_FAILED");
+          if (stage === "MATERIALIZATION") logStage("MATERIALIZATION_FAILED");
           // Never log provider errors or tokens. Durable recovery preserves marked-effect semantics.
           console.error("CORPORATE_JIRA_COMMAND_DEFERRED");
           return 0;
