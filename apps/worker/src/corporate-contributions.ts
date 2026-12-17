@@ -38,6 +38,8 @@ import {
   createWorkerRetryAdmission,
   devJiraOnlyWorker,
   devMattermostEnabled,
+  devQaProjectId,
+  devQaWorkspaceId,
   type Feature005AutomationEventPublisher,
   feature005AutomationEventTypes,
   pilotNonLocalWorkerKeys,
@@ -45,6 +47,29 @@ import {
 } from "@awp/runtime-composition";
 
 import type { NamedWorkerLoopContribution } from "./app.module.ts";
+
+export function logDevProbeResults(
+  observations: readonly {
+    workspaceId: string;
+    projectId: string;
+    operation: string;
+    status: string;
+  }[],
+  env: NodeJS.ProcessEnv,
+): void {
+  if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return;
+  for (const observation of observations) {
+    if (
+      observation.workspaceId === devQaWorkspaceId &&
+      observation.projectId === devQaProjectId &&
+      (observation.operation === "request.create" || observation.operation === "request.read") &&
+      (observation.status === "AVAILABLE" ||
+        observation.status === "DEGRADED" ||
+        observation.status === "UNAVAILABLE")
+    )
+      console.log(`DEV_JIRA_PROBE operation=${observation.operation} status=${observation.status}`);
+  }
+}
 
 /** Report only immutable identifiers from quarantined demo effects, never provider data. */
 export async function reportDevAmbiguousJiraEffects(
@@ -142,6 +167,7 @@ export function createCorporateWorkerContributions(
       deadlineMs: 5_000,
       validForMs: 120_000,
       deploymentScope: deployment,
+      onCompleted: (observations) => logDevProbeResults(observations, process.env),
     });
     const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
@@ -218,6 +244,8 @@ export function createCorporateWorkerContributions(
     deadlineMs: 5_000,
     validForMs: 120_000,
     deploymentScope: deployment,
+    onCompleted: (observations: Parameters<typeof logDevProbeResults>[0]) =>
+      logDevProbeResults(observations, process.env),
   };
   const requestedProbes = createRequestedCapabilityProbeWorker(input.source, probeOptions);
   const maintenanceProbes = createCapabilityProbeMaintenanceWorker(input.source, {

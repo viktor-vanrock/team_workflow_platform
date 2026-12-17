@@ -40,6 +40,7 @@ export interface RequestedCapabilityProbeOptions {
   readonly deadlineMs: number;
   readonly validForMs: number;
   readonly deploymentScope?: Readonly<{ workspaceId: string; projectIds: readonly string[] }>;
+  readonly onCompleted?: (observations: readonly SafeCapabilityProbeInput[]) => void;
   /** Independent current SERVICE/provider authority; the requester is reauthorized internally. */
   readonly authorize?: (target: RequestedProbeTarget, signal: AbortSignal) => Promise<boolean>;
   /** Safe capability observation only; this port must never run a provider write. */
@@ -302,6 +303,7 @@ export function createRequestedCapabilityProbeWorker(
       );
       for (const row of claimed) {
         const observations: ReturnType<typeof createSafeCapabilityProbe>[] = [];
+        let committed = false;
         let valid = await isCurrent(row);
         for (const target of row.semantic_body.targets) {
           if (!valid) break;
@@ -389,10 +391,16 @@ export function createRequestedCapabilityProbeWorker(
             ],
           );
           if (valid) {
+            committed = true;
             completed++;
             probes += refs.length;
           } else rejected++;
         });
+        if (committed && options.onCompleted) {
+          try {
+            options.onCompleted(observations);
+          } catch {}
+        }
       }
       return { completed, rejected, probes };
     },

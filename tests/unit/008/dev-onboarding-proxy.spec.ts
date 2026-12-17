@@ -3,17 +3,75 @@ import type { AddressInfo } from "node:net";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { devOnboardingViewAllowed } from "../../../apps/api/src/extensions/onboarding/published-http.ts";
+import {
+  devOnboardingBindingRef,
+  devOnboardingViewAllowed,
+} from "../../../apps/api/src/extensions/onboarding/published-http.ts";
 import { createQaProxy } from "../../../apps/api/src/workspace/qa-proxy.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,
 } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
+import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 
 const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
 const root = `/qa-api/api/v1/workspaces/${devQaWorkspaceId}/projects/${devQaProjectId}`;
 
 describe("development onboarding access", () => {
+  it("returns only the current hash-verified fixed demo binding when onboarding has no ref", async () => {
+    const id = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
+    const content = {
+      id,
+      revisionId: "revision",
+      workspaceId: devQaWorkspaceId,
+      projectId: devQaProjectId,
+      version: 1,
+      key: "demo",
+      entries: [],
+    };
+    const hash = integrationConfigurationHash("project_integration_binding", content);
+    const row = {
+      id,
+      workspace_id: devQaWorkspaceId,
+      project_id: devQaProjectId,
+      current_published_version: 1,
+      row_version: 7,
+      version: 1,
+      status: "PUBLISHED",
+      content,
+      content_hash: hash,
+    };
+    const query = vi.fn(async (_sql: string, _parameters: unknown[]) => [row]);
+    const manager = { query } as never;
+    const run = (environment = env, project = devQaProjectId) =>
+      devOnboardingBindingRef(manager, devQaWorkspaceId, project, environment, undefined);
+    expect(await run()).toEqual({ id, version: 1, contentHash: hash, rowVersion: 7 });
+    expect(query.mock.calls[0]?.[1]).toEqual([devQaWorkspaceId, devQaProjectId, id]);
+    for (const environment of [
+      { ...env, AWP_ENVIRONMENT: "" },
+      { ...env, AWP_SUPERADMIN_ENVIRONMENT: "" },
+    ])
+      expect(await run(environment)).toBeUndefined();
+    expect(await run(env, "other")).toBeUndefined();
+    for (const change of [
+      { id: "other" },
+      { project_id: "other" },
+      { current_published_version: 2 },
+      { version: 2 },
+      { status: "DRAFT" },
+      { content_hash: `sha256:${"0".repeat(64)}` },
+    ]) {
+      query.mockResolvedValueOnce([{ ...row, ...change }]);
+      expect(await run()).toBeUndefined();
+    }
+    query.mockResolvedValueOnce([]);
+    expect(await run()).toBeUndefined();
+    const existing = { id: "another-binding", version: 3, contentHash: hash };
+    query.mockResolvedValueOnce([{ row_version: 9 }] as never);
+    expect(
+      await devOnboardingBindingRef(manager, devQaWorkspaceId, devQaProjectId, env, existing),
+    ).toEqual({ ...existing, rowVersion: 9 });
+  });
   it("limits the row version view to both flags and the exact demo scope", () => {
     expect(devOnboardingViewAllowed(devQaWorkspaceId, devQaProjectId, env)).toBe(true);
     expect(devOnboardingViewAllowed(devQaWorkspaceId, devQaProjectId, {})).toBe(false);
