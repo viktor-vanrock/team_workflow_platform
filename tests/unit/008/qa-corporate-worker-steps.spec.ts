@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersistentJiraRequestCreatePort } from "../../../packages/connector-jira-persistence-typeorm/src/request-create.persistence.ts";
 import { TypeOrmCommandDeliveryStore } from "../../../packages/platform-persistence-typeorm/src/index.ts";
 import {
-  createQaJiraCorporateWorkerSteps,
   corporateJiraDeferredReason,
+  createQaJiraCorporateWorkerSteps,
   logDevJiraCreateStage,
 } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 

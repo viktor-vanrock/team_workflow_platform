@@ -39,7 +39,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 afterAll(async () => {
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
   dom.window.close();
   vi.unstubAllGlobals();
 });
