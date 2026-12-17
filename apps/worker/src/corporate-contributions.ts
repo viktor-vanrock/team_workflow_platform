@@ -43,6 +43,7 @@ import {
   type Feature005AutomationEventPublisher,
   feature005AutomationEventTypes,
   pilotNonLocalWorkerKeys,
+  type RequestedProbeRejectionCode,
   type RuntimeEnvironment,
 } from "@awp/runtime-composition";
 
@@ -69,6 +70,32 @@ export function logDevProbeResults(
     )
       console.log(`DEV_JIRA_PROBE operation=${observation.operation} status=${observation.status}`);
   }
+}
+
+export function logDevProbeRejection(
+  scope: { workspaceId: string; projectId: string },
+  code: RequestedProbeRejectionCode,
+  env: NodeJS.ProcessEnv,
+): void {
+  if (
+    env.AWP_ENVIRONMENT === "NON_PROD" &&
+    env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+    scope.workspaceId === devQaWorkspaceId &&
+    scope.projectId === devQaProjectId &&
+    [
+      "REQUEST_INVALID",
+      "INITIATOR_DENIED",
+      "REPORT_INVALID",
+      "TARGET_INVALID",
+      "BINDING_INVALID",
+      "CONFIGURATION_INVALID",
+      "PROVIDER_AUTHORITY_DENIED",
+      "PROVIDER_DEADLINE",
+      "PROVIDER_FAILED",
+      "PROVIDER_UNAVAILABLE",
+    ].includes(code)
+  )
+    console.log(`DEV_JIRA_PROBE_REJECTED code=${code}`);
 }
 
 /** Report only immutable identifiers from quarantined demo effects, never provider data. */
@@ -168,6 +195,7 @@ export function createCorporateWorkerContributions(
       validForMs: 120_000,
       deploymentScope: deployment,
       onCompleted: (observations) => logDevProbeResults(observations, process.env),
+      onRejected: (scope, code) => logDevProbeRejection(scope, code, process.env),
     });
     const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
@@ -246,6 +274,10 @@ export function createCorporateWorkerContributions(
     deploymentScope: deployment,
     onCompleted: (observations: Parameters<typeof logDevProbeResults>[0]) =>
       logDevProbeResults(observations, process.env),
+    onRejected: (
+      scope: Parameters<typeof logDevProbeRejection>[0],
+      code: RequestedProbeRejectionCode,
+    ) => logDevProbeRejection(scope, code, process.env),
   };
   const requestedProbes = createRequestedCapabilityProbeWorker(input.source, probeOptions);
   const maintenanceProbes = createCapabilityProbeMaintenanceWorker(input.source, {

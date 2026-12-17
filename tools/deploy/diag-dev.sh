@@ -21,6 +21,13 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /QA_CONFIRM_REJECTED code=(QA_JIRA_VALIDATION_EVIDENCE_PENDING|QA_DRAFT_DEFINITION_OUTDATED|QA_DRAFT_CREATE_IDENTITY_CONFLICT|IDEMPOTENCY_KEY_CONFLICT|QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED|HTTP_409) correlationId=[0-9a-fA-F-]+/)) {
+        line = substr($0, RSTART, RLENGTH)
+        correlation = line
+        sub(/^.*correlationId=/, "", correlation)
+        if (length(correlation) >= 16 && length(correlation) <= 64) print line
+      } else if (match($0, /DEV_JIRA_PROBE_REJECTED code=(REQUEST_INVALID|INITIATOR_DENIED|REPORT_INVALID|TARGET_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|PROVIDER_AUTHORITY_DENIED|PROVIDER_DEADLINE|PROVIDER_FAILED|PROVIDER_UNAVAILABLE)/)) {
+        print substr($0, RSTART, RLENGTH)
       } else if (match($0, /DEV_JIRA_PROBE operation=request\.(create|read) status=(AVAILABLE|DEGRADED|UNAVAILABLE)/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /(CORPORATE_WORKER_DEV_FENCE_(MULTIPLE_HEADS|PROOF_INVALID|STALE_DEPLOYMENT_REF|STALE_COHORT_REF|CONTENT_MISMATCH)|DEV_PILOT_FENCE_(MULTIPLE_HEADS|PROOF_INVALID|STALE_DEPLOYMENT_REF|STALE_COHORT_REF|CONTENT_MISMATCH)|CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_[A-Z_]+|worker\.startup\.step=[a-z_]+|framework\.error)( step=[a-z_]+ errorClass=[A-Za-z]+)?/)) {
@@ -73,8 +80,8 @@ for pod in $pods; do
       previous=
       [ "$log_kind" = previous ] && previous=--previous
       oc -n "$namespace" logs "$pod" -c "$container" $previous --tail=200 --timestamps=true 2>&1 \
-        | mask_sensitive_lines \
-        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_JIRA_PROBE|framework\.error' \
+        | safe_logs \
+        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_JIRA_PROBE|QA_CONFIRM_REJECTED|framework\.error' \
         | tail -n 50 || true
     done
   done

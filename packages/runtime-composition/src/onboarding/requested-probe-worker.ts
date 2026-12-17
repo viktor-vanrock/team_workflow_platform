@@ -41,6 +41,7 @@ export interface RequestedCapabilityProbeOptions {
   readonly validForMs: number;
   readonly deploymentScope?: Readonly<{ workspaceId: string; projectIds: readonly string[] }>;
   readonly onCompleted?: (observations: readonly SafeCapabilityProbeInput[]) => void;
+  readonly onRejected?: (scope: ProjectScope, code: RequestedProbeRejectionCode) => void;
   /** Independent current SERVICE/provider authority; the requester is reauthorized internally. */
   readonly authorize?: (target: RequestedProbeTarget, signal: AbortSignal) => Promise<boolean>;
   /** Safe capability observation only; this port must never run a provider write. */
@@ -52,6 +53,17 @@ export interface RequestedCapabilityProbeOptions {
     safeIssueCodes: readonly string[];
   }>;
 }
+export type RequestedProbeRejectionCode =
+  | "REQUEST_INVALID"
+  | "INITIATOR_DENIED"
+  | "REPORT_INVALID"
+  | "TARGET_INVALID"
+  | "BINDING_INVALID"
+  | "CONFIGURATION_INVALID"
+  | "PROVIDER_AUTHORITY_DENIED"
+  | "PROVIDER_DEADLINE"
+  | "PROVIDER_FAILED"
+  | "PROVIDER_UNAVAILABLE";
 const rows = <T>(raw: unknown): T[] => {
   const a = raw as unknown[];
   return (Array.isArray(a[0]) ? a[0] : a) as T[];
@@ -73,7 +85,10 @@ const issueCodes = new Set([
   "PROVIDER_CONFIGURATION_DRIFT",
 ]);
 
-async function current(manager: EntityManager, row: Row): Promise<boolean> {
+async function current(
+  manager: EntityManager,
+  row: Row,
+): Promise<RequestedProbeRejectionCode | undefined> {
   const job = row.semantic_body;
   if (
     pilotContentHash(job) !== row.content_hash ||
@@ -81,7 +96,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
     !job.targets.length ||
     job.targets.length > 32
   )
-    return false;
+    return "REQUEST_INVALID";
   const scope = {
     kind: "PROJECT" as const,
     workspaceId: job.workspaceId,
@@ -95,7 +110,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
     "SELECT p.classification_key FROM projects p JOIN workspaces w ON w.id=p.workspace_id WHERE p.workspace_id=$1 AND p.id=$2 AND p.registration_status='ACTIVE' AND p.state IN ('ACTIVE','SUSPENDED') AND w.state='ACTIVE' FOR SHARE OF p,w",
     [job.workspaceId, job.projectId],
   )) as { classification_key: string }[];
-  if (!identity.length || !project.length) return false;
+  if (!identity.length || !project.length) return "INITIATOR_DENIED";
   await manager.query(
     "SELECT id FROM workspace_memberships WHERE workspace_id=$1 AND principal_id=$2 ORDER BY id FOR SHARE",
     [job.workspaceId, job.actor.principalId],
@@ -138,7 +153,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
         ),
     )
   )
-    return false;
+    return "INITIATOR_DENIED";
   const first = job.targets[0]!;
   const reports = (await manager.query(
     "SELECT id,report,outcome,content_hash,subject_version FROM integration_validation_reports WHERE workspace_id=$1 AND project_id=$2 AND subject_kind='BINDING' AND subject_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1",
@@ -159,7 +174,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
     report.content_hash !== first.bindingRef.contentHash ||
     pilotContentHash(report.report) !== job.validationReportRef.contentHash
   )
-    return false;
+    return "REPORT_INVALID";
   for (const target of job.targets) {
     if (
       target.workspaceId !== job.workspaceId ||
@@ -167,7 +182,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
       !equal(target.bindingRef, first.bindingRef) ||
       !equal(target.validationReportRef, job.validationReportRef)
     )
-      return false;
+      return "TARGET_INVALID";
     const bindings = (await manager.query(
       "SELECT r.content,r.content_hash FROM project_integration_binding_revisions r WHERE r.workspace_id=$1 AND r.project_id=$2 AND r.header_id=$3 AND r.version=$4 AND r.status IN ('VALIDATED','PUBLISHED') AND r.version=(SELECT max(v.version) FROM project_integration_binding_revisions v WHERE v.workspace_id=r.workspace_id AND v.project_id=r.project_id AND v.header_id=r.header_id) FOR SHARE",
       [job.workspaceId, job.projectId, target.bindingRef.id, target.bindingRef.version],
@@ -179,7 +194,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
       integrationConfigurationHash("project_integration_binding", binding.content) !==
         binding.content_hash
     )
-      return false;
+      return "BINDING_INVALID";
     const entries = binding.content.entries as Record<string, unknown>[];
     if (
       !entries.some(
@@ -191,7 +206,7 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
           pinned(e.profileRef, target.profileRef),
       )
     )
-      return false;
+      return "BINDING_INVALID";
     const load = async (
       table: "connector_profile" | "connection" | "connector_mapping",
       ref: ExactRevisionRef,
@@ -215,13 +230,13 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
       !pinned(profile.connectionRef, target.connectionRef) ||
       Boolean(profile.mappingRef) !== Boolean(target.mappingRef)
     )
-      return false;
+      return "CONFIGURATION_INVALID";
     if (
       target.mappingRef &&
       (!pinned(profile.mappingRef, target.mappingRef) ||
         !(await load("connector_mapping", target.mappingRef)))
     )
-      return false;
+      return "CONFIGURATION_INVALID";
     const capabilities = (
       profile.capabilityConfigurations as {
         capabilityKey: string;
@@ -240,9 +255,9 @@ async function current(manager: EntityManager, row: Row): Promise<boolean> {
       capabilities[0]!.operations.filter((value) => value.operation === target.operation).length !==
         1
     )
-      return false;
+      return "CONFIGURATION_INVALID";
   }
-  return true;
+  return undefined;
 }
 async function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort!: () => void;
@@ -304,9 +319,10 @@ export function createRequestedCapabilityProbeWorker(
       for (const row of claimed) {
         const observations: ReturnType<typeof createSafeCapabilityProbe>[] = [];
         let committed = false;
-        let valid = await isCurrent(row);
+        let finalized = false;
+        let rejection = await isCurrent(row);
         for (const target of row.semantic_body.targets) {
-          if (!valid) break;
+          if (rejection) break;
           const signal = AbortSignal.timeout(options.deadlineMs);
           let result: Pick<SafeCapabilityProbeInput, "status" | "safeIssueCodes"> = {
             status: "UNAVAILABLE",
@@ -314,8 +330,8 @@ export function createRequestedCapabilityProbeWorker(
           };
           try {
             if (options.observe && options.authorize) {
-              valid = await bounded(isCurrent(row), signal);
-              if (!valid) break;
+              rejection = await bounded(isCurrent(row), signal);
+              if (rejection) break;
               if (!(await bounded(options.authorize(target, signal), signal)))
                 result = {
                   status: "UNAVAILABLE",
@@ -366,10 +382,11 @@ export function createRequestedCapabilityProbeWorker(
             [row.request_id, token],
           )) as unknown[];
           if (!held.length) return;
-          valid =
-            valid &&
-            observations.length === row.semantic_body.targets.length &&
-            (await current(manager, row));
+          rejection ??=
+            observations.length === row.semantic_body.targets.length
+              ? await current(manager, row)
+              : "REQUEST_INVALID";
+          const valid = !rejection;
           const refs: ExactRevisionRef[] = [];
           if (valid)
             for (const observation of observations) {
@@ -390,12 +407,34 @@ export function createRequestedCapabilityProbeWorker(
               valid ? null : "CAPABILITY_PROBE_REQUEST_STALE",
             ],
           );
+          finalized = true;
           if (valid) {
             committed = true;
             completed++;
             probes += refs.length;
           } else rejected++;
         });
+        const unavailable = committed
+          ? observations.find((item) => item.status === "UNAVAILABLE")
+          : undefined;
+        const logCode =
+          rejection ??
+          (unavailable
+            ? unavailable.safeIssueCodes.includes("CAPABILITY_PROBE_AUTHORITY_DENIED")
+              ? "PROVIDER_AUTHORITY_DENIED"
+              : unavailable.safeIssueCodes.includes("CAPABILITY_PROBE_DEADLINE")
+                ? "PROVIDER_DEADLINE"
+                : unavailable.safeIssueCodes.includes("CAPABILITY_PROBE_FAILED")
+                  ? "PROVIDER_FAILED"
+                  : "PROVIDER_UNAVAILABLE"
+            : undefined);
+        if (finalized && logCode && options.onRejected) {
+          try {
+            options.onRejected(row.semantic_body, logCode);
+          } catch {
+            continue;
+          }
+        }
         if (committed && options.onCompleted) {
           try {
             options.onCompleted(observations);

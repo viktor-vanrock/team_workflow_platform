@@ -1,12 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { logDevProbeResults } from "../../../apps/worker/src/corporate-contributions.ts";
+import {
+  logDevProbeRejection,
+  logDevProbeResults,
+} from "../../../apps/worker/src/corporate-contributions.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,
 } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 
 describe("dev probe logging", () => {
+  it("logs one whitelisted rejection only in the demo dev scope", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
+      const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
+      logDevProbeRejection(scope, "REPORT_INVALID", env);
+      logDevProbeRejection(scope, "PROVIDER_DEADLINE", { ...env, AWP_ENVIRONMENT: "PROD" });
+      logDevProbeRejection({ ...scope, projectId: "other" }, "REPORT_INVALID", env);
+      logDevProbeRejection(scope, "secret" as never, env);
+      expect(log.mock.calls).toEqual([["DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
   it("logs only safe committed demo operation and status fields with both flags", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
