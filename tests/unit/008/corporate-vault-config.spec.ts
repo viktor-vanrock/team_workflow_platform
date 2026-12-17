@@ -108,6 +108,166 @@ function fixture() {
 }
 
 describe("corporate Vault configuration", () => {
+  it("permits only a write-only fixed Mattermost credential in the opted-in demo worker", () => {
+    const { config, publications } = fixture();
+    const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const deployment = { ...policy, workspaceId, projectIds: [projectId] };
+    const scopedEnvironment = {
+      profile: "non-local",
+      environmentScope: "NON_PROD",
+      deployment,
+    } as never;
+    const connectors = [config.connectors[0]!, config.connectors[2]!].map((connector) => {
+      const isMattermost = connector.grant.binding.provider === "MATTERMOST";
+      const binding = {
+        ...connector.grant.binding,
+        workspaceId,
+        projectId,
+        ...(isMattermost
+          ? {
+              endpoint: "https://mm.sberdevices.ru",
+              routes: [
+                {
+                  method: "POST",
+                  path: "/api/v4/posts",
+                  match: "EXACT",
+                  purpose: "CONNECTOR_WRITE",
+                },
+              ],
+            }
+          : {}),
+      };
+      const original = connector.credentials[0]!;
+      const mapping = {
+        ...original.credential.mapping,
+        use: {
+          ...original.credential.mapping.use,
+          workspaceId,
+          projectId,
+          ...(isMattermost ? { purpose: "CONNECTOR_WRITE" } : {}),
+        },
+        ...(isMattermost
+          ? {
+              mount: "rndml",
+              path: "team-workflow-platform/workspace",
+              field: "MATTERMOST_BOT_TOKEN",
+            }
+          : {}),
+      };
+      return {
+        grant: {
+          ...connector.grant,
+          binding,
+          ...(isMattermost ? { permissions: { CONNECTOR_WRITE: "integration.use" } } : {}),
+        },
+        credentials: [
+          {
+            credential: { ...original.credential, mapping },
+            approvedMappingHash: pilotContentHash(mapping),
+          },
+        ],
+      };
+    });
+    const scopedConfig = {
+      ...config,
+      deploymentPolicyHash: pilotContentHash(deployment),
+      connectors,
+    };
+    const scopedPublications = [
+      publications[0]!,
+      ...connectors.map(({ grant }) => ({
+        kind: "CONNECTOR_BINDING",
+        document: {
+          provider: grant.binding.provider.toLowerCase(),
+          projects: [
+            {
+              projectId,
+              integrationBindingRef: ref,
+              profileRef: ref,
+              connectionRef: ref,
+              endpoint: grant.binding.endpoint,
+            },
+          ],
+        },
+      })),
+    ];
+    const env = {
+      AWP_ENVIRONMENT: "NON_PROD",
+      AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_MATTERMOST_ENABLED: "true",
+    };
+    const options = { component: "worker" as const, env };
+    expect(
+      parseCorporateVaultConfig(
+        scopedConfig,
+        scopedEnvironment,
+        scopedPublications as never,
+        options,
+      ).connectors,
+    ).toHaveLength(2);
+    for (const flag of Object.keys(env))
+      expect(() =>
+        parseCorporateVaultConfig(scopedConfig, scopedEnvironment, scopedPublications as never, {
+          ...options,
+          env: { ...env, [flag]: undefined },
+        }),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    const mm = connectors[1]!;
+    const badField = { ...mm.credentials[0]!.credential.mapping, field: "JIRA_TOKEN" };
+    expect(() =>
+      parseCorporateVaultConfig(
+        {
+          ...scopedConfig,
+          connectors: [
+            connectors[0],
+            {
+              ...mm,
+              credentials: [
+                {
+                  credential: { ...mm.credentials[0]!.credential, mapping: badField },
+                  approvedMappingHash: pilotContentHash(badField),
+                },
+              ],
+            },
+          ],
+        },
+        scopedEnvironment,
+        scopedPublications as never,
+        options,
+      ),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+    expect(() =>
+      parseCorporateVaultConfig(
+        {
+          ...scopedConfig,
+          connectors: [
+            connectors[0],
+            {
+              ...mm,
+              grant: {
+                ...mm.grant,
+                binding: {
+                  ...mm.grant.binding,
+                  routes: [
+                    {
+                      method: "GET",
+                      path: "/api/v4/posts",
+                      match: "EXACT",
+                      purpose: "CONNECTOR_READ",
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+        scopedEnvironment,
+        scopedPublications as never,
+        options,
+      ),
+    ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+  });
   it("allows dev-only latest and explicitly shared mappings without weakening strict mode", () => {
     const { config, publications } = fixture();
     const entry = config.connectors[0]!.credentials[0]!;
@@ -152,8 +312,18 @@ describe("corporate Vault configuration", () => {
       { AWP_SUPERADMIN_ENVIRONMENT: "dev" },
       { AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" },
     ]) {
-      expect(() => parseCorporateVaultConfig(jiraOnly, environment, publications.slice(0, 2) as never, { component: "worker", env })).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
-      expect(parseCorporateVaultConfig(config, environment, publications as never, { component: "worker", env }).connectors).toHaveLength(3);
+      expect(() =>
+        parseCorporateVaultConfig(jiraOnly, environment, publications.slice(0, 2) as never, {
+          component: "worker",
+          env,
+        }),
+      ).toThrow("CORPORATE_VAULT_CONFIG_INVALID");
+      expect(
+        parseCorporateVaultConfig(config, environment, publications as never, {
+          component: "worker",
+          env,
+        }).connectors,
+      ).toHaveLength(3);
     }
   });
   it("only allows missing or empty vault config for the provider-free dev API", () => {

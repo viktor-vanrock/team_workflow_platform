@@ -10,6 +10,7 @@ import type {
   RuntimeEnvironmentScope,
   RuntimeProfile,
 } from "../config/environment.ts";
+import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 
 export type DeploymentProfile = "local" | "integration" | "pilot";
 const policyKeys = [
@@ -239,8 +240,21 @@ export function parseDeploymentPolicy(
     exactRef(binding.ref, local);
   }
   if (
-    !local && providers.size !== 3 && !qaApiWithoutProvidersDev(options) &&
-    !(devJiraOnlyWorker(options) && providers.size === 1 && providers.has("jira"))
+    !local &&
+    providers.size !== 3 &&
+    !qaApiWithoutProvidersDev(options) &&
+    !(devJiraOnlyWorker(options) && providers.size === 1 && providers.has("jira")) &&
+    !(
+      devJiraOnlyWorker(options) &&
+      input.projectIds.length === 1 &&
+      devMattermostEnabled(options.env ?? {}, {
+        workspaceId: input.workspaceId,
+        projectId: input.projectIds[0] as string,
+      }) &&
+      providers.size === 2 &&
+      providers.has("jira") &&
+      providers.has("mattermost")
+    )
   )
     throw new Error("REQUIRED_CONNECTOR_MISSING");
   if (!Array.isArray(input.endpoints) || !input.endpoints.length || input.endpoints.length > 32)

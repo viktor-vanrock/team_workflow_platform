@@ -64,7 +64,11 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       DEV_PILOT_FENCE_ONBOARDING_NOT_ACTIVE: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_NOT_ACTIVE",
       DEV_PILOT_FENCE_ONBOARDING_PIN_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_ONBOARDING_PIN_MISMATCH",
       DEV_PILOT_FENCE_MEMBER_DENIED: "CORPORATE_WORKER_DEV_FENCE_MEMBER_DENIED",
-      DEV_PILOT_FENCE_CONFLICT: "CORPORATE_WORKER_DEV_FENCE_CONFLICT",
+      DEV_PILOT_FENCE_MULTIPLE_HEADS: "CORPORATE_WORKER_DEV_FENCE_MULTIPLE_HEADS",
+      DEV_PILOT_FENCE_PROOF_INVALID: "CORPORATE_WORKER_DEV_FENCE_PROOF_INVALID",
+      DEV_PILOT_FENCE_STALE_DEPLOYMENT_REF: "CORPORATE_WORKER_DEV_FENCE_STALE_DEPLOYMENT_REF",
+      DEV_PILOT_FENCE_STALE_COHORT_REF: "CORPORATE_WORKER_DEV_FENCE_STALE_COHORT_REF",
+      DEV_PILOT_FENCE_CONTENT_MISMATCH: "CORPORATE_WORKER_DEV_FENCE_CONTENT_MISMATCH",
       DEV_PILOT_FENCE_SERVICE_DENIED: "CORPORATE_WORKER_DEV_FENCE_SERVICE_DENIED",
       DEPLOYMENT_INPUT_UNAVAILABLE: "CORPORATE_WORKER_DEV_REVISION_UNAVAILABLE",
       CORPORATE_QA_DEPLOYMENT_NOT_FOUND: "CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND",
@@ -129,7 +133,7 @@ async function startCorporateDevWorkerHost(
         policyValidation,
       ).load(deployment, AbortSignal.timeout(5000));
       markStep("binding");
-      await assertDevJiraBinding(source, deployment, approved.publications);
+      await assertDevJiraBinding(source, deployment, approved.publications, process.env);
       const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY");
       const tokens = identity?.document.tokens as
         { issuer?: unknown; audience?: unknown } | undefined;

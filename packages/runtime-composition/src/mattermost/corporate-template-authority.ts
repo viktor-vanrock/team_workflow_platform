@@ -6,6 +6,13 @@ import { designContractRegistry, type JsonValue, sha256 } from "@awp/platform-co
 import type { ConnectorCommand } from "@awp/platform-core";
 
 import type { CorporateMattermostTemplateAuthority } from "./corporate-worker.ts";
+import {
+  devJiraNotificationTemplateHash,
+  devJiraNotificationTemplateRef,
+  devJiraNotificationVariablesSchemaRef,
+  renderDevJiraNotification,
+} from "./dev-jira-notification.ts";
+import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
 
 /** Stable digest of the one server-owned renderer supported by this pilot. */
 export const qaConfirmedTemplateHash = sha256(
@@ -15,6 +22,7 @@ export const qaConfirmedTemplateRef = "qa.intake.confirmed@1";
 
 export function createCorporateMattermostTemplateAuthority(
   source: DataSource,
+  env: Readonly<Record<string, string | undefined>> = {},
 ): CorporateMattermostTemplateAuthority {
   if (!source.isInitialized) throw new Error("MATTERMOST_TEMPLATE_AUTHORITY_REQUIRED");
   return {
@@ -41,6 +49,46 @@ export function createCorporateMattermostTemplateAuthority(
           string,
           unknown
         >;
+        if (devMattermostEnabled(env, command)) {
+          const payload = command.payload as Record<string, unknown>;
+          const schemaRef = devJiraNotificationVariablesSchemaRef();
+          if (
+            !evidence ||
+            typeof evidence !== "object" ||
+            Array.isArray(evidence) ||
+            Object.keys(evidence).sort().join(",") !==
+              "renderHash,templateHash,templateRef,variablesHash,variablesSchemaRef" ||
+            evidence.templateRef !== devJiraNotificationTemplateRef ||
+            evidence.templateHash !== devJiraNotificationTemplateHash ||
+            sha256(evidence.variablesSchemaRef as JsonValue) !== sha256(schemaRef) ||
+            payload.template !== "DEV_JIRA_CREATED" ||
+            !Array.isArray(profile.templates)
+          )
+            return false;
+          const matches = profile.templates.filter((item) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+            const template = item as Record<string, unknown>;
+            return (
+              template.templateRef === devJiraNotificationTemplateRef &&
+              template.templateHash === devJiraNotificationTemplateHash &&
+              sha256(template.variablesSchemaRef as JsonValue) === sha256(schemaRef)
+            );
+          });
+          if (
+            matches.length !== 1 ||
+            sha256(payload.variables as JsonValue) !== evidence.variablesHash
+          )
+            return false;
+          const rendered = renderDevJiraNotification({
+            env,
+            workspaceId: command.workspaceId,
+            projectId: command.projectId,
+            target: command.target,
+            variables: payload.variables,
+          });
+          const renderedHash = sha256(new TextDecoder().decode(rendered.bytes));
+          return renderedHash === evidence.renderHash && renderedHash === rows[0]!.render_hash;
+        }
         if (
           !evidence ||
           typeof evidence !== "object" ||

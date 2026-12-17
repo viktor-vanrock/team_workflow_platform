@@ -1,6 +1,23 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { sha256 } from "../../../packages/platform-contracts/src/index.ts";
+import {
+  CommandGateway,
+  DenyByDefaultAuthorizationPolicy,
+  NotificationIntentAggregate,
+  pilotContentHash,
+} from "../../../packages/platform-core/src/index.ts";
+import {
+  PilotCommandAdmissionRepository,
+  TypeOrmCommandRepository,
+  TypeOrmNotificationIntentRepository,
+  TypeOrmScopedAccessRepository,
+} from "../../../packages/platform-persistence-typeorm/src/index.ts";
 import { createCorporateQaNotificationProducer } from "../../../packages/runtime-composition/src/mattermost/corporate-notification-producer.ts";
+import { generateDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-membership-evidence.mts";
+import { generateDevMattermostProfile } from "../../../tools/deploy/dev-mattermost-profile.mts";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("corporate notification producer", () => {
   const environment = {
@@ -64,5 +81,145 @@ describe("corporate notification producer", () => {
     } as never);
     await expect(producer.run()).rejects.toThrow("CORPORATE_NOTIFICATION_EVENT_INVALID");
     expect(query).toHaveBeenCalledTimes(1);
+  });
+  it("uses the confirmed Jira binding identity for a scoped demo notification", async () => {
+    const env = {
+      AWP_ENVIRONMENT: "NON_PROD",
+      AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_MATTERMOST_ENABLED: "true",
+    };
+    const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const channelId = "knqa7tsun7fht8stxzh6zifa9o";
+    const evidence = generateDevMattermostMembershipEvidence({
+      env,
+      workspaceId,
+      projectId,
+      channelId,
+      recordedAt: "2026-12-16T00:00:00.000Z",
+    });
+    const profile = generateDevMattermostProfile({
+      env,
+      workspaceId,
+      projectId,
+      channelId,
+      evidence,
+      activeAliases: [],
+      connectionRef: { id: "connection", version: 1, digest: `sha256:${"a".repeat(64)}` },
+    });
+    const content = { profileConfiguration: { value: profile } };
+    const profileRef = { id: "profile", version: 1, contentHash: pilotContentHash(content) };
+    const envelope = {
+      workspaceId,
+      projectId,
+      eventType: "qa.request.accepted",
+      payload: { workItemId: "work" },
+    };
+    const parent = {
+      id: "parent",
+      actor: { kind: "HUMAN", principalId: "person" },
+      source: { intakeDraftId: "draft", confirmationVersion: 1 },
+      bindingRef: { id: "jira-binding", version: 1 },
+    };
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("FROM event_outbox"))
+        return [
+          {
+            id: "event",
+            workspace_id: workspaceId,
+            project_id: projectId,
+            envelope,
+            envelope_hash: sha256(envelope),
+            created_at: new Date(),
+          },
+        ];
+      if (sql.includes("FROM work_items"))
+        return [
+          {
+            created_by: "person",
+            command_id: "parent",
+            title: "not sent",
+            classification_key: "INTERNAL",
+          },
+        ];
+      if (sql.includes("FROM connector_profile_headers"))
+        return [{ content, content_hash: profileRef.contentHash }];
+      if (sql.includes("FROM operational_bindings"))
+        return [{ external_entity_id: "12345", initial_external_display_key: "RNDB2C-123" }];
+      return [];
+    });
+    const source = {
+      isInitialized: true,
+      transaction: async (_level: string, work: (manager: unknown) => Promise<unknown>) =>
+        await work({ query, queryRunner: { isTransactionActive: true } }),
+    };
+    vi.spyOn(TypeOrmCommandRepository.prototype, "get").mockResolvedValue(parent as never);
+    vi.spyOn(PilotCommandAdmissionRepository.prototype, "load").mockResolvedValue({} as never);
+    vi.spyOn(TypeOrmScopedAccessRepository.prototype, "getProject").mockResolvedValue({
+      state: "ACTIVE",
+    } as never);
+    vi.spyOn(TypeOrmScopedAccessRepository.prototype, "authorizationFacts").mockResolvedValue(
+      {} as never,
+    );
+    vi.spyOn(DenyByDefaultAuthorizationPolicy.prototype, "decide").mockReturnValue({
+      allowed: true,
+      basis: {},
+    } as never);
+    const getIntent = vi
+      .spyOn(TypeOrmNotificationIntentRepository.prototype, "get")
+      .mockResolvedValue(undefined);
+    const createIntent = vi.spyOn(NotificationIntentAggregate, "create");
+    const submit = vi
+      .spyOn(CommandGateway.prototype, "submit")
+      .mockResolvedValue({ replayed: false } as never);
+    const producer = createCorporateQaNotificationProducer({
+      source,
+      environment: {
+        profile: "non-local",
+        environmentScope: "NON_PROD",
+        deployment: { workspaceId, projectIds: [projectId] },
+      },
+      env,
+      guard: { assertCommandAllowed: vi.fn() },
+      grants: [
+        {
+          binding: {
+            provider: "JIRA",
+            workspaceId,
+            projectId,
+            connectionRef: { id: "jira-connection" },
+          },
+        },
+        {
+          binding: { provider: "MATTERMOST", workspaceId, projectId, profileRef },
+          integrationBindingRef: { id: "mm-binding", version: 1 },
+        },
+      ],
+    } as never);
+    expect(await producer.run()).toBe(1);
+    const aggregate = createIntent.mock.results[0]!.value as NotificationIntentAggregate;
+    const created = aggregate.snapshot();
+    getIntent.mockResolvedValue(created);
+    expect(await producer.run()).toBe(1);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        clientRequestKey: "qa-confirmed:issue:12345",
+        payload: {
+          template: "DEV_JIRA_CREATED",
+          variables: {
+            schemaVersion: 1,
+            jiraIssueId: "12345",
+            jiraKey: "RNDB2C-123",
+            jiraUrl: "https://tasks.sberdevices.ru/browse/RNDB2C-123",
+          },
+        },
+        recoveryPolicy: "NONE_AMBIGUOUS",
+      }),
+    );
+    expect(
+      query.mock.calls.some(([sql]) => sql.includes("acceptance_source='CREATE_READ_BACK'")),
+    ).toBe(true);
   });
 });

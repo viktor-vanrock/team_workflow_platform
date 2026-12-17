@@ -37,6 +37,9 @@ import {
   createTypeOrmGitLabAutomationResultSyncConsumer,
   createWorkerRetryAdmission,
   devJiraOnlyWorker,
+  devMattermostEnabled,
+  devQaProjectId,
+  devQaWorkspaceId,
   type Feature005AutomationEventPublisher,
   feature005AutomationEventTypes,
   pilotNonLocalWorkerKeys,
@@ -44,6 +47,29 @@ import {
 } from "@awp/runtime-composition";
 
 import type { NamedWorkerLoopContribution } from "./app.module.ts";
+
+export function logDevProbeResults(
+  observations: readonly {
+    workspaceId: string;
+    projectId: string;
+    operation: string;
+    status: string;
+  }[],
+  env: NodeJS.ProcessEnv,
+): void {
+  if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return;
+  for (const observation of observations) {
+    if (
+      observation.workspaceId === devQaWorkspaceId &&
+      observation.projectId === devQaProjectId &&
+      (observation.operation === "request.create" || observation.operation === "request.read") &&
+      (observation.status === "AVAILABLE" ||
+        observation.status === "DEGRADED" ||
+        observation.status === "UNAVAILABLE")
+    )
+      console.log(`DEV_JIRA_PROBE operation=${observation.operation} status=${observation.status}`);
+  }
+}
 
 /** Report only immutable identifiers from quarantined demo effects, never provider data. */
 export async function reportDevAmbiguousJiraEffects(
@@ -63,9 +89,13 @@ export async function reportDevAmbiguousJiraEffects(
   for (const row of rows) {
     if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
     if (row.state === "AMBIGUOUS")
-      console.error(`code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`);
+      console.error(
+        `code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`,
+      );
     else if (row.state === "EFFECT_IN_PROGRESS")
-      console.error(`code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`);
+      console.error(
+        `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`,
+      );
   }
 }
 
@@ -137,8 +167,9 @@ export function createCorporateWorkerContributions(
       deadlineMs: 5_000,
       validForMs: 120_000,
       deploymentScope: deployment,
+      onCompleted: (observations) => logDevProbeResults(observations, process.env),
     });
-    return Object.freeze([
+    const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
         ...jira,
         commands: {
@@ -155,7 +186,48 @@ export function createCorporateWorkerContributions(
         },
       }),
       closeDispatcherOnlyWorkerContribution("project-onboarding-probes", probes),
-    ]);
+    ];
+    if (
+      deployment.projectIds.length === 1 &&
+      deployment.connectorBindings?.some(({ provider }) => provider === "mattermost") &&
+      devMattermostEnabled(process.env, {
+        workspaceId: deployment.workspaceId,
+        projectId: deployment.projectIds[0]!,
+      })
+    ) {
+      const mattermost = createCorporateMattermostWorkerSteps({
+        ...input,
+        env: process.env,
+        authority: createCorporateQaConfirmationNotificationAuthority(
+          input.source,
+          input.environment,
+          process.env,
+        ),
+        templates: createCorporateMattermostTemplateAuthority(input.source, process.env),
+      });
+      const producer = createCorporateQaNotificationProducer({
+        ...input,
+        env: process.env,
+        guard: input.commands.guard,
+      });
+      contributions.push(
+        closeWorkerLoopContribution("mattermost", {
+          recovery: mattermost.recovery,
+          dispatcher: {
+            run: async () => {
+              try {
+                await producer.run();
+              } catch {
+                console.error("CORPORATE_NOTIFICATION_PROJECTION_DEFERRED");
+              }
+              return await mattermost.dispatcher.run();
+            },
+          },
+          commands: mattermost.commands,
+        }),
+      );
+    }
+    return Object.freeze(contributions);
   }
   const jiraRead = createCorporateJiraAuthoritativeReadWorker({
     ...input,
@@ -172,6 +244,8 @@ export function createCorporateWorkerContributions(
     deadlineMs: 5_000,
     validForMs: 120_000,
     deploymentScope: deployment,
+    onCompleted: (observations: Parameters<typeof logDevProbeResults>[0]) =>
+      logDevProbeResults(observations, process.env),
   };
   const requestedProbes = createRequestedCapabilityProbeWorker(input.source, probeOptions);
   const maintenanceProbes = createCapabilityProbeMaintenanceWorker(input.source, {

@@ -8,6 +8,10 @@ import {
 } from "../../../tools/deploy/dev-corporate-vault-config.mts";
 
 const ref = (id: string) => ({ id, version: 1, contentHash: `sha256:${"a".repeat(64)}` as const });
+const loadPublished = vi.hoisted(() => vi.fn());
+vi.mock("../../../packages/runtime-composition/src/pilot/published-deployment-references.ts", () => ({
+  PublishedDeploymentReferences: class { async load() { return loadPublished(); } },
+}));
 vi.mock("../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts", () => ({
   loadDevQaJiraRefs: async () => ({
     bindingRef: ref("binding"),
@@ -22,6 +26,7 @@ describe("dev Vault configuration", () => {
   const deployment = {
     workspaceId: "workspace",
     projectIds: ["project"],
+    connectorBindings: [],
     networkPolicyRef: ref("network"),
     secretResolverPolicyRef: ref("secret-policy"),
   } as never;
@@ -68,6 +73,34 @@ describe("dev Vault configuration", () => {
     expect(config.connectors[0]!.credentials.map((item) => item.credential.mapping.field)).toEqual([
       "JIRA_TOKEN", "JIRA_TOKEN",
     ]);
+  });
+  it("adds only a shared write-only Mattermost token mapping for the fixed demo scope", async () => {
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+    const integrationBindingRef = ref("0f8d6676-95bd-4fc2-bda8-bf6d9f149204");
+    const profileRef = ref("0f8d6676-95bd-4fc2-bda8-bf6d9f149203");
+    const connectionRef = ref("0f8d6676-95bd-4fc2-bda8-bf6d9f149201");
+    const mmDeployment = { ...(deployment as object), workspaceId, projectIds: [projectId],
+      endpoints: [{ purpose: "vault", allowedOrigin: "https://vault.dev.sberdevices.ru" }],
+      connectorBindings: [{ provider: "jira", ref: ref("qa-jira-binding") }, { provider: "mattermost", ref: ref("qa-mattermost-binding") }] };
+    const published = { kind: "CONNECTOR_BINDING", ref: ref("qa-mattermost-binding"), document: { provider: "mattermost", projects: [{ projectId, endpoint: "https://mm.sberdevices.ru", integrationBindingRef, profileRef, connectionRef }] } };
+    loadPublished.mockResolvedValue({ publications: [published] });
+    const query = vi.fn().mockResolvedValueOnce([{ id: "jira-service", kind: "SERVICE" }])
+      .mockResolvedValueOnce([{ semantic_body: { validUntil: new Date(Date.now() + 60000).toISOString() } }])
+      .mockResolvedValueOnce([{ id: "mm-service", kind: "SERVICE" }]);
+    const enabled = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" };
+    const config = await generateDevCorporateVaultConfig({ query } as never, mmDeployment as never, enabled, "worker");
+    expect(config.connectors).toHaveLength(2);
+    expect(config.connectors[0]!.credentials.every((entry) => entry.credential.mapping.field === "JIRA_TOKEN")).toBe(true);
+    expect(config.connectors[1]).toMatchObject({ grant: { binding: { provider: "MATTERMOST", servicePrincipalId: "mm-service", endpoint: "https://mm.sberdevices.ru", routes: [{ method: "POST", path: "/api/v4/posts", match: "EXACT", purpose: "CONNECTOR_WRITE" }] }, permissions: { CONNECTOR_WRITE: "notification.send" } }, credentials: [{ credential: { mapping: { field: "MATTERMOST_BOT_TOKEN", sharedCredential: true, mount: "rndml", path: "team-workflow-platform/workspace" } } }] });
+    const jiraProject = { projectId, endpoint: "https://tasks.sberdevices.ru", integrationBindingRef: ref("binding"), profileRef: ref("profile"), connectionRef: ref("connection") };
+    const publications = [{ kind: "SECRET_RESOLVER_POLICY", ref: ref("secret-policy"), document: {} },
+      { kind: "CONNECTOR_BINDING", document: { provider: "jira", projects: [jiraProject] } }, published];
+    expect(parseCorporateVaultConfig(config, { profile: "non-local", environmentScope: "NON_PROD", deployment: mmDeployment } as never,
+      publications as never, { component: "worker", env: enabled }).connectors).toHaveLength(2);
+    const deniedQuery = vi.fn().mockResolvedValueOnce([{ id: "jira-service", kind: "SERVICE" }])
+      .mockResolvedValueOnce([{ semantic_body: { validUntil: new Date(Date.now() + 60000).toISOString() } }]);
+    await expect(generateDevCorporateVaultConfig({ query: deniedQuery } as never, mmDeployment as never, env)).rejects.toThrow("DEV_VAULT_CONFIG_MATTERMOST_SCOPE_DENIED");
   });
   it("generates a configuration accepted by the normal parser and rejects tampering", async () => {
     const source = {

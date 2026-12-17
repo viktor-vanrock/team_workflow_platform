@@ -18,6 +18,10 @@ import {
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import { resolveCorporateGitLabC1 } from "../gitlab/corporate-c1-metadata.ts";
 import { connectorKey, jiraConnectionRuntimeContent } from "../jira/qa-connection-content.ts";
+import {
+  devMattermostEnabled,
+  devMattermostEndpoint,
+} from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import {
   type DeploymentPolicy,
@@ -64,6 +68,17 @@ const sameProjects = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length &&
   new Set(left).size === left.length &&
   left.every((id) => right.includes(id));
+
+export function publishedConnectorEndpoint(
+  connection: Record<string, unknown>,
+  provider: string,
+  scope: ProjectScope,
+  options: DeploymentPolicyValidationOptions,
+): unknown {
+  if (provider === "mattermost" && devMattermostEnabled(options.env ?? {}, scope))
+    return connection.endpoint === devMattermostEndpoint().origin ? connection.endpoint : undefined;
+  return connection.baseUrl ?? jiraConnectionRuntimeContent(connection).baseUrl;
+}
 const ownerRoles = [
   "PROJECT_OWNER",
   "INTEGRATION_OWNER",
@@ -197,7 +212,11 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
   private input(value: RuntimeConfigurationPublication, projectId: string): PilotInputReadiness {
     const input = value.document;
     const scope = record(input.scope);
-    if ((qaApiWithoutProvidersDev(this.policyValidation) || devJiraOnlyWorker(this.policyValidation)) && input.status === "NOT_REVIEWED_DEV") {
+    if (
+      (qaApiWithoutProvidersDev(this.policyValidation) ||
+        devJiraOnlyWorker(this.policyValidation)) &&
+      input.status === "NOT_REVIEWED_DEV"
+    ) {
       if (
         Object.keys(input).some(
           (key) => !["schemaVersion", "id", "version", "profile", "scope", "status"].includes(key),
@@ -345,8 +364,15 @@ export class PublishedDeploymentReferences implements PilotInputReadinessPort {
             ),
         ) ||
         typeof value.endpoint !== "string" ||
-        (connection.baseUrl ?? jiraConnectionRuntimeContent(connection).baseUrl) !==
-          value.endpoint ||
+        publishedConnectorEndpoint(
+          connection,
+          provider,
+          {
+            workspaceId: this.policy.workspaceId,
+            projectId: String(value.projectId),
+          },
+          this.policyValidation,
+        ) !== value.endpoint ||
         (qaApiWithoutProvidersDev(this.policyValidation)
           ? this.policy.endpoints.find((endpoint) => endpoint.purpose === provider)?.allowedOrigin
           : this.policy.endpoints.find((endpoint) => endpoint.purpose === provider)?.url) !==

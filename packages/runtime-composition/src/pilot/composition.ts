@@ -8,6 +8,7 @@ import {
 
 import type { RuntimeCompositionKey, RuntimeEnvironment } from "../config/environment.ts";
 import { qaJiraGitLabLocalComposition } from "../gitlab/composition.ts";
+import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { qaJiraGitLabMattermostLocalComposition } from "../mattermost/gitlab-composition.ts";
 import { localMigrationRegistry } from "../migrations/composition.ts";
 import { localEntities } from "../persistence/entity-composition.ts";
@@ -106,6 +107,11 @@ export const pilotNonLocalWorkerKeys = Object.freeze([
 ]);
 
 export const devJiraWorkerKeys = Object.freeze(["qa-jira", "project-onboarding-probes"]);
+export const devJiraMattermostWorkerKeys = Object.freeze([
+  "qa-jira",
+  "mattermost",
+  "project-onboarding-probes",
+]);
 
 export interface PilotNonLocalCompositionOptions {
   readonly component: "api" | "worker";
@@ -136,15 +142,37 @@ export function createPilotNonLocalComposition(
     )
   )
     throw new Error("PILOT_NON_LOCAL_FULL_COMPOSITION_REQUIRED");
-  const devWorker = devJiraOnlyWorker({ ...options.startup.policyValidation, component: options.component });
+  const devWorker = devJiraOnlyWorker({
+    ...options.startup.policyValidation,
+    component: options.component,
+  });
+  const devMattermost =
+    devWorker &&
+    environment.deployment.projectIds.length === 1 &&
+    devMattermostEnabled(options.startup.policyValidation?.env ?? {}, {
+      workspaceId: environment.deployment.workspaceId,
+      projectId: environment.deployment.projectIds[0]!,
+    }) &&
+    environment.deployment.connectorBindings.some(({ provider }) => provider === "mattermost");
+  const devProviders = devMattermost ? ["jira", "mattermost"] : ["jira"];
   if (
-    (devWorker && (environment.deployment.projectIds.length !== 1 || environment.deployment.connectorBindings.length !== 1 || environment.deployment.connectorBindings[0]?.provider !== "jira" || options.connectorFactories?.bindings.length !== 1)) ||
+    (devWorker &&
+      (environment.deployment.projectIds.length !== 1 ||
+        environment.deployment.connectorBindings.length !== devProviders.length ||
+        devProviders.some(
+          (provider) =>
+            environment.deployment!.connectorBindings.filter(
+              (binding) => binding.provider === provider,
+            ).length !== 1,
+        ) ||
+        options.connectorFactories?.bindings.length !== devProviders.length)) ||
     (options.connectorFactories &&
       options.connectorFactories.network !== options.startup.network) ||
     (!qaApiWithoutProvidersDev({
       ...options.startup.policyValidation,
       component: options.component,
-    }) && !devWorker &&
+    }) &&
+      !devWorker &&
       options.connectorFactories?.bindings.length !==
         environment.deployment.projectIds.length * 3) ||
     (!options.connectorFactories && environment.deployment.connectorBindings.length > 0)
@@ -189,7 +217,11 @@ export function createPilotNonLocalComposition(
     key: environment.composition,
     mode: "CORPORATE" as const,
     ...runtimePersistence(environment.composition),
-    workerKeys: devWorker ? devJiraWorkerKeys : pilotNonLocalWorkerKeys,
+    workerKeys: devWorker
+      ? devMattermost
+        ? devJiraMattermostWorkerKeys
+        : devJiraWorkerKeys
+      : pilotNonLocalWorkerKeys,
     externalAdapters: Object.freeze({
       identity: "corporate-oidc",
       jira: "corporate-scoped",

@@ -15,6 +15,9 @@ import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import type { CorporateWorkerCommandContext } from "../pilot/worker-command-context.ts";
 import { resolveCorporateMattermostChannel } from "./corporate-channel.ts";
+import { renderDevJiraNotification } from "./dev-jira-notification.ts";
+import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
+import { reserveDevMattermostRateSlot } from "./dev-mattermost-rate-limit.ts";
 import { DurableMattermostNotificationLifecycle } from "./notification-worker.ts";
 
 export interface CorporateMattermostCommandAuthority {
@@ -41,6 +44,7 @@ export function createCorporateMattermostWorkerSteps(
     commands: CorporateWorkerCommandContext;
     authority: CorporateMattermostCommandAuthority;
     templates: CorporateMattermostTemplateAuthority;
+    env?: Readonly<Record<string, string | undefined>>;
   }>,
 ) {
   const deployment = input.environment.deployment;
@@ -111,6 +115,7 @@ export function createCorporateMattermostWorkerSteps(
       target: command.target as MessagingLogicalTarget,
       classificationKey: command.dataClassificationKey,
       profile,
+      ...(input.env ? { env: input.env } : {}),
     });
     return {
       channelId,
@@ -168,19 +173,35 @@ export function createCorporateMattermostWorkerSteps(
           const gate = await input.authority.revalidate(command);
           const { client, channelId } = await resolve(command);
           const payload = command.payload as Record<string, unknown>;
-          const rendered = renderMattermostNotification({
-            target: command.target as MessagingLogicalTarget,
-            template: String(payload.template ?? "DELIVERY_HEALTH") as
-              "QA_REQUEST_CONFIRMED" | "CANDIDATE_DISCOVERED" | "DELIVERY_HEALTH",
-            variables: (payload.variables ?? {}) as Record<string, unknown>,
-          });
+          const devDemo = devMattermostEnabled(input.env ?? {}, command);
+          if (devDemo && payload.template !== "DEV_JIRA_CREATED")
+            throw new Error("DEV_MATTERMOST_TEMPLATE_DENIED");
+          const rendered = devDemo
+            ? renderDevJiraNotification({
+                env: input.env ?? {},
+                workspaceId: command.workspaceId,
+                projectId: command.projectId,
+                target: command.target,
+                variables: payload.variables,
+              })
+            : renderMattermostNotification({
+                target: command.target as MessagingLogicalTarget,
+                template: String(payload.template ?? "DELIVERY_HEALTH") as
+                  "QA_REQUEST_CONFIRMED" | "CANDIDATE_DISCOVERED" | "DELIVERY_HEALTH",
+                variables: (payload.variables ?? {}) as Record<string, unknown>,
+              });
           const now = new Date();
           const dispatched = await delivery.markDispatched(
             scope,
             now,
             30_000,
             gate,
-            async (manager, current) => await lifecycle.mark(manager, current, now),
+            async (manager, current) => {
+              const invocationAt = devDemo
+                ? await reserveDevMattermostRateSlot(manager, current, input.env ?? {})
+                : now;
+              await lifecycle.mark(manager, current, invocationAt);
+            },
           );
           const response = await input.commands.run(dispatched, async () => {
             await input.authority.revalidate(dispatched);
@@ -214,7 +235,8 @@ export function createCorporateMattermostWorkerSteps(
           return 1;
         } catch {
           // After dispatch the outcome is uncertain; recovery never sends a second POST.
-          console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
+          if (!devMattermostEnabled(input.env ?? {}, command))
+            console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
           return 0;
         }
       },
@@ -248,6 +270,25 @@ export function createCorporateMattermostWorkerSteps(
               async (manager, command) =>
                 await lifecycle.settle(manager, command, "AMBIGUOUS", "LOOKUP_UNSUPPORTED"),
             );
+            if (devMattermostEnabled(input.env ?? {}, current)) {
+              const intentId = current.source.notificationIntentId;
+              const payload = current.payload as Record<string, unknown>;
+              try {
+                const rendered = renderDevJiraNotification({
+                  env: input.env ?? {},
+                  workspaceId: current.workspaceId,
+                  projectId: current.projectId,
+                  target: current.target,
+                  variables: payload.variables,
+                });
+                if (typeof intentId === "string" && /^notification:[a-f0-9]{32}$/u.test(intentId))
+                  console.error(
+                    `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=${rendered.issueKey}`,
+                  );
+              } catch {
+                console.error("code=MATTERMOST_DELIVERY_AMBIGUOUS_DIAGNOSTIC_INVALID");
+              }
+            }
             count++;
             continue;
           }

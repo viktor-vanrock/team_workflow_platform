@@ -120,6 +120,42 @@ describe("008 deployment policy", () => {
       ),
     ).toThrow("REQUIRED_CONNECTOR_MISSING");
   });
+  it("permits Jira and Mattermost only for the explicitly enabled demo worker", () => {
+    const demo = {
+      ...policy(),
+      workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+      projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"],
+      connectorBindings: ["jira", "mattermost"].map((provider) => ({ provider, ref })),
+    };
+    const env = {
+      AWP_ENVIRONMENT: "NON_PROD",
+      AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_MATTERMOST_ENABLED: "true",
+    };
+    const options = { component: "worker" as const, env };
+    expect(parseDeploymentPolicy(demo, options).connectorBindings).toHaveLength(2);
+    expect(
+      parseDeploymentPolicy({ ...demo, connectorBindings: [demo.connectorBindings[0]] }, options)
+        .connectorBindings,
+    ).toHaveLength(1);
+    for (const override of [
+      { AWP_ENVIRONMENT: undefined },
+      { AWP_SUPERADMIN_ENVIRONMENT: undefined },
+      { AWP_DEV_MATTERMOST_ENABLED: undefined },
+    ])
+      expect(() =>
+        parseDeploymentPolicy(demo, { ...options, env: { ...env, ...override } }),
+      ).toThrow("REQUIRED_CONNECTOR_MISSING");
+    expect(() => parseDeploymentPolicy({ ...demo, projectIds: ["other"] }, options)).toThrow(
+      "REQUIRED_CONNECTOR_MISSING",
+    );
+    expect(() => parseDeploymentPolicy({ ...demo, workspaceId: "other" }, options)).toThrow(
+      "REQUIRED_CONNECTOR_MISSING",
+    );
+    expect(() =>
+      parseDeploymentPolicy({ ...demo, connectorBindings: [demo.connectorBindings[1]] }, options),
+    ).toThrow("REQUIRED_CONNECTOR_MISSING");
+  });
   it("allows only the specified dev browser host with both flags", () => {
     const bothFlags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
     const options = { component: "api" as const, env: bothFlags };

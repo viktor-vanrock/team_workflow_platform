@@ -3,6 +3,7 @@ import type { DataSource } from "typeorm";
 import { pilotContentHash } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 
+import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
@@ -12,28 +13,46 @@ export async function assertDevJiraBinding(
   source: DataSource,
   deployment: DeploymentPolicy,
   publications: readonly RuntimeConfigurationPublication[],
+  env: NodeJS.ProcessEnv = {},
 ): Promise<void> {
   const fail = (): never => {
     throw new Error("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
   };
+  const jira = deployment.connectorBindings.filter((entry) => entry.provider === "jira");
+  const mattermost = deployment.connectorBindings.filter((entry) => entry.provider === "mattermost");
+  const combined = deployment.connectorBindings.length === 2 && jira.length === 1 && mattermost.length === 1 &&
+    devMattermostEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" });
   if (
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    deployment.connectorBindings.length !== 1 ||
-    deployment.connectorBindings[0]?.provider !== "jira"
+    (deployment.connectorBindings.length !== 1 && !combined) || jira.length !== 1
   )
     fail();
-  const bindings = publications.filter((row) => row.kind === "CONNECTOR_BINDING");
+  const bindings = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === jira[0]!.ref.id);
   const publication = bindings[0];
   if (
     bindings.length !== 1 ||
     !publication ||
-    pilotContentHash(publication.ref) !== pilotContentHash(deployment.connectorBindings[0]!.ref) ||
+    pilotContentHash(publication.ref) !== pilotContentHash(jira[0]!.ref) ||
     publication.ref.id !== "qa-jira-binding" ||
     publication.document.provider !== "jira"
   )
     fail();
+  if (combined) {
+    if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 2) fail();
+    const matches = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === mattermost[0]!.ref.id);
+    const mm = matches[0];
+    const projects = mm?.document.projects;
+    if (matches.length !== 1 || !mm || mm.ref.id !== "qa-mattermost-binding" ||
+      pilotContentHash(mm.ref) !== pilotContentHash(mattermost[0]!.ref) || mm.document.provider !== "mattermost" ||
+      !Array.isArray(projects) || projects.length !== 1 || !projects[0] ||
+      typeof projects[0] !== "object" || Array.isArray(projects[0])) fail();
+    const project = (projects as readonly unknown[])[0] as Record<string, unknown>;
+    const mmBinding = project.integrationBindingRef as { id?: unknown };
+    if (project.projectId !== devQaProjectId || project.connectorKey !== "mattermost.hermes-intake" ||
+      project.endpoint !== "https://mm.sberdevices.ru" || mmBinding?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149204") fail();
+  } else if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 1) fail();
   const projects = publication!.document.projects;
   if (!Array.isArray(projects) || projects.length !== 1) fail();
   const project = (projects as readonly unknown[])[0] as Record<string, unknown>;
@@ -53,7 +72,9 @@ export async function assertDevJiraBinding(
     "SELECT id FROM project_integration_binding_headers h WHERE h.workspace_id=$1 AND h.project_id=$2 AND (h.current_published_version IS NOT NULL OR EXISTS (SELECT 1 FROM project_integration_binding_revisions r WHERE r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.status='PUBLISHED'))",
     [devQaWorkspaceId, devQaProjectId],
   )) as { id: string }[];
-  if (heads.length !== 1 || heads[0]!.id !== ref.id) fail();
+  const allowedHeads = combined ? [ref.id, "0f8d6676-95bd-4fc2-bda8-bf6d9f149204"] : [ref.id];
+  if (heads.length !== allowedHeads.length || new Set(heads.map((head) => head.id)).size !== allowedHeads.length ||
+    heads.some((head) => !allowedHeads.includes(head.id))) fail();
   const rows = (await source.query(
     `SELECT b.content AS binding, p.content AS profile FROM project_integration_binding_headers h JOIN project_integration_binding_revisions b ON b.workspace_id=h.workspace_id AND b.project_id=h.project_id AND b.header_id=h.id AND b.version=h.current_published_version AND b.status='PUBLISHED' JOIN connector_profile_headers ph ON ph.workspace_id=h.workspace_id AND ph.id=$6 JOIN connector_profile_revisions p ON p.workspace_id=ph.workspace_id AND p.header_id=ph.id AND p.version=ph.current_published_version AND p.status='PUBLISHED' WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3 AND b.version=$4 AND b.content_hash=$5 AND p.version=$7 AND p.content_hash=$8`,
     [

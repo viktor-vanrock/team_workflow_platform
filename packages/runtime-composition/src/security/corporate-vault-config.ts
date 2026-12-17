@@ -5,6 +5,10 @@ import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-
 
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import {
+  devMattermostCredentialField,
+  devMattermostEnabled,
+} from "../mattermost/dev-mattermost-policy.ts";
+import {
   type DeploymentPolicyValidationOptions,
   devConnectorCredentialOptions,
   devJiraOnlyWorker,
@@ -28,6 +32,12 @@ export function parseCorporateVaultConfig(
   };
   const input = object(value);
   const deployment = environment.deployment;
+  const devMattermost =
+    deployment?.projectIds.length === 1 &&
+    devMattermostEnabled(options.env ?? {}, {
+      workspaceId: deployment.workspaceId,
+      projectId: deployment.projectIds[0]!,
+    });
   if (
     environment.profile !== "non-local" ||
     environment.environmentScope !== "NON_PROD" ||
@@ -38,9 +48,12 @@ export function parseCorporateVaultConfig(
       (key) => !["schemaVersion", "deploymentPolicyHash", "vault", "connectors"].includes(key),
     ) ||
     !Array.isArray(input.connectors) ||
-    (!qaApiWithoutProvidersDev(options) && !devJiraOnlyWorker(options) &&
+    (!qaApiWithoutProvidersDev(options) &&
+      !devJiraOnlyWorker(options) &&
       input.connectors.length !== deployment.projectIds.length * 3) ||
-    (devJiraOnlyWorker(options) && input.connectors.length !== 1)
+    (devJiraOnlyWorker(options) &&
+      input.connectors.length !== 1 &&
+      !(devMattermost && input.connectors.length === 2))
   )
     return deny();
   const vault = object(input.vault);
@@ -127,6 +140,35 @@ export function parseCorporateVaultConfig(
       !same(binding.ref, grant.integrationBindingRef as ExactRevisionRef)
     )
       return deny();
+    if (devMattermost && binding.provider === "MATTERMOST") {
+      if (
+        binding.endpoint !== "https://mm.sberdevices.ru" ||
+        !Array.isArray(binding.routes) ||
+        binding.routes.length !== 1 ||
+        pilotContentHash(binding.routes[0]) !==
+          pilotContentHash({
+            method: "POST",
+            path: "/api/v4/posts",
+            match: "EXACT",
+            purpose: "CONNECTOR_WRITE",
+          }) ||
+        Object.keys(permissions).join(",") !== "CONNECTOR_WRITE" ||
+        item.credentials.length !== 1
+      )
+        return deny();
+      const entry = object(item.credentials[0]);
+      const credential = object(entry.credential);
+      const mapping = object(credential.mapping);
+      const use = object(mapping.use);
+      if (
+        credential.authentication !== "BEARER" ||
+        mapping.mount !== "rndml" ||
+        mapping.path !== "team-workflow-platform/workspace" ||
+        mapping.field !== devMattermostCredentialField ||
+        use.purpose !== "CONNECTOR_WRITE"
+      )
+        return deny();
+    }
     if (
       !Array.isArray(binding.routes) ||
       binding.routes.some((value) =>

@@ -12,11 +12,15 @@ import {
   type NestInterceptor,
 } from "@nestjs/common";
 import { mergeMap } from "rxjs";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { designContractRegistry } from "@awp/platform-contracts";
 import type { ExactRevisionRef } from "@awp/platform-core";
-import { devQaProjectId, devQaWorkspaceId } from "@awp/runtime-composition";
+import {
+  devQaProjectId,
+  devQaWorkspaceId,
+  integrationConfigurationHash,
+} from "@awp/runtime-composition";
 
 import {
   QA_DATA_SOURCE,
@@ -98,6 +102,75 @@ export function devOnboardingViewAllowed(
     workspaceId === devQaWorkspaceId &&
     projectId === devQaProjectId
   );
+}
+
+export async function devOnboardingBindingRef(
+  manager: Pick<EntityManager, "query">,
+  workspaceId: string,
+  projectId: string,
+  env: NodeJS.ProcessEnv,
+  existing: unknown,
+): Promise<Document | undefined> {
+  if (!devOnboardingViewAllowed(workspaceId, projectId, env)) return undefined;
+  if (existing) {
+    const binding = exact(existing);
+    const [head] = (await manager.query(
+      "SELECT row_version FROM project_integration_binding_headers WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
+      [workspaceId, projectId, binding.id],
+    )) as { row_version: number }[];
+    if (!head || !Number.isSafeInteger(head.row_version) || head.row_version < 1)
+      return reject("HTTP_PROJECTION_UNAVAILABLE", 503);
+    return { ...binding, rowVersion: head.row_version };
+  }
+  const id = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
+  const [row] = (await manager.query(
+    `SELECT h.id,h.workspace_id,h.project_id,h.current_published_version,h.row_version,
+            r.version,r.status,r.content,r.content_hash
+       FROM project_integration_binding_headers h JOIN project_integration_binding_revisions r
+         ON r.workspace_id=h.workspace_id AND r.project_id=h.project_id
+        AND r.header_id=h.id AND r.version=h.current_published_version
+      WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3`,
+    [workspaceId, projectId, id],
+  )) as {
+    id: string;
+    workspace_id: string;
+    project_id: string;
+    current_published_version: number;
+    row_version: number;
+    version: number;
+    status: string;
+    content: Document;
+    content_hash: string;
+  }[];
+  if (
+    !row ||
+    row.id !== id ||
+    row.workspace_id !== workspaceId ||
+    row.project_id !== projectId ||
+    row.current_published_version !== 1 ||
+    row.version !== 1 ||
+    row.status !== "PUBLISHED" ||
+    !Number.isSafeInteger(row.row_version) ||
+    row.row_version < 1 ||
+    !/^sha256:[a-f0-9]{64}$/u.test(row.content_hash) ||
+    !row.content ||
+    typeof row.content !== "object" ||
+    Array.isArray(row.content) ||
+    row.content.id !== id ||
+    row.content.workspaceId !== workspaceId ||
+    row.content.projectId !== projectId ||
+    row.content.version !== 1
+  )
+    return undefined;
+  try {
+    if (
+      integrationConfigurationHash("project_integration_binding", row.content) !== row.content_hash
+    )
+      return undefined;
+  } catch {
+    return undefined;
+  }
+  return { id, version: row.version, contentHash: row.content_hash, rowVersion: row.row_version };
 }
 
 @Catch()
@@ -238,19 +311,15 @@ export class PublishedOnboardingInterceptor implements NestInterceptor {
             const body = await snapshot("project_onboarding_revisions", "revision_id", target);
             headers(target.version);
             response.status(method === "register" ? 201 : 200);
-            if (
-              method === "onboarding" &&
-              body.bindingRef &&
-              devOnboardingViewAllowed(workspaceId, projectId, process.env)
-            ) {
-              const binding = exact(body.bindingRef);
-              const [head] = (await manager.query(
-                "SELECT row_version FROM project_integration_binding_headers WHERE workspace_id=$1 AND project_id=$2 AND id=$3",
-                [workspaceId, projectId, binding.id],
-              )) as { row_version: number }[];
-              if (!head || !Number.isSafeInteger(head.row_version) || head.row_version < 1)
-                return reject("HTTP_PROJECTION_UNAVAILABLE", 503);
-              return packageDto(body, { ...binding, rowVersion: head.row_version });
+            if (method === "onboarding") {
+              const binding = await devOnboardingBindingRef(
+                manager,
+                workspaceId,
+                projectId,
+                process.env,
+                body.bindingRef,
+              );
+              if (binding) return packageDto(body, binding);
             }
             return packageDto(body);
           }

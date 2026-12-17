@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { RuntimeEnvironment } from "../config/environment.ts";
+import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 import { createCorporateVaultConnectorFactories } from "../security/corporate-vault-connectors.ts";
 import type { PilotNonLocalCompositionOptions } from "./composition.ts";
 import type { DeploymentPolicyValidationOptions } from "./deployment-config.ts";
@@ -29,7 +30,12 @@ export function createCorporateStartupComposition(
   const requests = deployment.endpoints
     .filter((endpoint) => !["browser", "callback"].includes(endpoint.purpose))
     .map((endpoint) => {
-      const url = new URL(endpoint.url);
+      const demoMattermost = endpoint.purpose === "mattermost" &&
+        deployment.projectIds.length === 1 &&
+        devMattermostEnabled(input.policyValidation?.env ?? {}, {
+          workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]!,
+        }) && endpoint.url === devMattermostEndpoint().origin;
+      const url = new URL(demoMattermost ? `${endpoint.url}/api/v4/posts` : endpoint.url);
       const policy = input.network.policy.endpoints.find((entry) => entry.origin === url.origin);
       const matching =
         policy?.routes.filter(
@@ -41,7 +47,7 @@ export function createCorporateStartupComposition(
         ) ?? [];
       const methods = [...new Set(matching.flatMap((route) => route.methods))].sort();
       if (!methods.length) throw new Error("CORPORATE_STARTUP_ENDPOINT_DENIED");
-      return { purpose: endpoint.purpose, url: endpoint.url, method: methods[0]! };
+      return { purpose: endpoint.purpose, url: demoMattermost ? url.href : endpoint.url, method: methods[0]! };
     });
   const browser = deployment.endpoints.find((endpoint) => endpoint.purpose === "browser");
   const callback = deployment.endpoints.find((endpoint) => endpoint.purpose === "callback");
