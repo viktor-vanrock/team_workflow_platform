@@ -7,11 +7,121 @@ hosts=${DIAG_HOSTS:-llm-router-dev.apps.advosd.sberdevices.ru}
 mask_sensitive_lines() {
   awk '
     {
-      if (tolower($0) ~ /bearer|token|password|postgres(ql)?:\/\/|cookie|authorization|header|database_url|session_keys|secret|api[_-]?key|private[_-]?key/ || $0 ~ /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/) {
+      if (tolower($0) ~ /bearer|token|password|postgres(ql)?:\/\/|cookie|authorization|header|database_url|session_keys|secret|api[_-]?key|private[_-]?key/ || $0 ~ /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/ || $0 ~ /[[:alnum:]_.%+-]+@[[:alnum:].-]+/) {
         print "[REDACTED sensitive line]"
       } else {
         print
       }
+    }
+  '
+}
+
+worker_logs() {
+  mask_sensitive_lines | awk '
+    function field(kind, value) {
+      if (kind == "reason") {
+        if (!match($0, /reasonCode[[:space:]]*=[[:space:]]*[[:alnum:]_.-]+|"reasonCode"[[:space:]]*:[[:space:]]*"[[:alnum:]_.-]+"/)) return ""
+      } else {
+        if (!match($0, /code[[:space:]]*=[[:space:]]*[[:alnum:]_.-]+|"code"[[:space:]]*:[[:space:]]*"[[:alnum:]_.-]+"/)) return ""
+      }
+      value = substr($0, RSTART, RLENGTH)
+      sub(/^.*[=:][[:space:]]*"?/, "", value)
+      sub(/"$/, "", value)
+      return value
+    }
+    function top(label, counts, copy, name, best, position) {
+      for (name in counts) copy[name] = counts[name]
+      for (position = 0; position < 10; position++) {
+        best = ""
+        for (name in copy)
+          if (best == "" || copy[name] > copy[best] || (copy[name] == copy[best] && name < best)) best = name
+        if (best == "") break
+        printf "%s %s count=%d\n", label, best, copy[best]
+        delete copy[best]
+      }
+    }
+    BEGIN {
+      split("PILOT_CONTEXT_REQUIRED PILOT_ACCESS_REVOKED PILOT_EFFECT_FENCED PILOT_WINDOW_CLOSED PILOT_PIN_CONFLICT PILOT_COHORT_DENIED PILOT_PURPOSE_DENIED PILOT_COMMAND_ADMISSION_CONFLICT PROJECT_EFFECT_SCOPE_DENIED PROJECT_EFFECTS_SUSPENDED PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT CORPORATE_JIRA_BINDING_REQUIRED CORPORATE_JIRA_CONFIGURATION_CONFLICT CORPORATE_JIRA_LEASE_REQUIRED COMMAND_EXECUTION_FENCE_REJECTED COMMAND_CONFIRMATION_STATE_CONFLICT COMMAND_OUTBOX_STATE_CONFLICT COMMAND_DELIVERY_STATE_CONFLICT JIRA_EFFECT_FENCE_REJECTED JIRA_EFFECT_LEASE_CONFLICT JIRA_EFFECT_STATE_CONFLICT JIRA_EFFECT_AMBIGUOUS JIRA_EFFECT_FAILED_FINAL JIRA_EFFECT_EXTERNAL_ID_CONFLICT JIRA_EFFECT_EXTERNAL_OBSERVATION_CONFLICT JIRA_EFFECT_CONFIRMATION_CONFLICT JIRA_DRAFT_CREATE_AMBIGUOUS DENIED CONFIRMED UNEXPECTED_FAILURE STARTUP_FAILED DEFERRED OTHER", reasonList, " ")
+      for (position in reasonList) reasons[reasonList[position]] = 1
+      split("JIRA_CREATED RECORD_CREATED_FAILED READ_BACK_STARTED READ_BACK_SUCCEEDED READ_BACK_FAILED MATERIALIZATION_STARTED MATERIALIZATION_SUCCEEDED MATERIALIZATION_FAILED LEASE_EXPIRED FENCE_REJECTED REPORT_INVALID BINDING_INVALID CONFIGURATION_INVALID CONFIGURATION_CHANGED PROVIDER_UNAVAILABLE FAILED REQUEST_INVALID INITIATOR_DENIED TARGET_INVALID PROVIDER_AUTHORITY_DENIED PROVIDER_DEADLINE PROVIDER_FAILED JIRA_EFFECT_AMBIGUOUS JIRA_EFFECT_MANUAL_REVIEW_REQUIRED QA_JIRA_VALIDATION_EVIDENCE_PENDING QA_DRAFT_DEFINITION_OUTDATED QA_DRAFT_CREATE_IDENTITY_CONFLICT IDEMPOTENCY_KEY_CONFLICT QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED HTTP_409", codeList, " ")
+      for (position in codeList) codes[codeList[position]] = 1
+      split("CORPORATE_WORKER_DEV_FENCE_SCOPE_DENIED CORPORATE_WORKER_DEV_FENCE_RUNTIME_DENIED CORPORATE_WORKER_DEV_FENCE_DEPLOYMENT_DENIED CORPORATE_WORKER_DEV_FENCE_COHORT_NOT_FOUND CORPORATE_WORKER_DEV_FENCE_COHORT_PROOF_INVALID CORPORATE_WORKER_DEV_FENCE_COHORT_EXPIRED CORPORATE_WORKER_DEV_FENCE_COHORT_CONTENT_MISMATCH CORPORATE_WORKER_DEV_FENCE_ONBOARDING_NOT_ACTIVE CORPORATE_WORKER_DEV_FENCE_ONBOARDING_PIN_MISMATCH CORPORATE_WORKER_DEV_FENCE_MEMBER_DENIED CORPORATE_WORKER_DEV_FENCE_MULTIPLE_HEADS CORPORATE_WORKER_DEV_FENCE_PROOF_INVALID CORPORATE_WORKER_DEV_FENCE_STALE_DEPLOYMENT_REF CORPORATE_WORKER_DEV_FENCE_STALE_COHORT_REF CORPORATE_WORKER_DEV_FENCE_CONTENT_MISMATCH CORPORATE_WORKER_DEV_FENCE_SERVICE_DENIED CORPORATE_WORKER_DEV_REVISION_UNAVAILABLE CORPORATE_WORKER_DEV_DEPLOYMENT_NOT_FOUND CORPORATE_WORKER_DEV_DEPLOYMENT_AMBIGUOUS CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID CORPORATE_WORKER_DEV_DIGEST_INVALID CORPORATE_WORKER_DEV_DATABASE_INVALID CORPORATE_WORKER_DEV_STARTUP_FAILED CORPORATE_WORKER_DEV_ENVIRONMENT_DENIED DEV_PILOT_FENCE_STALE_DEPLOYMENT_REF DEV_PILOT_FENCE_STALE_COHORT_REF", startupList, " ")
+      for (position in startupList) startupMessages[startupList[position]] = 1
+    }
+    {
+      lines++
+      if ($0 == "[REDACTED sensitive line]") {
+        redacted++
+        messages["OTHER"]++
+        next
+      }
+      timestamp = "unknown"
+      if ($1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?Z$/) timestamp = $1
+      reason = field("reason")
+      if (reason != "") reasonCounts[reason in reasons ? reason : "OTHER"]++
+      code = field("code")
+      if (code != "") codeCounts[code in codes ? code : "OTHER"]++
+      startupMessage = ""
+      if (match($0, /CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_FENCE_[A-Z_]+/)) {
+        value = substr($0, RSTART, RLENGTH)
+        if (value in startupMessages) startupMessage = value
+      }
+      message = "OTHER"
+      if ($0 ~ /(^|[^[:alnum:]_.])CORPORATE_JIRA_COMMAND_DEFERRED([^[:alnum:]_.]|$)/) message = "CORPORATE_JIRA_COMMAND_DEFERRED"
+      else if ($0 ~ /(^|[^[:alnum:]_.])CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED([^[:alnum:]_.]|$)/) message = "CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED"
+      else if ($0 ~ /(^|[^[:alnum:]_.])CORPORATE_NOTIFICATION_PROJECTION_DEFERRED([^[:alnum:]_.]|$)/) message = "CORPORATE_NOTIFICATION_PROJECTION_DEFERRED"
+      else if ($0 ~ /(^|[^[:alnum:]_.])worker\.contribution\.deferred([^[:alnum:]_.]|$)/) message = "worker.contribution.deferred"
+      else if ($0 ~ /(^|[^[:alnum:]_.])DEV_JIRA_CREATE([^[:alnum:]_.]|$)/) message = "DEV_JIRA_CREATE"
+      else if ($0 ~ /(^|[^[:alnum:]_.])DEV_JIRA_MAINTENANCE([^[:alnum:]_.]|$)/) message = "DEV_JIRA_MAINTENANCE"
+      else if ($0 ~ /(^|[^[:alnum:]_.])DEV_JIRA_PROBE_REJECTED([^[:alnum:]_.]|$)/) message = "DEV_JIRA_PROBE_REJECTED"
+      else if ($0 ~ /(^|[^[:alnum:]_.])DEV_JIRA_PROBE([^[:alnum:]_.]|$)/) message = "DEV_JIRA_PROBE"
+      else if ($0 ~ /(^|[^[:alnum:]_.])QA_CONFIRM_REJECTED([^[:alnum:]_.]|$)/) message = "QA_CONFIRM_REJECTED"
+      else if (startupMessage != "") message = startupMessage
+      else if ($0 ~ /(^|[^[:alnum:]_.])framework\.error([^[:alnum:]_.]|$)/) message = "framework.error"
+      else if ($0 ~ /(^|[^[:alnum:]_.])framework\.warn([^[:alnum:]_.]|$)/) message = "framework.warn"
+      else if ($0 ~ /(^|[^[:alnum:]_.])framework\.log([^[:alnum:]_.]|$)/) message = "framework.log"
+      else if ($0 ~ /(^|[^[:alnum:]_.])framework\.debug([^[:alnum:]_.]|$)/) message = "framework.debug"
+      else if ($0 ~ /(^|[^[:alnum:]_.])operation\.completed([^[:alnum:]_.]|$)/) message = "operation.completed"
+      else if ($0 ~ /(^|[^[:alnum:]_.])runtime\.started([^[:alnum:]_.]|$)/) message = "runtime.started"
+      else if ($0 ~ /(^|[^[:alnum:]_.])runtime\.startup\.failed([^[:alnum:]_.]|$)/) message = "runtime.startup.failed"
+      else if (index($0, "worker.startup.step=")) message = "worker.startup.step"
+      else if ($0 ~ /(^|[[:space:]])source=DB([[:space:]]|$)/) message = "source=DB"
+      else if (code == "JIRA_EFFECT_AMBIGUOUS" || code == "JIRA_EFFECT_MANUAL_REVIEW_REQUIRED") message = code
+      messages[message]++
+      if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" || message == "CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED" || message == "CORPORATE_NOTIFICATION_PROJECTION_DEFERRED" || message == "worker.contribution.deferred") {
+        deferred[message]++
+        last[message] = timestamp
+      } else if (message == "source=DB") {
+        print "source=DB"
+      } else if (message == "JIRA_EFFECT_AMBIGUOUS" || message == "JIRA_EFFECT_MANUAL_REVIEW_REQUIRED") {
+        print "code=" message
+      } else if (startupMessage != "") {
+        print startupMessage
+      } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)([^A-Z0-9_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
+      } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]([^0-9a-zA-Z]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z]$/, "", value); print value
+      } else if (match($0, /DEV_JIRA_PROBE_REJECTED code=(REQUEST_INVALID|INITIATOR_DENIED|REPORT_INVALID|TARGET_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|PROVIDER_AUTHORITY_DENIED|PROVIDER_DEADLINE|PROVIDER_FAILED|PROVIDER_UNAVAILABLE)([^A-Z0-9_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
+      } else if (match($0, /DEV_JIRA_PROBE operation=request\.(create|read) status=(AVAILABLE|DEGRADED|UNAVAILABLE)([^A-Z0-9_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
+      } else if (match($0, /QA_CONFIRM_REJECTED code=(QA_JIRA_VALIDATION_EVIDENCE_PENDING|QA_DRAFT_DEFINITION_OUTDATED|QA_DRAFT_CREATE_IDENTITY_CONFLICT|IDEMPOTENCY_KEY_CONFLICT|QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED|HTTP_409) correlationId=[0-9a-fA-F-]+/)) {
+        value = substr($0, RSTART, RLENGTH); correlation = value; sub(/^.*correlationId=/, "", correlation)
+        if (length(correlation) >= 16 && length(correlation) <= 64) print value
+      } else if (match($0, /framework\.error([^[:alnum:]_.]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_.]$/, "", value); print value
+      } else if (match($0, /worker\.startup\.step=(database_connect|deployment|binding|vault_config)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      }
+    }
+    END {
+      if (!lines) print "[no log lines or logs unavailable]"
+      if (redacted) printf "[redacted %d sensitive lines]\n", redacted
+      for (message in deferred) printf "%s count=%d last=%s\n", message, deferred[message], last[message]
+      print "--- worker frequency (top 10 per category) ---"
+      top("message", messages)
+      top("code", codeCounts)
+      top("reasonCode", reasonCounts)
     }
   '
 }
@@ -72,6 +182,19 @@ for pod in $pods; do
     oc -n "$namespace" describe pod "$pod" 2>&1 | awk '/^(Name|Namespace|Status|Reason|Start Time|Controlled By):/ { print } /^  (Type|Reason|Message):/ && $0 !~ /Message:/ { print }' || true
   fi
   containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  case "$pod" in
+    worker-*)
+      for container in $containers; do
+        for log_kind in current previous; do
+          echo "--- $pod / $container: $log_kind (last 60m) ---"
+          previous=
+          [ "$log_kind" = previous ] && previous=--previous
+          oc -n "$namespace" logs "$pod" -c "$container" $previous --since=60m --tail=-1 --timestamps=true 2>/dev/null | worker_logs || true
+        done
+      done
+      continue
+      ;;
+  esac
   for container in $containers; do
     echo "--- $pod / $container: current ---"
     oc -n "$namespace" logs "$pod" -c "$container" --tail=200 2>&1 | safe_logs || true

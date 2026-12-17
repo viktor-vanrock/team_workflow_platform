@@ -4,12 +4,59 @@ import { PersistentJiraRequestCreatePort } from "../../../packages/connector-jir
 import { TypeOrmCommandDeliveryStore } from "../../../packages/platform-persistence-typeorm/src/index.ts";
 import {
   createQaJiraCorporateWorkerSteps,
+  corporateJiraDeferredReason,
   logDevJiraCreateStage,
 } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("corporate Jira worker steps", () => {
+  it("exposes only explicitly allowed deferred reasons", () => {
+    expect(corporateJiraDeferredReason(new Error("PILOT_PIN_CONFLICT"))).toBe("PILOT_PIN_CONFLICT");
+    expect(
+      corporateJiraDeferredReason(new Error("PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT")),
+    ).toBe("PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT");
+    expect(corporateJiraDeferredReason(new Error("PILOT_PIN_CONFLICT user@example.test"))).toBe(
+      "OTHER",
+    );
+    expect(corporateJiraDeferredReason({ message: "PILOT_PIN_CONFLICT" })).toBe("OTHER");
+  });
+
+  it("logs the safe guard reason on a deferred command", async () => {
+    const command = { id: "command", workspaceId: "workspace", projectId: "project" };
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "claim").mockResolvedValue([
+      { outbox: {} } as never,
+    ]);
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "acknowledgeEnqueued").mockResolvedValue(
+      command as never,
+    );
+    vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const steps = createQaJiraCorporateWorkerSteps({
+      source: { isInitialized: true },
+      environment: {
+        profile: "non-local",
+        environmentScope: "NON_PROD",
+        deployment: { workspaceId: "workspace", projectIds: ["project"] },
+      },
+      grants: [],
+      factories: {},
+      commands: {
+        guard: {
+          assertCommandAllowed: async () => {
+            throw new Error("PILOT_PIN_CONFLICT");
+          },
+        },
+      },
+      createObservation: { read: vi.fn() },
+    } as never);
+    await steps.dispatcher.run();
+    expect(await steps.commands.run()).toBe(0);
+    expect(log).toHaveBeenCalledWith(
+      "CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PILOT_PIN_CONFLICT",
+    );
+  });
+
   it("reports Jira creation before persistence even when recording fails", async () => {
     const onCreated = vi.fn();
     const create = vi.fn().mockResolvedValue({ externalEntityId: "secret-jira-id" });

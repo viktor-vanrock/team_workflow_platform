@@ -53,6 +53,40 @@ const stableUuid = (value: string) => {
   return `${hash.slice(0, 8).join("")}-${hash.slice(8, 12).join("")}-${hash.slice(12, 16).join("")}-${hash.slice(16, 20).join("")}-${hash.slice(20).join("")}`;
 };
 
+const safeDeferredReasons = new Set([
+  "PILOT_CONTEXT_REQUIRED",
+  "PILOT_ACCESS_REVOKED",
+  "PILOT_EFFECT_FENCED",
+  "PILOT_WINDOW_CLOSED",
+  "PILOT_PIN_CONFLICT",
+  "PILOT_COHORT_DENIED",
+  "PILOT_PURPOSE_DENIED",
+  "PILOT_COMMAND_ADMISSION_CONFLICT",
+  "PROJECT_EFFECT_SCOPE_DENIED",
+  "PROJECT_EFFECTS_SUSPENDED",
+  "PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT",
+  "CORPORATE_JIRA_BINDING_REQUIRED",
+  "CORPORATE_JIRA_CONFIGURATION_CONFLICT",
+  "CORPORATE_JIRA_LEASE_REQUIRED",
+  "COMMAND_EXECUTION_FENCE_REJECTED",
+  "COMMAND_CONFIRMATION_STATE_CONFLICT",
+  "COMMAND_OUTBOX_STATE_CONFLICT",
+  "COMMAND_DELIVERY_STATE_CONFLICT",
+  "JIRA_EFFECT_FENCE_REJECTED",
+  "JIRA_EFFECT_LEASE_CONFLICT",
+  "JIRA_EFFECT_STATE_CONFLICT",
+  "JIRA_EFFECT_AMBIGUOUS",
+  "JIRA_EFFECT_FAILED_FINAL",
+  "JIRA_EFFECT_EXTERNAL_ID_CONFLICT",
+  "JIRA_EFFECT_EXTERNAL_OBSERVATION_CONFLICT",
+  "JIRA_EFFECT_CONFIRMATION_CONFLICT",
+  "JIRA_DRAFT_CREATE_AMBIGUOUS",
+]);
+
+export function corporateJiraDeferredReason(error: unknown): string {
+  return error instanceof Error && safeDeferredReasons.has(error.message) ? error.message : "OTHER";
+}
+
 export function logDevJiraCreateStage(draftId: unknown, code: string): void {
   if (
     !devJiraOnlyWorker({ component: "worker", env: process.env }) ||
@@ -293,7 +327,9 @@ export function createQaJiraCorporateWorkerSteps(
           if ((stage as string) === "RECORD_CREATED") logStage("RECORD_CREATED_FAILED");
           if (stage === "MATERIALIZATION") logStage("MATERIALIZATION_FAILED");
           // Never log provider errors or tokens. Durable recovery preserves marked-effect semantics.
-          console.error("CORPORATE_JIRA_COMMAND_DEFERRED");
+          console.error(
+            `CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=${corporateJiraDeferredReason(error)}`,
+          );
           return 0;
         }
       },

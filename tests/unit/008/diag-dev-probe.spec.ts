@@ -16,10 +16,23 @@ case "$*" in
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers[*].name}"*) echo worker ;;
   *"logs worker-demo"*)
+    case "$*" in *--since=60m*--tail=-1*--timestamps=true*) ;; *) exit 2 ;; esac
     case "$*" in
-      *--previous*) echo 'DEV_JIRA_PROBE operation=request.read status=UNAVAILABLE' ;;
-      *) echo 'DEV_JIRA_PROBE operation=request.create status=AVAILABLE' ;;
+      *--previous*) echo '2026-12-18T10:00:00Z DEV_JIRA_PROBE operation=request.read status=UNAVAILABLE' ;;
+      *) echo '2026-12-18T10:00:00Z DEV_JIRA_PROBE operation=request.create status=AVAILABLE' ;;
     esac
+    echo '2026-12-18T10:00:01Z source=DB digest=private-digest deploymentId=private-deployment'
+    echo '2026-12-18T10:00:02Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PILOT_PIN_CONFLICT draftId=private-id'
+    echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT'
+    echo '2026-12-18T10:00:04Z {"message":"worker.contribution.deferred","reasonCode":"DEFERRED"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log","reasonCode":"UNEXPECTED_FAILURE"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log"}'
+    echo 'invalid-time CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED'
+    echo '2026-12-18T10:00:05Z code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=private-id effectId=private-effect'
+    echo '2026-12-18T10:00:06Z code=JIRA_EFFECT_AMBIGUOUS draftId=private-id effectId=private-effect'
+    echo '2026-12-18T10:00:07Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON email=user@example.test'
+    echo '2026-12-18T10:00:08Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON'
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
@@ -37,23 +50,51 @@ esac
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
     expect(output.match(/DEV_JIRA_PROBE operation=request\.create status=AVAILABLE/g)).toHaveLength(
-      2,
+      1,
     );
     expect(output.match(/DEV_JIRA_PROBE operation=request\.read status=UNAVAILABLE/g)).toHaveLength(
-      2,
+      1,
     );
-    expect(output).toContain("[REDACTED sensitive line]");
+    expect(output).toContain("[redacted 2 sensitive lines]");
     expect(output).not.toContain("private-value");
     expect(output).not.toContain("private-data");
     expect(output.match(/DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef/g)).toHaveLength(
-      4,
+      2,
     );
     expect(output).not.toContain("DEV_JIRA_CREATE code=UNTRUSTED");
-    expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(4);
-    expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(4);
+    expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(2);
+    expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(2);
     expect(
       output.match(/QA_CONFIRM_REJECTED code=QA_JIRA_VALIDATION_EVIDENCE_PENDING/g),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
+    expect(output.match(/^source=DB$/gm)).toHaveLength(2);
+    expect(output).toContain(
+      "CORPORATE_JIRA_COMMAND_DEFERRED count=2 last=2026-12-18T10:00:03.123Z",
+    );
+    expect(output).toContain("worker.contribution.deferred count=1 last=2026-12-18T10:00:04Z");
+    expect(output).toContain("CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED count=1 last=unknown");
+    expect(output).toContain("message framework.log count=3");
+    expect(output).toContain("reasonCode PILOT_PIN_CONFLICT count=1");
+    expect(output).toContain("reasonCode PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT count=1");
+    expect(output).toContain("reasonCode DEFERRED count=1");
+    expect(output).toContain("reasonCode UNEXPECTED_FAILURE count=1");
+    expect(output).toContain("reasonCode OTHER count=1");
+    expect(output).toContain("code OTHER count=2");
+    expect(output).toContain("code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED");
+    expect(output).toContain("code=JIRA_EFFECT_AMBIGUOUS");
+    expect(output).not.toContain("reasonCode=PILOT_PIN_CONFLICT");
+    for (const hidden of [
+      "INVALID_WORKER_LOG_OPTIONS",
+      "private-digest",
+      "private-deployment",
+      "private-id",
+      "private-effect",
+      "user@example.test",
+      "PRIVATE_CUSTOM_CODE",
+      "PRIVATE_REASON",
+    ]) {
+      expect(output).not.toContain(hidden);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
