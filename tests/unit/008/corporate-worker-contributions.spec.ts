@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createCorporateWorkerContributions,
   createDeferredGitLabEventsStep,
-  reportDevAmbiguousJiraEffects,
+  createDevAmbiguousJiraEffectReporter,
 } from "../../../apps/worker/src/corporate-contributions.ts";
 import * as runtime from "../../../packages/runtime-composition/src/index.ts";
 import { pilotNonLocalWorkerKeys } from "../../../packages/runtime-composition/src/pilot/composition.ts";
@@ -150,7 +150,7 @@ describe("corporate worker contributions", () => {
     },
   );
 
-  it("logs only scoped identifiers for ambiguous effects on every poll", async () => {
+  it("rate limits each ambiguous effect and logs only the draft suffix", async () => {
     const draftId = "014a1180-bd9d-4904-9b77-91e917967aaa";
     const effectId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
     const query = vi.fn().mockResolvedValue([
@@ -160,51 +160,63 @@ describe("corporate worker contributions", () => {
         state: "AMBIGUOUS",
         response: "token-canary user@example.com",
       },
+      {
+        draft_id: "014a1180-bd9d-4904-9b77-91e917961234",
+        effect_id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149105",
+        state: "AMBIGUOUS",
+      },
       { draft_id: "user@example.com", effect_id: effectId },
     ]);
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
       const source = { query } as never;
       const scope = { workspaceId: "workspace", projectId: "project" };
-      await reportDevAmbiguousJiraEffects(source, scope);
-      await reportDevAmbiguousJiraEffects(source, scope);
+      const report = createDevAmbiguousJiraEffectReporter(source, scope);
+      await report();
+      await report();
+      clock.mockReturnValue(1_299_999);
+      await report();
+      expect(log).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(1_300_000);
+      await report();
       expect(query).toHaveBeenCalledWith(expect.stringContaining("e.state='AMBIGUOUS'"), [
         "workspace",
         "project",
       ]);
-      expect(log).toHaveBeenCalledTimes(2);
-      expect(log).toHaveBeenCalledWith(
-        `code=JIRA_EFFECT_AMBIGUOUS draftId=${draftId} effectId=${effectId} state=AMBIGUOUS`,
-      );
+      expect(log).toHaveBeenCalledTimes(4);
+      expect(log).toHaveBeenCalledWith("code=JIRA_EFFECT_AMBIGUOUS draftSuffix=17967aaa");
+      expect(JSON.stringify(log.mock.calls)).not.toContain(draftId);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(effectId);
       expect(JSON.stringify(log.mock.calls)).not.toContain("token-canary");
       expect(JSON.stringify(log.mock.calls)).not.toContain("user@example.com");
     } finally {
       log.mockRestore();
+      clock.mockRestore();
     }
   });
 
   it("reports an expired in-progress Jira effect with only safe identifiers", async () => {
     const draftId = "014a1180-bd9d-4904-9b77-91e917967aaa";
     const effectId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
-    const query = vi
-      .fn()
-      .mockResolvedValue([
-        {
-          draft_id: draftId,
-          effect_id: effectId,
-          state: "EFFECT_IN_PROGRESS",
-          secret: "token-canary",
-        },
-      ]);
+    const query = vi.fn().mockResolvedValue([
+      {
+        draft_id: draftId,
+        effect_id: effectId,
+        state: "EFFECT_IN_PROGRESS",
+        secret: "token-canary",
+      },
+    ]);
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      await reportDevAmbiguousJiraEffects({ query } as never, {
+      const report = createDevAmbiguousJiraEffectReporter({ query } as never, {
         workspaceId: "workspace",
         projectId: "project",
       });
+      await report();
       expect(log).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
-        `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${draftId} effectId=${effectId} state=EFFECT_IN_PROGRESS`,
+        "code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftSuffix=17967aaa",
       );
       expect(JSON.stringify(log.mock.calls)).not.toContain("token-canary");
       expect(query).toHaveBeenCalledWith(

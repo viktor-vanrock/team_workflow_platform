@@ -17,7 +17,13 @@ describe("corporate Jira worker steps", () => {
       corporateJiraDeferredReason(new Error("PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT")),
     ).toBe("PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT");
     expect(corporateJiraDeferredReason(new Error("PILOT_PIN_CONFLICT user@example.test"))).toBe(
-      "OTHER",
+      "OTHER_ERROR",
+    );
+    expect(corporateJiraDeferredReason(new Error("DEPLOYMENT_REVISION_STALE"))).toBe(
+      "DEPLOYMENT_REVISION_STALE",
+    );
+    expect(corporateJiraDeferredReason(new TypeError("secret user@example.test"))).toBe(
+      "OTHER_TYPE_ERROR",
     );
     expect(corporateJiraDeferredReason({ message: "PILOT_PIN_CONFLICT" })).toBe("OTHER");
   });

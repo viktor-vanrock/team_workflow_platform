@@ -62,6 +62,19 @@ const safeDeferredReasons = new Set([
   "PILOT_COHORT_DENIED",
   "PILOT_PURPOSE_DENIED",
   "PILOT_COMMAND_ADMISSION_CONFLICT",
+  "DEPLOYMENT_RUNTIME_STOPPED",
+  "DEPLOYMENT_STARTUP_REQUIRED",
+  "DEPLOYMENT_PEER_MISSING",
+  "DEPLOYMENT_LEASE_EXPIRED",
+  "DEPLOYMENT_DIGEST_MISMATCH",
+  "DEPLOYMENT_REVISION_STALE",
+  "DEPLOYMENT_SCOPE_DENIED",
+  "DEPLOYMENT_INPUT_UNAVAILABLE",
+  "DEPLOYMENT_NETWORK_DENIED",
+  "DEPLOYMENT_REGISTRATION_LIMIT",
+  "CORPORATE_WORKER_GUARD_UNINITIALIZED",
+  "CORPORATE_WORKER_COMMAND_CONTEXT_INVALID",
+  "CORPORATE_WORKER_COMMAND_CONTEXT_NESTED",
   "PROJECT_EFFECT_SCOPE_DENIED",
   "PROJECT_EFFECTS_SUSPENDED",
   "PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT",
@@ -81,10 +94,22 @@ const safeDeferredReasons = new Set([
   "JIRA_EFFECT_EXTERNAL_OBSERVATION_CONFLICT",
   "JIRA_EFFECT_CONFIRMATION_CONFLICT",
   "JIRA_DRAFT_CREATE_AMBIGUOUS",
+  "JIRA_EFFECT_IDENTITY_CONFLICT",
+  "JIRA_EFFECT_NOT_FOUND",
+  "JIRA_EFFECT_LOOKUP_CONFLICT",
+  "JIRA_EFFECT_CLAIM_INVALID",
+  "JIRA_EFFECT_LEASE_INVALID",
+  "JIRA_EFFECT_MARKER_IDENTITY_MISMATCH",
+  "JIRA_REQUEST_SCOPE_MISMATCH",
+  "JIRA_REQUEST_OBSERVATION_ID_MISMATCH",
 ]);
 
 export function corporateJiraDeferredReason(error: unknown): string {
-  return error instanceof Error && safeDeferredReasons.has(error.message) ? error.message : "OTHER";
+  if (error instanceof Error && safeDeferredReasons.has(error.message)) return error.message;
+  if (error instanceof TypeError) return "OTHER_TYPE_ERROR";
+  if (error instanceof RangeError) return "OTHER_RANGE_ERROR";
+  if (error instanceof SyntaxError) return "OTHER_SYNTAX_ERROR";
+  return error instanceof Error ? "OTHER_ERROR" : "OTHER";
 }
 
 export function logDevJiraCreateStage(draftId: unknown, code: string): void {
