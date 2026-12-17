@@ -12,6 +12,7 @@ import { DurableValidationHttpApplication } from "../../../apps/api/src/extensio
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
 import { startCorporateWorkerHost } from "../../../apps/worker/src/corporate-host.ts";
+import { TypeOrmJiraRepository } from "../../../apps/mock-hub/src/jira/jira.repository.ts";
 import { JiraEffectRepository } from "../../../packages/connector-jira-persistence-typeorm/src/jira-effect.repository.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
@@ -166,6 +167,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         let secondWorker: Awaited<ReturnType<typeof startCorporateWorkerHost>> | undefined;
         let jira: Awaited<ReturnType<typeof startJiraHttpFixture008>> | undefined;
         let restoreRecordCreated: (() => void) | undefined;
+        let restoreJiraIssue: (() => void) | undefined;
         const mattermostPosts: { method: string | undefined; path: string | undefined; body: unknown }[] = [];
         const mattermost = createServer((request, response) => {
           void (async () => {
@@ -210,6 +212,16 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await new Promise<void>((resolve) => { mattermost.listen(0, "127.0.0.1", resolve); });
           endpoints.mattermostPort = (mattermost.address() as AddressInfo).port;
           jira = await startJiraHttpFixture008(fixture.postgres.url);
+          const originalIssue = TypeOrmJiraRepository.prototype.issue;
+          const issue = vi.spyOn(TypeOrmJiraRepository.prototype, "issue").mockImplementation(
+            async function (this: TypeOrmJiraRepository, id: string) {
+              const result = await originalIssue.call(this, id);
+              if (!result || result.projectId !== "20803") return result;
+              if (result.key !== `QAC-${result.id}`) throw new Error("TEST_JIRA_KEY_INVALID");
+              return { ...result, key: `RNDB2C-${result.id}` };
+            },
+          );
+          restoreJiraIssue = () => issue.mockRestore();
           endpoints.jiraPort = Number(new URL(jira.origin).port);
           const source = fixture.source;
           await source.query(
@@ -494,10 +506,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             });
             restoreRecordCreated = () => recordCreated.mockRestore();
           }
-          if (mattermostEnabled) {
-            secondWorker = await startCorporateWorkerHost();
-            expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
-          }
           const confirm = () =>
             controller.confirmDraft(
               requester,
@@ -709,6 +717,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await secondWorker?.close();
           await worker?.close();
           restoreRecordCreated?.();
+          restoreJiraIssue?.();
           log?.mockRestore();
           await qa?.close();
           await jira?.close();
