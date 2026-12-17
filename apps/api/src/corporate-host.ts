@@ -15,6 +15,7 @@ import {
   createCorporateSigningVaultClient,
   createCorporateVaultConnectorFactories,
   createWorkspaceInstallationDataSource,
+  devGitLabEnabled,
   devQaProjectId,
   devQaServiceIdentity,
   devQaWorkspaceId,
@@ -64,6 +65,7 @@ import {
   createCorporateTelemetryTransport,
   disableDevTelemetryExport,
 } from "./extensions/corporate-telemetry-transport.ts";
+import { createDevGitLabClient } from "./extensions/dev-gitlab-client.ts";
 import { createCorporateEvidenceCrypto } from "./extensions/onboarding/corporate-evidence-crypto.ts";
 import {
   hasCorporateSigningHostConfig,
@@ -394,6 +396,10 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
         ? parseCorporateQaHostConfig(generatedConfigs.qaConfig, environment, policyValidation)
         : loadCorporateQaHostConfig(environment, process.env, policyValidation),
       agentConfig,
+      ...(connectorFactories && devGitLabEnabled(process.env, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId }) &&
+        environment.deployment.connectorBindings.some((entry) => entry.provider === "gitlab") ? {
+          devGitLabSearch: createDevGitLabClient(process.env, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId }, connectorFactories),
+        } : {}),
     };
     const qaSource = source;
     const providers = Object.fromEntries(

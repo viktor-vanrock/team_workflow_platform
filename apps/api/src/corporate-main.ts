@@ -44,6 +44,7 @@ export async function bootstrapCorporateQaApplication(
     | "completionPins"
     | "stepUpPermissions"
     | "responseChannels"
+    | "devGitLabSearch"
   > &
     Partial<Pick<CorporateQaCompositionOptions, "responseChannels">>,
   setStartupStage: ((stage: string) => void) | undefined,
@@ -76,6 +77,7 @@ export async function bootstrapCorporateQaApplication(
         const ports = qaOptions(connectors, deployment);
         return createCorporateQaBindings(bindings.source, environment, {
           ...ports,
+          ...(startupContext.devGitLabSearch ? { devGitLabSearch: startupContext.devGitLabSearch } : {}),
           ...(startupContext.browserOrigin ? { browserOrigin: startupContext.browserOrigin } : {}),
           responseChannels: ports.responseChannels ?? createUnresolvedCorporateQaResponseChannels(),
           readinessPins: config.readinessPins,

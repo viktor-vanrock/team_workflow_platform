@@ -5,6 +5,7 @@ import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-m
 import { createCorporateVaultConnectorFactories } from "../security/corporate-vault-connectors.ts";
 import type { PilotNonLocalCompositionOptions } from "./composition.ts";
 import type { DeploymentPolicyValidationOptions } from "./deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "./dev-gitlab-network.ts";
 import type { PinnedNetworkTransport } from "./network-policy.ts";
 
 /** Build API startup from the same published network and connector configuration. */
@@ -35,7 +36,10 @@ export function createCorporateStartupComposition(
         devMattermostEnabled(input.policyValidation?.env ?? {}, {
           workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]!,
         }) && endpoint.url === devMattermostEndpoint().origin;
-      const url = new URL(demoMattermost ? `${endpoint.url}/api/v4/posts` : endpoint.url);
+      const demoGitLab = endpoint.purpose === "gitlab" && deployment.projectIds.length === 1 &&
+        devGitLabEnabled(input.policyValidation?.env ?? {}, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]! }) &&
+        endpoint.url === devGitLabEndpoint().origin;
+      const url = new URL(demoMattermost ? `${endpoint.url}/api/v4/posts` : demoGitLab ? `${endpoint.url}/api/v4/projects/141564/merge_requests` : endpoint.url);
       const policy = input.network.policy.endpoints.find((entry) => entry.origin === url.origin);
       const matching =
         policy?.routes.filter(
@@ -47,7 +51,7 @@ export function createCorporateStartupComposition(
         ) ?? [];
       const methods = [...new Set(matching.flatMap((route) => route.methods))].sort();
       if (!methods.length) throw new Error("CORPORATE_STARTUP_ENDPOINT_DENIED");
-      return { purpose: endpoint.purpose, url: demoMattermost ? url.href : endpoint.url, method: methods[0]! };
+      return { purpose: endpoint.purpose, url: demoMattermost || demoGitLab ? url.href : endpoint.url, method: methods[0]! };
     });
   const browser = deployment.endpoints.find((endpoint) => endpoint.purpose === "browser");
   const callback = deployment.endpoints.find((endpoint) => endpoint.purpose === "callback");

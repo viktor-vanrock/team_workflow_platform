@@ -6,6 +6,7 @@ import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-cor
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import { type DeploymentPolicy, devJiraOnlyWorker } from "./deployment-config.ts";
+import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 
@@ -23,9 +24,13 @@ export async function loadDevQaJiraRefs(
   const mattermostBindings = deployment.connectorBindings.filter(
     (entry) => entry.provider === "mattermost",
   );
-  const jiraOnly = deployment.connectorBindings.length === 1;
+  const gitlabBindings = deployment.connectorBindings.filter((entry) => entry.provider === "gitlab");
+  const gitlabAllowed = gitlabBindings.length === 0 ||
+    (gitlabBindings.length === 1 && gitlabBindings[0]?.ref.id === "qa-gitlab-read-binding" &&
+      devGitLabEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" }));
+  const jiraOnly = deployment.connectorBindings.length === 1 + gitlabBindings.length;
   const jiraAndMattermost =
-    deployment.connectorBindings.length === 2 &&
+    deployment.connectorBindings.length === 2 + gitlabBindings.length &&
     mattermostBindings.length === 1 &&
     devMattermostEnabled(env, {
       workspaceId: deployment.workspaceId,
@@ -38,6 +43,7 @@ export async function loadDevQaJiraRefs(
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
+    !gitlabAllowed ||
     (!jiraOnly && !jiraAndMattermost) ||
     jiraBindings.length !== 1 ||
     jiraBindings[0]?.ref.id !== "qa-jira-binding"

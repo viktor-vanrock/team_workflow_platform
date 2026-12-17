@@ -4,6 +4,8 @@ import { assertExactRevisionRef, type ExactRevisionRef, pilotContentHash } from 
 
 import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "./dev-gitlab-network.ts";
+import { mapDevGitLabReadOperations } from "./dev-gitlab-read-profile.ts";
 import { devBootstrapJiraEndpoint } from "./dev-jira-network.ts";
 import { loadDevQaJiraRefs } from "./dev-qa-jira-refs.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
@@ -148,6 +150,72 @@ export async function generateDevCorporateVaultConfig(
       credentials: [{ credential: { authentication: "BEARER", mapping }, approvedMappingHash: pilotContentHash(mapping) }],
     };
   }
+  const gitlabPin = deployment.connectorBindings.find((entry) => entry.provider === "gitlab");
+  let gitlabConnector;
+  if (gitlabPin) {
+    if (!devGitLabEnabled(env, { workspaceId, projectId }) || gitlabPin.ref.id !== "qa-gitlab-read-binding")
+      throw new Error("DEV_VAULT_CONFIG_GITLAB_SCOPE_DENIED");
+    const publications = await new PublishedDeploymentReferences(source, deployment, 5000, { component, env })
+      .load(deployment, AbortSignal.timeout(5000));
+    const rows = publications.publications.filter((row) => row.kind === "CONNECTOR_BINDING" &&
+      row.ref.id === gitlabPin.ref.id && row.document.provider === "gitlab");
+    const projects = rows[0]?.document.projects;
+    if (rows.length !== 1 || !Array.isArray(projects) || projects.length !== 1 ||
+      !projects[0] || typeof projects[0] !== "object" || Array.isArray(projects[0]))
+      throw new Error("DEV_VAULT_CONFIG_GITLAB_BINDING_INVALID");
+    const project = projects[0] as Record<string, unknown>;
+    const integrationBindingRef = project.integrationBindingRef as ExactRevisionRef;
+    const profileRef = project.profileRef as ExactRevisionRef;
+    const connectionRef = project.connectionRef as ExactRevisionRef;
+    try { [integrationBindingRef, profileRef, connectionRef].forEach(assertExactRevisionRef); }
+    catch { throw new Error("DEV_VAULT_CONFIG_GITLAB_BINDING_INVALID"); }
+    if (project.projectId !== projectId || project.endpoint !== devGitLabEndpoint().origin ||
+      project.connectorKey !== "gitlab.automated-validation" ||
+      integrationBindingRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149304" ||
+      profileRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149303" ||
+      connectionRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149301" ||
+      [integrationBindingRef, profileRef, connectionRef].some((ref) => ref.version !== 1))
+      throw new Error("DEV_VAULT_CONFIG_GITLAB_BINDING_INVALID");
+    const profiles = (await source.query(
+      "SELECT r.content FROM connector_profile_headers h JOIN connector_profile_revisions r ON r.workspace_id=h.workspace_id AND r.header_id=h.id AND r.version=h.current_published_version WHERE h.workspace_id=$1 AND h.id=$2 AND r.version=$3 AND r.content_hash=$4 AND r.status='PUBLISHED'",
+      [workspaceId, profileRef.id, profileRef.version, profileRef.contentHash],
+    )) as { content: { capabilityConfigurations?: { capabilityKey?: string; exactContractVersion?: string; operations?: unknown }[] } }[];
+    const capabilities = profiles[0]?.content.capabilityConfigurations;
+    const operations = mapDevGitLabReadOperations({ env, workspaceId, projectId,
+      capabilityKey: "source-context.read", contractVersion: "1.0.0",
+      operations: ["merge-request.read", "commit.read", "build.read"],
+      idempotencyStrategy: "NONE", confirmationMode: "AUTHORITATIVE_READ" });
+    if (profiles.length !== 1 || !Array.isArray(capabilities) || capabilities.length !== 1 ||
+      capabilities[0]?.capabilityKey !== "source-context.read" || capabilities[0]?.exactContractVersion !== "1.0.0" ||
+      pilotContentHash(capabilities[0]?.operations) !== pilotContentHash(operations))
+      throw new Error("DEV_VAULT_CONFIG_GITLAB_BINDING_INVALID");
+    const identities = (await source.query(
+      "SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-gitlab-read-connector'",
+    )) as { id: string; kind: string }[];
+    if (identities.length !== 1 || identities[0]!.kind !== "SERVICE")
+      throw new Error("DEV_VAULT_CONFIG_GITLAB_IDENTITY_REQUIRED");
+    const principalId = identities[0]!.id;
+    const use = { workspaceId, projectId, servicePrincipalId: principalId, purpose: "CONNECTOR_READ" as const,
+      profileRef, connectionRef, policyRef: deployment.secretResolverPolicyRef };
+    const body = { secretRef: "secretref://dev/gitlab-read", use, mount: "rndml",
+      path: "team-workflow-platform/workspace", field: devVaultFields.GITLAB,
+      sharedCredential: true as const, maximumLeaseMs: 1000 };
+    const mapping = { ref: { id: "dev-gitlab-vault-connector_read", version: 1,
+      contentHash: pilotContentHash(body) }, ...body };
+    gitlabConnector = {
+      grant: {
+        binding: { workspaceId, projectId, servicePrincipalId: principalId, provider: "GITLAB",
+          ref: integrationBindingRef, profileRef, connectionRef, policyRef: deployment.secretResolverPolicyRef,
+          mode: "CORPORATE", endpoint: devGitLabEndpoint().origin, gitlab: { numericProjectId: 141564 },
+          expiresAt: network[0]!.semantic_body.validUntil,
+          routes: devGitLabEndpoint().routes.map(({ path, match }) => ({ method: "GET", path, match, purpose: "CONNECTOR_READ" })) },
+        integrationBindingRef,
+        serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-gitlab-read-connector", serviceKey: "dev-gitlab-read-connector" },
+        permissions: { CONNECTOR_READ: "work-item.read" },
+      },
+      credentials: [{ credential: { authentication: "GITLAB_PRIVATE_TOKEN", mapping }, approvedMappingHash: pilotContentHash(mapping) }],
+    };
+  }
   return {
     schemaVersion: 1,
     deploymentPolicyHash: pilotContentHash(deployment),
@@ -178,6 +246,7 @@ export async function generateDevCorporateVaultConfig(
         credentials,
       },
       ...(mattermostConnector ? [mattermostConnector] : []),
+      ...(gitlabConnector ? [gitlabConnector] : []),
     ],
   };
 }

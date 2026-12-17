@@ -79,6 +79,7 @@ interface ScopeContext {
   readonly principalId: string;
   readonly authorization: QaApiAuthorization;
 }
+export const QA_DEV_GITLAB_SEARCH = Symbol("QA_DEV_GITLAB_SEARCH");
 interface ResponseLike {
   setHeader(name: string, value: string): void;
   status?(code: number): ResponseLike;
@@ -136,6 +137,9 @@ export class QaPackController {
     @Optional()
     @Inject(QA_COMMAND_ADMISSION_AUTHORITY)
     private readonly commandAdmission?: CorporateCommandAdmissionAuthority,
+    @Optional()
+    @Inject(QA_DEV_GITLAB_SEARCH)
+    private readonly devGitLabSearch?: (input: string, signal: AbortSignal) => Promise<unknown>,
   ) {}
 
   async #scope(
@@ -1026,6 +1030,36 @@ export class QaPackController {
     return extension;
   }
 
+  @Post("work-items/:workItemId/qa/gitlab-search")
+  async gitlabSearch(
+    @Req() request: QaSessionRequest,
+    @Param("workspaceId") workspaceId: string,
+    @Param("projectId") projectId: string,
+    @Param("workItemId") workItemId: string,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) response: ResponseLike,
+  ) {
+    response.setHeader("Cache-Control", "no-store");
+    const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
+    if (!this.devGitLabSearch || workspaceId !== "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" ||
+      projectId !== "014a1180-bd9d-4904-9b77-91e917967aaa" || !defaultClassificationCatalog.permits(
+      defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
+      defaultClassificationCatalog.reference("INTERNAL"),
+    ) || !(await this.backlog(request, workspaceId, projectId)).items.some(
+      (item) => item.requestExtension.workItemId === workItemId,
+    )) throw new NotFoundException("QA_REQUEST_NOT_FOUND");
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || !("query" in body) || typeof body.query !== "string" || body.query.length > 512)
+      throw new BadRequestException("DEV_GITLAB_INPUT_INVALID");
+    try {
+      return await this.devGitLabSearch(body.query, AbortSignal.timeout(30_000));
+    } catch (error) {
+      if (error instanceof Error && error.message === "DEV_GITLAB_INPUT_INVALID")
+        throw new BadRequestException("DEV_GITLAB_INPUT_INVALID");
+      throw new BadRequestException("DEV_GITLAB_SEARCH_UNAVAILABLE");
+    }
+  }
+
   @Get("work-items/:workItemId/qa/detail")
   async detail(
     @Req() request: QaSessionRequest,
@@ -1034,7 +1068,7 @@ export class QaPackController {
     @Param("workItemId") workItemId: string,
     @Res({ passthrough: true }) response: ResponseLike,
   ) {
-    await this.#scope(request, workspaceId, projectId, "work-item.read");
+    const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
     if (
       !(await this.backlog(request, workspaceId, projectId)).items.some(
         (item) => item.requestExtension.workItemId === workItemId,
@@ -1141,6 +1175,11 @@ export class QaPackController {
       "ETag",
       `W/"${(detail.requestExtension as { resourceVersion: number }).resourceVersion}"`,
     );
+    if (this.devGitLabSearch && workspaceId === "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" &&
+      projectId === "014a1180-bd9d-4904-9b77-91e917967aaa" &&
+      defaultClassificationCatalog.permits(defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
+        defaultClassificationCatalog.reference("INTERNAL")))
+      response.setHeader("X-AWP-Dev-GitLab", "enabled");
     return detail;
   }
 }

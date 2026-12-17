@@ -11,6 +11,7 @@ import type {
   RuntimeProfile,
 } from "../config/environment.ts";
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
+import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 
 export type DeploymentProfile = "local" | "integration" | "pilot";
 const policyKeys = [
@@ -244,6 +245,10 @@ export function parseDeploymentPolicy(
     providers.size !== 3 &&
     !qaApiWithoutProvidersDev(options) &&
     !(devJiraOnlyWorker(options) && providers.size === 1 && providers.has("jira")) &&
+    !(devJiraOnlyWorker(options) && input.projectIds.length === 1 && providers.size === 2 &&
+      providers.has("jira") && providers.has("gitlab") && devGitLabEnabled(options.env ?? {}, {
+        workspaceId: input.workspaceId, projectId: input.projectIds[0] as string,
+      })) &&
     !(
       devJiraOnlyWorker(options) &&
       input.projectIds.length === 1 &&

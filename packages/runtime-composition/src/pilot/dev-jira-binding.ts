@@ -6,6 +6,7 @@ import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 
 /** Only the fixed, published create-only demo binding may be selected for dev QA. */
@@ -20,13 +21,16 @@ export async function assertDevJiraBinding(
   };
   const jira = deployment.connectorBindings.filter((entry) => entry.provider === "jira");
   const mattermost = deployment.connectorBindings.filter((entry) => entry.provider === "mattermost");
-  const combined = deployment.connectorBindings.length === 2 && jira.length === 1 && mattermost.length === 1 &&
+  const gitlab = deployment.connectorBindings.filter((entry) => entry.provider === "gitlab");
+  const gitlabAllowed = gitlab.length === 0 || (gitlab.length === 1 &&
+    devGitLabEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" }));
+  const combined = deployment.connectorBindings.length === 2 + gitlab.length && jira.length === 1 && mattermost.length === 1 &&
     devMattermostEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" });
   if (
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    (deployment.connectorBindings.length !== 1 && !combined) || jira.length !== 1
+    !gitlabAllowed || (deployment.connectorBindings.length !== 1 + gitlab.length && !combined) || jira.length !== 1
   )
     fail();
   const bindings = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === jira[0]!.ref.id);
@@ -40,7 +44,7 @@ export async function assertDevJiraBinding(
   )
     fail();
   if (combined) {
-    if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 2) fail();
+    if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 2 + gitlab.length) fail();
     const matches = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === mattermost[0]!.ref.id);
     const mm = matches[0];
     const projects = mm?.document.projects;
@@ -52,7 +56,20 @@ export async function assertDevJiraBinding(
     const mmBinding = project.integrationBindingRef as { id?: unknown };
     if (project.projectId !== devQaProjectId || project.connectorKey !== "mattermost.hermes-intake" ||
       project.endpoint !== "https://mm.sberdevices.ru" || mmBinding?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149204") fail();
-  } else if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 1) fail();
+  } else if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 1 + gitlab.length) fail();
+  if (gitlab.length) {
+    const matches = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === gitlab[0]!.ref.id);
+    const value = matches[0];
+    const projects = value?.document.projects;
+    if (matches.length !== 1 || !value || value.ref.id !== "qa-gitlab-read-binding" ||
+      pilotContentHash(value.ref) !== pilotContentHash(gitlab[0]!.ref) || value.document.provider !== "gitlab" ||
+      !Array.isArray(projects) || projects.length !== 1 || !projects[0] ||
+      typeof projects[0] !== "object" || Array.isArray(projects[0])) fail();
+    const gitlabProject = (projects as readonly unknown[])[0] as Record<string, unknown>;
+    const gitlabBinding = gitlabProject.integrationBindingRef as { id?: unknown };
+    if (gitlabProject.projectId !== devQaProjectId || gitlabProject.connectorKey !== "gitlab.automated-validation" ||
+      gitlabProject.endpoint !== "https://git.sberdevices.ru" || gitlabBinding?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149304") fail();
+  }
   const projects = publication!.document.projects;
   if (!Array.isArray(projects) || projects.length !== 1) fail();
   const project = (projects as readonly unknown[])[0] as Record<string, unknown>;
@@ -72,7 +89,8 @@ export async function assertDevJiraBinding(
     "SELECT id FROM project_integration_binding_headers h WHERE h.workspace_id=$1 AND h.project_id=$2 AND (h.current_published_version IS NOT NULL OR EXISTS (SELECT 1 FROM project_integration_binding_revisions r WHERE r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.status='PUBLISHED'))",
     [devQaWorkspaceId, devQaProjectId],
   )) as { id: string }[];
-  const allowedHeads = combined ? [ref.id, "0f8d6676-95bd-4fc2-bda8-bf6d9f149204"] : [ref.id];
+  const allowedHeads = [ref.id, ...(combined ? ["0f8d6676-95bd-4fc2-bda8-bf6d9f149204"] : []),
+    ...(gitlab.length ? ["0f8d6676-95bd-4fc2-bda8-bf6d9f149304"] : [])];
   if (heads.length !== allowedHeads.length || new Set(heads.map((head) => head.id)).size !== allowedHeads.length ||
     heads.some((head) => !allowedHeads.includes(head.id))) fail();
   const rows = (await source.query(

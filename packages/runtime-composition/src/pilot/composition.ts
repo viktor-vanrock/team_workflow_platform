@@ -22,6 +22,7 @@ import {
   type CorporateConnectorFactoryOptions,
 } from "./connector-factories.ts";
 import { devJiraOnlyWorker, qaApiWithoutProvidersDev } from "./deployment-config.ts";
+import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { createPublishedDeploymentStartup } from "./published-deployment-references.ts";
 import type { DeploymentStartupOptions } from "./startup.ts";
 
@@ -154,7 +155,11 @@ export function createPilotNonLocalComposition(
       projectId: environment.deployment.projectIds[0]!,
     }) &&
     environment.deployment.connectorBindings.some(({ provider }) => provider === "mattermost");
-  const devProviders = devMattermost ? ["jira", "mattermost"] : ["jira"];
+  const devGitLab = devWorker && environment.deployment.projectIds.length === 1 &&
+    devGitLabEnabled(options.startup.policyValidation?.env ?? {}, {
+      workspaceId: environment.deployment.workspaceId, projectId: environment.deployment.projectIds[0]!,
+    }) && environment.deployment.connectorBindings.some(({ provider }) => provider === "gitlab");
+  const devProviders = ["jira", ...(devMattermost ? ["mattermost"] : []), ...(devGitLab ? ["gitlab"] : [])];
   if (
     (devWorker &&
       (environment.deployment.projectIds.length !== 1 ||

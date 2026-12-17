@@ -8,4 +8,5 @@ export interface CorporateQaStartupContext {
   readonly environment: RuntimeEnvironment;
   readonly qaConfig: CorporateQaHostConfig;
   readonly agentConfig: readonly CorporateAgentGrantConfiguration[];
+  readonly devGitLabSearch?: (input: string, signal: AbortSignal) => Promise<unknown>;
 }

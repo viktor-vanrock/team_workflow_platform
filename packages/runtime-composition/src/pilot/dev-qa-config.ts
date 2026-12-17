@@ -42,12 +42,12 @@ export function buildDevQaConfigs(
       !(
         env.AWP_ENVIRONMENT === "NON_PROD" &&
         env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
-        ((deployment.connectorBindings.length === 1 &&
-          deployment.connectorBindings[0]?.provider === "jira") ||
-          (env.AWP_DEV_MATTERMOST_ENABLED === "true" &&
-            deployment.connectorBindings.length === 2 &&
-            deployment.connectorBindings.filter((entry) => entry.provider === "jira").length === 1 &&
-            deployment.connectorBindings.filter((entry) => entry.provider === "mattermost").length === 1))
+        deployment.connectorBindings.filter((entry) => entry.provider === "jira").length === 1 &&
+        deployment.connectorBindings.filter((entry) => entry.provider === "mattermost").length <= 1 &&
+        deployment.connectorBindings.filter((entry) => entry.provider === "gitlab").length <= 1 &&
+        deployment.connectorBindings.every((entry) => entry.provider === "jira" ||
+          entry.provider === "mattermost" && env.AWP_DEV_MATTERMOST_ENABLED === "true" ||
+          entry.provider === "gitlab" && env.AWP_DEV_GITLAB_ENABLED === "true" && entry.ref.id === "qa-gitlab-read-binding")
       )) ||
     !servicePrincipalId
   )

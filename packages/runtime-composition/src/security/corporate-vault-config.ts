@@ -14,6 +14,7 @@ import {
   devJiraOnlyWorker,
   qaApiWithoutProvidersDev,
 } from "../pilot/deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "../pilot/dev-gitlab-network.ts";
 import type { CorporateVaultConnectorConfiguration } from "./corporate-vault-connectors.ts";
 
 /** The file holds opaque references, public policy and Vault paths, never secret values. */
@@ -38,6 +39,9 @@ export function parseCorporateVaultConfig(
       workspaceId: deployment.workspaceId,
       projectId: deployment.projectIds[0]!,
     });
+  const devGitLab = deployment?.projectIds.length === 1 && devGitLabEnabled(options.env ?? {}, {
+    workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]!,
+  });
   if (
     environment.profile !== "non-local" ||
     environment.environmentScope !== "NON_PROD" ||
@@ -51,9 +55,7 @@ export function parseCorporateVaultConfig(
     (!qaApiWithoutProvidersDev(options) &&
       !devJiraOnlyWorker(options) &&
       input.connectors.length !== deployment.projectIds.length * 3) ||
-    (devJiraOnlyWorker(options) &&
-      input.connectors.length !== 1 &&
-      !(devMattermost && input.connectors.length === 2))
+    (devJiraOnlyWorker(options) && input.connectors.length !== deployment.connectorBindings.length)
   )
     return deny();
   const vault = object(input.vault);
@@ -168,6 +170,26 @@ export function parseCorporateVaultConfig(
         use.purpose !== "CONNECTOR_WRITE"
       )
         return deny();
+    }
+    if (binding.provider === "GITLAB" && devGitLab) {
+      const expectedRoutes = devGitLabEndpoint().routes.map(({ path, match }) => ({
+        method: "GET", path, match, purpose: "CONNECTOR_READ",
+      }));
+      if (binding.endpoint !== devGitLabEndpoint().origin ||
+        pilotContentHash(binding.routes) !== pilotContentHash(expectedRoutes) ||
+        pilotContentHash(binding.gitlab) !== pilotContentHash({ numericProjectId: 141564 }) ||
+        Object.keys(permissions).join(",") !== "CONNECTOR_READ" || permissions.CONNECTOR_READ !== "work-item.read" ||
+        item.credentials.length !== 1 || identity.issuer !== "urn:awp:bootstrap" ||
+        identity.subject !== "dev-gitlab-read-connector" || identity.serviceKey !== "dev-gitlab-read-connector")
+        return deny();
+      const entry = object(item.credentials[0]);
+      const credential = object(entry.credential);
+      const mapping = object(credential.mapping);
+      const use = object(mapping.use);
+      if (credential.authentication !== "GITLAB_PRIVATE_TOKEN" ||
+        mapping.secretRef !== "secretref://dev/gitlab-read" || mapping.mount !== "rndml" ||
+        mapping.path !== "team-workflow-platform/workspace" || mapping.field !== "GITLAB_TOKEN" ||
+        use.purpose !== "CONNECTOR_READ") return deny();
     }
     if (
       !Array.isArray(binding.routes) ||

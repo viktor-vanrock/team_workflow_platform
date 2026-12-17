@@ -19,21 +19,23 @@ import {
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
 import { devMattermostChannelId, devMattermostEnabled } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { devGitLabEnabled } from "../../packages/runtime-composition/src/pilot/dev-gitlab-network.ts";
 import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { loadDevQaPublishedPins } from "../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { ensureDevQaAgentGrants } from "./dev-bootstrap-agent-grants.mts";
 import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
-import { ensureDevJiraConnectorGrants, ensureDevMattermostConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
+import { ensureDevGitLabConnectorGrants, ensureDevJiraConnectorGrants, ensureDevMattermostConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId, generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
+import { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
-import { publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
+import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
@@ -208,9 +210,10 @@ export async function publishDevRuntimeBundle(
           validUntil: networkPolicy.publication.validUntil,
         });
         if (
-          (policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira" ||
-            policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
-            policy.connectorBindings.some((entry) => entry.provider === "jira") && policy.connectorBindings.some((entry) => entry.provider === "mattermost"))
+          (policy.connectorBindings.some((entry) => entry.provider === "jira") &&
+            policy.connectorBindings.every((entry) => entry.provider === "jira" ||
+              entry.provider === "mattermost" && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) ||
+              entry.provider === "gitlab" && devGitLabEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })))
         ) {
           const insertedConnector = (await manager.query(
             "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-jira-connector','SERVICE','Dev Jira demo connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",
@@ -243,7 +246,7 @@ export async function publishDevRuntimeBundle(
             validUntil: networkPolicy.publication.validUntil,
             env,
           });
-          if (policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })) {
+          if (policy.connectorBindings.some((entry) => entry.provider === "mattermost") && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })) {
             const createdMattermost = (await manager.query(
               "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-mattermost-connector','SERVICE','Dev Mattermost demo connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id",
               [randomUUID()],
@@ -266,6 +269,19 @@ export async function publishDevRuntimeBundle(
               workspaceId: policy.workspaceId, projectId: policy.projectIds[0]!, principalId: identities[0]!.id,
               actorId, validUntil: networkPolicy.publication.validUntil, env,
             });
+          }
+          if (policy.connectorBindings.some((entry) => entry.provider === "gitlab") && devGitLabEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })) {
+            const insertedGitLab = (await manager.query("INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'urn:awp:bootstrap','dev-gitlab-read-connector','SERVICE','Dev GitLab read connector') ON CONFLICT(issuer,subject) DO NOTHING RETURNING id", [randomUUID()])) as { id: string }[];
+            const identities = (await manager.query("SELECT id,kind FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-gitlab-read-connector' FOR SHARE")) as { id: string; kind: string }[];
+            if (identities.length !== 1 || identities[0]!.kind !== "SERVICE") throw new Error("DEV_RUNTIME_BOOTSTRAP_GITLAB_IDENTITY_CONFLICT");
+            if (insertedGitLab.length) {
+              const correlation = randomUUID();
+              await manager.query("INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'runtime-bootstrap.gitlab-read-identity.create','SUCCEEDED','DEV_BOOTSTRAP',$5,$5,NULL,'INTERNAL',$6)",
+                [randomUUID(), policy.workspaceId, policy.projectIds[0], { kind: "SERVICE", principalId: actorId, serviceKey: "dev-runtime-bootstrap" }, correlation, { demo: true, principalId: identities[0]!.id }]);
+            }
+            await ensureDevGitLabConnectorGrants(source, manager, { workspaceId: policy.workspaceId,
+              projectId: policy.projectIds[0]!, principalId: identities[0]!.id, actorId,
+              validUntil: networkPolicy.publication.validUntil, env });
           }
         }
       }
@@ -429,6 +445,13 @@ export async function publishDevRuntimeBundle(
                 networkPolicyRef: generateDevJiraNetworkPolicy(env).ref },
               ...(legacyNetwork ? [{ ...withoutJira, endpoints: withoutJira.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
                 networkPolicyRef: legacyNetwork.ref }] : [])] : []),
+          ...(devGitLabEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
+            expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")
+            ? [{ ...expectedPolicy,
+              connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "gitlab"),
+              endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "gitlab"),
+              networkPolicyRef: expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost")
+                ? generateDevMattermostNetworkPolicy(env).ref : generateDevJiraNetworkPolicy(env).ref }] : []),
         ];
         if (
           !samePolicy &&
@@ -478,9 +501,10 @@ export async function publishDevRuntimeBundle(
     }
     if (
       generated &&
-      (policy.connectorBindings.length === 1 && policy.connectorBindings[0]?.provider === "jira" ||
-        policy.connectorBindings.length === 2 && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
-        policy.connectorBindings.some((entry) => entry.provider === "jira") && policy.connectorBindings.some((entry) => entry.provider === "mattermost"))
+      policy.connectorBindings.some((entry) => entry.provider === "jira") &&
+      policy.connectorBindings.every((entry) => entry.provider === "jira" ||
+        entry.provider === "mattermost" && devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) ||
+        entry.provider === "gitlab" && devGitLabEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }))
     ) {
       await publishDevPilotCohort(source, manager, {
         workspaceId: policy.workspaceId,
@@ -501,12 +525,13 @@ export async function publishGeneratedDevRuntime(
   env: NodeJS.ProcessEnv,
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
+  gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
 ) {
   const {
     deployment: requestedDeployment,
     policies,
     identityDocument,
-  } = generateDevBootstrapDeployment(env, jira, mattermost);
+  } = generateDevBootstrapDeployment(env, jira, mattermost, gitlab);
   if (jira) await publishDevQaPolicies(source, env);
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
@@ -612,6 +637,7 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     await source.initialize();
     let jira: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
     let mattermost: Awaited<ReturnType<typeof publishDevMattermostConfiguration>> | undefined;
+    let gitlab: Awaited<ReturnType<typeof publishDevGitLabConfiguration>> | undefined;
     if (generate) {
       stage = "PUBLISH_JIRA_NETWORK";
       const scope = { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId, channelId: devMattermostChannelId };
@@ -628,9 +654,13 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
         stage = "PUBLISH_MATTERMOST_CONFIGURATION";
         mattermost = await publishDevMattermostConfiguration(source, process.env, evidence.ref);
       }
+      if (devGitLabEnabled(process.env, scope)) {
+        stage = "PUBLISH_GITLAB_CONFIGURATION";
+        gitlab = await publishDevGitLabConfiguration(source, process.env, enableMattermost);
+      }
     }
     stage = "PUBLISH";
-    if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost);
+    if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost, gitlab);
     else await publishDevRuntimeBundle(source, bundle, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {

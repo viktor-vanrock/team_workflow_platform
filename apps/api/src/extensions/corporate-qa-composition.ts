@@ -34,6 +34,7 @@ import { createCorporateQaIntakeConfiguration } from "./corporate-qa-intake-conf
 
 /** The host provides approved policies and ports; this composition never invents their contents. */
 export interface CorporateQaCompositionOptions {
+  readonly devGitLabSearch?: (input: string, signal: AbortSignal) => Promise<unknown>;
   readonly browserOrigin?: string;
   readonly readinessPins: readonly QaReadinessPins[];
   readonly dodPins: readonly QaDodPolicyPins[];
@@ -139,6 +140,7 @@ export function createCorporateQaBindings(
       throw new CorporateProviderNotConfiguredError("JIRA");
     };
     return {
+      ...(options.devGitLabSearch ? { devGitLabSearch: options.devGitLabSearch } : {}),
       intake: createCorporateQaIntakeConfiguration(
         source,
         environment,
@@ -171,6 +173,7 @@ export function createCorporateQaBindings(
     new PublishedQaDefectPublicationConfiguration(options.defectPins),
   );
   return {
+    ...(options.devGitLabSearch ? { devGitLabSearch: options.devGitLabSearch } : {}),
     intake: createCorporateQaIntakeConfiguration(
       source,
       environment,

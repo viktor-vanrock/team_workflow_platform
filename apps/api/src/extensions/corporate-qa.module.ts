@@ -55,6 +55,7 @@ import { QaManualExecutionController } from "./qa-manual-execution.controller.ts
 import {
   QA_API_OPERATIONAL_BROKER_MAP,
   QA_API_OPERATIONAL_DELIVERY_MODE,
+  QA_DEV_GITLAB_SEARCH,
   QA_INTAKE_CLASSIFICATION_POLICY,
   QaPackController,
 } from "./qa-pack.controller.ts";
@@ -77,6 +78,7 @@ import { QueuePoliciesController } from "./queue/queue-policies.controller.ts";
 
 /** All ports are supplied by the trusted host, never from an HTTP request. */
 export interface CorporateQaBindings {
+  readonly devGitLabSearch?: (input: string, signal: AbortSignal) => Promise<unknown>;
   readonly intake: QaIntakeConfiguration;
   readonly agentAuthority: CoreAgentGrantAuthority;
   readonly commandAdmission: CorporateCommandAdmissionAuthority;
@@ -170,6 +172,7 @@ export class CorporateQaModule {
         QueuePoliciesController,
       ],
       providers: [
+        ...(input.devGitLabSearch ? [{ provide: QA_DEV_GITLAB_SEARCH, useValue: input.devGitLabSearch }] : []),
         { provide: QA_DATA_SOURCE, useValue: source },
         { provide: QA_HTTP_IDENTITY, useValue: identity },
         { provide: QA_INTAKE_CONFIGURATION, useValue: input.intake },
