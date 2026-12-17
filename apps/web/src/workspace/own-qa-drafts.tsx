@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Alert, Button, Card, CardContent, Chip, formatRuDateTime, Stack, Typography } from "@awp/platform-ui";
+import {
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  formatRuDateTime,
+  Stack,
+  Typography,
+} from "@awp/platform-ui";
 
 import type { WorkspaceProject } from "./navigation.ts";
 
@@ -22,11 +31,32 @@ export function OwnQaDrafts(props: {
   onConfirmed?: () => void;
 }) {
   const [drafts, setDrafts] = useState<readonly Draft[]>([]);
+  const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
+  const [statuses, setStatuses] = useState<Record<string, "ready" | "pending" | "unknown">>({});
   const confirming = useRef(false);
   const [revision, setRevision] = useState(0);
   const { apiUrl, accessToken, workspaceId, projects, request, onConfirmed } = props;
+  const readStatus = useCallback(
+    async (draft: Draft, signal?: AbortSignal) => {
+      const response = await (request ?? fetch)(
+        `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${draft.projectId}/intake-drafts/${draft.draftId}/qa-status`,
+        {
+          headers: request ? {} : { authorization: `Bearer ${accessToken}` },
+          signal: signal ?? null,
+        },
+      );
+      if (!response.ok) throw new Error("status");
+      return (await response.json()) as {
+        state?: string;
+        command_id?: string | null;
+        command_state?: string | null;
+        work_item_id?: string | null;
+      };
+    },
+    [apiUrl, accessToken, workspaceId, request],
+  );
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
@@ -35,59 +65,198 @@ export function OwnQaDrafts(props: {
         if (!project.permissions?.includes("work-item.read")) {
           continue;
         }
-        const response = await (request ?? fetch)(`${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${project.projectId}/qa/drafts`, {
-          headers: request ? {} : { authorization: `Bearer ${accessToken}` }, signal: controller.signal,
-        });
+        const response = await (request ?? fetch)(
+          `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${project.projectId}/qa/drafts`,
+          {
+            headers: request ? {} : { authorization: `Bearer ${accessToken}` },
+            signal: controller.signal,
+          },
+        );
         if (!response.ok) {
           throw new Error("drafts");
         }
-        const body = (await response.json()) as { items: Omit<Draft, "projectId" | "projectKey">[] };
-        result.push(...body.items.map((item) => ({ ...item, projectId: project.projectId, projectKey: project.projectKey })));
+        const body = (await response.json()) as {
+          items: Omit<Draft, "projectId" | "projectKey">[];
+        };
+        result.push(
+          ...body.items.map((item) => ({
+            ...item,
+            projectId: project.projectId,
+            projectKey: project.projectKey,
+          })),
+        );
       }
       return result;
     };
-    void load().then((items) => { if (!controller.signal.aborted) { setDrafts(items); setError(""); } })
-      .catch(() => { if (!controller.signal.aborted) { setError("Не удалось загрузить черновики. Обновите страницу."); } });
+    void load()
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setDrafts(
+            items.sort(
+              (first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt),
+            ),
+          );
+          setError("");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setError("Не удалось загрузить черновики. Обновите страницу.");
+        }
+      });
     return () => controller.abort();
   }, [apiUrl, accessToken, workspaceId, projects, request, revision]);
-  const confirm = useCallback(async (draft: Draft) => {
-    if (confirming.current) {
-      return;
-    }
-    confirming.current = true;
-    setBusy(draft.draftId);
-    setError("");
-    try {
-      const response = await (request ?? fetch)(`${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${draft.projectId}/intake-drafts/${draft.draftId}/qa-confirmation`, {
-        method: "POST", headers: { ...(request ? {} : { authorization: `Bearer ${accessToken}` }), "content-type": "application/json", "idempotency-key": `qa-ui:${draft.draftId}` }, body: "{}",
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { code?: string };
-        if (body.code === "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED") {
-          throw new Error("jira");
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      for (const draft of drafts) {
+        try {
+          const status = await readStatus(draft, controller.signal);
+          if (controller.signal.aborted) return;
+          if (
+            status.state === "SUBMITTED" &&
+            status.command_state === "CONFIRMED" &&
+            status.work_item_id
+          ) {
+            setDrafts((items) =>
+              items.filter(
+                (item) => item.draftId !== draft.draftId || item.projectId !== draft.projectId,
+              ),
+            );
+            setRevision((value) => value + 1);
+            onConfirmed?.();
+            return;
+          }
+          setStatuses((current) => ({
+            ...current,
+            [draft.draftId]: status.command_id
+              ? "pending"
+              : current[draft.draftId] === "pending"
+                ? "pending"
+                : "ready",
+          }));
+        } catch {
+          if (!controller.signal.aborted)
+            setStatuses((current) => ({
+              ...current,
+              [draft.draftId]: current[draft.draftId] === "pending" ? "pending" : "unknown",
+            }));
         }
-        throw new Error("confirm");
       }
-      setRevision((value) => value + 1);
-      onConfirmed?.();
-    } catch (cause) {
-      setError(cause instanceof Error && cause.message === "jira" ? "Jira не подключена. Запрос сохранён как черновик, он в разделе «Запросы» → «Мои черновики»" : "Не удалось подтвердить черновик. Попробуйте ещё раз.");
-    } finally { confirming.current = false; setBusy(undefined); }
-  }, [accessToken, apiUrl, onConfirmed, request, workspaceId]);
+      if (!controller.signal.aborted) timer = setTimeout(() => void check(), 3000);
+    };
+    if (drafts.length) void check();
+    return () => {
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [drafts, readStatus, onConfirmed]);
+  const confirm = useCallback(
+    async (draft: Draft) => {
+      if (confirming.current) {
+        return;
+      }
+      confirming.current = true;
+      setBusy(draft.draftId);
+      setError("");
+      try {
+        const response = await (request ?? fetch)(
+          `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${draft.projectId}/intake-drafts/${draft.draftId}/qa-confirmation`,
+          {
+            method: "POST",
+            headers: {
+              ...(request ? {} : { authorization: `Bearer ${accessToken}` }),
+              "content-type": "application/json",
+              "idempotency-key": `qa-ui:${draft.draftId}`,
+            },
+            body: "{}",
+          },
+        );
+        if (!response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { code?: string };
+          if (body.code === "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED") {
+            throw new Error("jira");
+          }
+          throw new Error("confirm");
+        }
+        if (response.status === 202) {
+          setStatuses((current) => ({ ...current, [draft.draftId]: "pending" }));
+        } else {
+          setRevision((value) => value + 1);
+          onConfirmed?.();
+        }
+      } catch (cause) {
+        if (cause instanceof Error && cause.message === "jira")
+          setError(
+            "Jira не подключена. Запрос сохранён как черновик, он в разделе «Запросы» → «Мои черновики»",
+          );
+        else {
+          setStatuses((current) => ({ ...current, [draft.draftId]: "pending" }));
+          setError(
+            "Результат подтверждения неизвестен. Проверяем состояние этого запроса; повторное создание не требуется.",
+          );
+        }
+      } finally {
+        confirming.current = false;
+        setBusy(undefined);
+      }
+    },
+    [accessToken, apiUrl, onConfirmed, request, workspaceId],
+  );
   if (!drafts.length && !error) {
     return null;
   }
-  return <Stack spacing={2} aria-label="Мои черновики">
-    {drafts.length > 0 && <Typography variant="h5" component="h2">Мои черновики</Typography>}
-    {error && <Alert severity="error">{error}</Alert>}
-    {drafts.map((draft) => <Card key={`${draft.projectId}:${draft.draftId}`}><CardContent><Stack spacing={1}>
-      <Typography variant="h6">{draft.title}</Typography>
-      <Typography>{draft.projectKey} · {formatRuDateTime(draft.createdAt)}</Typography>
-      <Chip label="Черновик" />
-      <Stack direction="row" spacing={1}>
-        <Button onClick={() => props.navigate(`/qa/new?project=${encodeURIComponent(draft.projectId)}&draft=${encodeURIComponent(draft.draftId)}`)}>Открыть</Button>
-        <Button disabled={Boolean(busy)} onClick={() => void confirm(draft)}>Подтвердить</Button>
-      </Stack>
-    </Stack></CardContent></Card>)}
-  </Stack>;
+  return (
+    <Stack spacing={2} aria-label="Мои черновики">
+      {drafts.length > 0 && (
+        <Typography variant="h5" component="h2">
+          Мои черновики
+        </Typography>
+      )}
+      {error && <Alert severity="error">{error}</Alert>}
+      {(showAll ? drafts : drafts.slice(0, 5)).map((draft) => (
+        <Card key={`${draft.projectId}:${draft.draftId}`}>
+          <CardContent>
+            <Stack spacing={1}>
+              <Typography variant="h6">{draft.title}</Typography>
+              <Typography>
+                {draft.projectKey} · {formatRuDateTime(draft.createdAt)}
+              </Typography>
+              <Chip
+                label={statuses[draft.draftId] === "pending" ? "Ожидает подтверждения" : "Черновик"}
+              />
+              {statuses[draft.draftId] === "unknown" && (
+                <Typography>
+                  Не удалось проверить состояние. Проверка повторится автоматически.
+                </Typography>
+              )}
+              <Stack direction="row" spacing={1}>
+                <Button
+                  onClick={() =>
+                    props.navigate(
+                      `/qa/new?project=${encodeURIComponent(draft.projectId)}&draft=${encodeURIComponent(draft.draftId)}`,
+                    )
+                  }
+                >
+                  Открыть
+                </Button>
+                <Button
+                  disabled={Boolean(busy) || statuses[draft.draftId] !== "ready"}
+                  onClick={() => void confirm(draft)}
+                >
+                  Подтвердить
+                </Button>
+              </Stack>
+            </Stack>
+          </CardContent>
+        </Card>
+      ))}
+      {drafts.length > 5 && (
+        <Button aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+          {showAll ? "Свернуть черновики" : "Показать все черновики"}
+        </Button>
+      )}
+    </Stack>
+  );
 }

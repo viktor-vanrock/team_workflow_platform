@@ -4,13 +4,17 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { assertDevJiraEvidenceExists } from "../../../apps/api/src/extensions/dev-jira-evidence.ts";
 import { currentAuthority } from "../../../apps/api/src/extensions/onboarding/durable-http.ts";
 import { DurableValidationHttpApplication } from "../../../apps/api/src/extensions/onboarding/validation.application.ts";
 import { QaSessionGuard } from "../../../apps/api/src/extensions/qa-api-authorization.ts";
 import { QaPackController } from "../../../apps/api/src/extensions/qa-pack.controller.ts";
+import { createDevJiraMaintenance } from "../../../apps/worker/src/dev-jira-maintenance.ts";
+import { ProjectBindingRepository } from "../../../packages/platform-persistence-typeorm/src/project-binding.repository.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { createSafeCapabilityProbe } from "../../../packages/runtime-composition/src/onboarding/capability-probes.ts";
 import { createRequestedCapabilityProbeWorker } from "../../../packages/runtime-composition/src/onboarding/requested-probe-worker.ts";
 import { TypeOrmCorporateConnectorAuthority } from "../../../packages/runtime-composition/src/pilot/connector-authority.ts";
 import { createCorporateProbeAuthorization } from "../../../packages/runtime-composition/src/pilot/corporate-probe-authority.ts";
@@ -311,6 +315,82 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await expect(confirm()).rejects.toMatchObject({
             response: { code: "QA_JIRA_VALIDATION_EVIDENCE_PENDING" },
           });
+          const onboardingBefore = await source.query(
+            "SELECT current_version FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
+            [workspaceId, projectId],
+          );
+          const maintenanceInput = {
+            source,
+            env,
+            scope: { workspaceId, projectIds: [projectId] },
+            authorize: authorization,
+            observe,
+          };
+          await Promise.all([
+            createDevJiraMaintenance(maintenanceInput).run(),
+            createDevJiraMaintenance(maintenanceInput).run(),
+          ]);
+          const initialEvidence = (await source.query(
+            "SELECT semantic_body FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 ORDER BY operation",
+            [workspaceId, projectId, binding.integrationBindingRef.id],
+          )) as { semantic_body: Parameters<typeof createSafeCapabilityProbe>[0] }[];
+          expect(initialEvidence.map((row) => row.semantic_body.operation)).toEqual([
+            "request.create",
+            "request.read",
+          ]);
+          for (const { semantic_body: item } of initialEvidence)
+            expect(Date.parse(item.validUntil) - Date.parse(item.observedAt)).toBe(900_000);
+          expect(
+            await source.query(
+              "SELECT current_version FROM project_onboarding_headers WHERE workspace_id=$1 AND project_id=$2",
+              [workspaceId, projectId],
+            ),
+          ).toEqual(onboardingBefore);
+          await expect(confirm()).rejects.toMatchObject({
+            response: { message: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED" },
+          });
+          const previous = initialEvidence.find(
+            (row) => row.semantic_body.operation === "request.create",
+          )!.semantic_body;
+          const observedAt = new Date(Date.now() + 100);
+          await new ProjectBindingRepository(source).appendCapabilityProbe(
+            createSafeCapabilityProbe({
+              ...previous,
+              probeId: randomUUID(),
+              observedAt: observedAt.toISOString(),
+              validUntil: new Date(observedAt.getTime() + 50).toISOString(),
+            }),
+          );
+          await new Promise((resolve) => {
+            setTimeout(resolve, 250);
+          });
+          await expect(
+            assertDevJiraEvidenceExists(source, { workspaceId, projectId }, env),
+          ).rejects.toMatchObject({ status: 409 });
+          await source.query(
+            `INSERT INTO integration_validation_reports(id,workspace_id,project_id,subject_kind,subject_id,subject_version,outcome,content_hash,report,created_at)
+             VALUES($1,$2,$3,'BINDING',$4,$5,'INVALID',$6,$7,clock_timestamp())`,
+            [
+              randomUUID(),
+              workspaceId,
+              projectId,
+              binding.integrationBindingRef.id,
+              binding.integrationBindingRef.version,
+              binding.integrationBindingRef.contentHash,
+              { status: "INVALID" },
+            ],
+          );
+          const log = vi.spyOn(console, "log").mockImplementation(() => {});
+          await createDevJiraMaintenance(maintenanceInput).run();
+          expect(log).toHaveBeenCalledWith("DEV_JIRA_MAINTENANCE code=REPORT_INVALID");
+          expect(
+            await source.query(
+              "SELECT count(*)::int AS count FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2",
+              [workspaceId, projectId],
+            ),
+          ).toEqual([{ count: 3 }]);
+          log.mockRestore();
+          paths.length = 0;
           const result = await new DurableValidationHttpApplication(source).validate(
             request,
             binding.integrationBindingRef.id,
@@ -332,8 +412,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           });
           expect(await worker.run()).toEqual({ completed: 1, rejected: 0, probes: 2 });
           const evidence = (await source.query(
-            "SELECT operation,semantic_body FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 ORDER BY operation",
-            [workspaceId, projectId, binding.integrationBindingRef.id],
+            "SELECT operation,semantic_body FROM capability_probe_results WHERE workspace_id=$1 AND project_id=$2 AND binding_ref->>'id'=$3 AND validation_report_ref->>'id'=$4 ORDER BY operation",
+            [
+              workspaceId,
+              projectId,
+              binding.integrationBindingRef.id,
+              result.validationReportRef.id,
+            ],
           )) as { operation: string; semantic_body: { status: string } }[];
           expect(evidence.map((row) => [row.operation, row.semantic_body.status])).toEqual([
             ["request.create", "AVAILABLE"],
@@ -355,9 +440,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                 "BROWSE_PROJECTS",
             ),
           ).toBe(true);
-          await expect(confirm()).resolves.toMatchObject({
-            code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED",
-            draftId: draft.draftId,
+          await expect(confirm()).rejects.toMatchObject({
+            response: { message: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED" },
           });
         } finally {
           await fixture.close();

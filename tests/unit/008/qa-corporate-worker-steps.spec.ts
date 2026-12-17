@@ -1,11 +1,50 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { PersistentJiraRequestCreatePort } from "../../../packages/connector-jira-persistence-typeorm/src/request-create.persistence.ts";
 import { TypeOrmCommandDeliveryStore } from "../../../packages/platform-persistence-typeorm/src/index.ts";
-import { createQaJiraCorporateWorkerSteps } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
+import {
+  createQaJiraCorporateWorkerSteps,
+  logDevJiraCreateStage,
+} from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("corporate Jira worker steps", () => {
+  it("reports Jira creation before persistence even when recording fails", async () => {
+    const onCreated = vi.fn();
+    const create = vi.fn().mockResolvedValue({ externalEntityId: "secret-jira-id" });
+    const recordCreated = vi.fn().mockRejectedValue(new Error("failed"));
+    const port = new PersistentJiraRequestCreatePort(
+      { create } as never,
+      { markInProgress: vi.fn(), recordCreated } as never,
+      { effectId: "effect" } as never,
+      { onCreated },
+    );
+    await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow("failed");
+    expect(onCreated).toHaveBeenCalledOnce();
+    expect(onCreated).toHaveBeenCalledWith();
+    expect(onCreated.mock.invocationCallOrder[0]).toBeLessThan(
+      recordCreated.mock.invocationCallOrder[0]!,
+    );
+  });
+  it("logs only whitelisted stages and UUID suffixes with both dev flags", () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const draftId = "83c76017-8e71-442d-912c-4b29104e1341";
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    logDevJiraCreateStage(draftId, "JIRA_CREATED");
+    logDevJiraCreateStage(draftId, "SECRET");
+    logDevJiraCreateStage("not-a-uuid", "JIRA_CREATED");
+    expect(log).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith("DEV_JIRA_CREATE code=JIRA_CREATED draftSuffix=104e1341");
+    vi.stubEnv("AWP_ENVIRONMENT", "PROD");
+    logDevJiraCreateStage(draftId, "JIRA_CREATED");
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "production");
+    logDevJiraCreateStage(draftId, "JIRA_CREATED");
+    expect(log).toHaveBeenCalledOnce();
+    vi.unstubAllEnvs();
+  });
   it("rejects local and incomplete environments", () => {
     expect(() =>
       createQaJiraCorporateWorkerSteps({

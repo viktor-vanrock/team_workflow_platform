@@ -15,6 +15,7 @@ import {
   Post,
   Req,
   Res,
+  UseFilters,
   UseGuards,
 } from "@nestjs/common";
 import type { DataSource, EntityManager } from "typeorm";
@@ -68,6 +69,7 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "./qa-api-authorization.ts";
+import { QaConfirmationConflictFilter } from "./qa-confirmation-conflict.filter.ts";
 import { qaCreateReplayPayload } from "./qa-create-replay.ts";
 import { QA_INTAKE_CONFIGURATION, type QaIntakeConfiguration } from "./qa-intake-configuration.ts";
 
@@ -227,6 +229,7 @@ export class QaPackController {
   }
 
   @Post("intake-drafts/:draftId/qa-confirmation")
+  @UseFilters(QaConfirmationConflictFilter)
   async confirmDraft(
     @Req() request: QaSessionRequest,
     @Param("workspaceId") workspaceId: string,
@@ -268,9 +271,7 @@ export class QaPackController {
       configuration = await this.configuration.load({ workspaceId, projectId });
     } catch (error) {
       if (error instanceof Error && error.message === "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED") {
-        response.status?.(409);
-        response.setHeader("Cache-Control", "private, no-store");
-        return { code: "QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED", draftId };
+        throw new ConflictException("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
       }
       throw error;
     }

@@ -36,7 +36,11 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     private readonly delegate: RequestCreatePort,
     private readonly effects: JiraEffectRepository,
     private readonly claim: JiraEffectClaim,
-    private readonly options: Readonly<{ ambiguousOnCreateFailure?: boolean }> = {},
+    private readonly options: Readonly<{
+      ambiguousOnCreateFailure?: boolean;
+      onCreated?: () => void;
+      onObserve?: () => void;
+    }> = {},
   ) {}
 
   async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
@@ -105,11 +109,13 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
         await this.effects.markCreateOutcomeUnknown(this.claim, new Date());
       throw error;
     }
+    this.options.onCreated?.();
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
     return created;
   }
 
   async observe(externalEntityId: string): Promise<RequestCreateObservation> {
+    this.options.onObserve?.();
     await this.effects.assertClaim(this.claim, new Date());
     const observation = await this.delegate.observe(externalEntityId);
     await this.effects.confirm(
