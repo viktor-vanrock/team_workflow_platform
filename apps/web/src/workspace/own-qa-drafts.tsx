@@ -31,6 +31,7 @@ export function OwnQaDrafts(props: {
   onConfirmed?: () => void;
 }) {
   const [drafts, setDrafts] = useState<readonly Draft[]>([]);
+  const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
   const [statuses, setStatuses] = useState<Record<string, "ready" | "pending" | "unknown">>({});
@@ -90,7 +91,11 @@ export function OwnQaDrafts(props: {
     void load()
       .then((items) => {
         if (!controller.signal.aborted) {
-          setDrafts(items);
+          setDrafts(
+            items.sort(
+              (first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt),
+            ),
+          );
           setError("");
         }
       })
@@ -210,7 +215,7 @@ export function OwnQaDrafts(props: {
         </Typography>
       )}
       {error && <Alert severity="error">{error}</Alert>}
-      {drafts.map((draft) => (
+      {(showAll ? drafts : drafts.slice(0, 5)).map((draft) => (
         <Card key={`${draft.projectId}:${draft.draftId}`}>
           <CardContent>
             <Stack spacing={1}>
@@ -247,6 +252,11 @@ export function OwnQaDrafts(props: {
           </CardContent>
         </Card>
       ))}
+      {drafts.length > 5 && (
+        <Button aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+          {showAll ? "Свернуть черновики" : "Показать все черновики"}
+        </Button>
+      )}
     </Stack>
   );
 }

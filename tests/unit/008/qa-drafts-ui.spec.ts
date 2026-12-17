@@ -43,6 +43,53 @@ const project = { projectId: "p", projectKey: "QA", permissions: ["work-item.rea
 const draft = { draftId: "draft-id", title: "Мой запрос", createdAt: "2026-01-01T00:00:00Z" };
 
 describe("QA drafts UI", () => {
+  it("shows the five newest drafts across projects and expands or collapses the rest", async () => {
+    const otherProject = { ...project, projectId: "other", projectKey: "OTHER" };
+    const items = Array.from({ length: 7 }, (_value, index) => ({
+      draftId: `draft-${index}`,
+      title: `Черновик ${index}`,
+      createdAt: `2026-01-0${index + 1}T00:00:00Z`,
+    }));
+    const request = vi.fn(async (path: string) =>
+      path.endsWith("qa-status")
+        ? Response.json({ state: "DRAFT", command_id: null })
+        : Response.json({
+            items: path.includes("/projects/other/") ? items.slice(4) : items.slice(0, 4),
+          }),
+    );
+    const view = render(
+      createElement(OwnQaDrafts, {
+        ...context,
+        projects: [project, otherProject],
+        request,
+        navigate: vi.fn(),
+      }),
+    );
+    await waitFor(() => expect(view.getByText("Черновик 6")).toBeTruthy());
+    expect(view.queryByText("Черновик 0")).toBeNull();
+    expect(view.queryByText("Черновик 1")).toBeNull();
+    const titles = () =>
+      Array.from(view.container.querySelectorAll("h6")).map((element) => element.textContent);
+    expect(titles()).toEqual([
+      "Черновик 6",
+      "Черновик 5",
+      "Черновик 4",
+      "Черновик 3",
+      "Черновик 2",
+    ]);
+    fireEvent.click(view.getByText("Показать все черновики"));
+    expect(titles()).toEqual([
+      "Черновик 6",
+      "Черновик 5",
+      "Черновик 4",
+      "Черновик 3",
+      "Черновик 2",
+      "Черновик 1",
+      "Черновик 0",
+    ]);
+    fireEvent.click(view.getByText("Свернуть черновики"));
+    expect(titles()).toHaveLength(5);
+  });
   it("shows own drafts and confirms the same idempotency key on retry", async () => {
     const request = vi.fn(async (_path: string, init?: RequestInit) =>
       init?.method === "POST"
