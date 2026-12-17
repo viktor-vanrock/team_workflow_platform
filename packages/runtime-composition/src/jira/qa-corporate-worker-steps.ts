@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DataSource } from "typeorm";
 
 import type { QaOperationalRequestCreateResult } from "@awp/competency-qa/node";
+import { JiraTransportError } from "@awp/connector-jira";
 import {
   JiraEffectRepository,
   PersistentJiraRequestCreatePort,
@@ -27,6 +28,7 @@ import type { RuntimeEnvironment } from "../config/environment.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
+import { NetworkRequestError } from "../pilot/network-policy.ts";
 import type { CorporateWorkerCommandContext } from "../pilot/worker-command-context.ts";
 import { qaUs1OperationalRoute } from "../qa/operational-composition.ts";
 import { createUnresolvedCorporateQaResponseChannels } from "./corporate-response-channels.ts";
@@ -132,6 +134,25 @@ export function logDevJiraCreateStage(draftId: unknown, code: string): void {
   )
     return;
   console.info(`DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}`);
+}
+
+export function logDevJiraPostFailure(phase: "REQUEST" | "RESPONSE", error: unknown): void {
+  if (!devJiraOnlyWorker({ component: "worker", env: process.env })) return;
+  let category = "OTHER";
+  let status = "";
+  if (phase === "RESPONSE") category = "RESPONSE_PARSE";
+  else if (error instanceof NetworkRequestError) {
+    category = error.category;
+  } else if (
+    error instanceof JiraTransportError &&
+    Number.isInteger(error.status) &&
+    error.status! >= 300 &&
+    error.status! <= 599
+  ) {
+    category = "HTTP";
+    status = ` status=${error.status}`;
+  }
+  console.info(`DEV_JIRA_CREATE code=POST_FAILED category=${category}${status}`);
 }
 
 export interface CorporateJiraCreateObservationAuthority {
@@ -257,7 +278,12 @@ export function createQaJiraCorporateWorkerSteps(
           const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
             awpProjectId: command.projectId,
             port: new PersistentJiraRequestCreatePort(
-              createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId),
+              createQaJiraPinnedRequestCreatePort(
+                pins,
+                transport,
+                command.projectId,
+                logDevJiraPostFailure,
+              ),
               effects,
               claim,
               {

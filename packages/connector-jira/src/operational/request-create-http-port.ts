@@ -25,6 +25,7 @@ export interface JiraHttpRequestCreatePortOptions {
   readonly issueLinkDirection?: "INWARD" | "OUTWARD";
   readonly remoteLinkStrategy?: JiraRemoteLinkWriteStrategy;
   readonly maxSearchPages?: number;
+  readonly onPostFailure?: (phase: "REQUEST" | "RESPONSE", error: unknown) => void;
 }
 
 interface JiraSearchIssue {
@@ -206,8 +207,10 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   readonly #issueLinkDirection: "INWARD" | "OUTWARD";
   readonly #remoteLinkStrategy: JiraRemoteLinkWriteStrategy;
   readonly #maxSearchPages: number;
+  readonly #onPostFailure: JiraHttpRequestCreatePortOptions["onPostFailure"];
 
   constructor(options: JiraHttpRequestCreatePortOptions) {
+    this.#onPostFailure = options.onPostFailure;
     assertIdentifier(options.projectId, "JIRA_REQUEST_PROJECT_ID_INVALID");
     assertIdentifier(options.issueTypeId, "JIRA_REQUEST_ISSUE_TYPE_ID_INVALID");
     if (
@@ -372,16 +375,28 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
       issuetype: Object.freeze({ id: this.#issueTypeId }),
       [this.#markerFieldId]: markerValue,
     });
-    const response = await this.#client.request({
-      method: "POST",
-      path: this.#dialect.createIssuePath(),
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ fields }),
-    });
-    const result = await responseJson(response, "JIRA_REQUEST_CREATE_RESPONSE_INVALID");
-    return Object.freeze({
-      externalEntityId: requiredString(result.id, "JIRA_REQUEST_CREATE_ID_INVALID"),
-    });
+    const body = JSON.stringify({ fields });
+    let phase: "REQUEST" | "RESPONSE" = "REQUEST";
+    try {
+      const response = await this.#client.request({
+        method: "POST",
+        path: this.#dialect.createIssuePath(),
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body,
+      });
+      phase = "RESPONSE";
+      const result = await responseJson(response, "JIRA_REQUEST_CREATE_RESPONSE_INVALID");
+      return Object.freeze({
+        externalEntityId: requiredString(result.id, "JIRA_REQUEST_CREATE_ID_INVALID"),
+      });
+    } catch (error) {
+      try {
+        this.#onPostFailure?.(phase, error);
+      } catch {
+        throw error;
+      }
+      throw error;
+    }
   }
 
   async verifyMarkerProject(): Promise<void> {
