@@ -779,7 +779,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             secondWorker = await startCorporateWorkerHost();
             expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
             expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
-            expect((await confirm()).commandId).toBe(first.commandId);
+            await expect(confirm()).rejects.toThrow("PILOT_PIN_CONFLICT");
+            const commands = await source.query(
+              "SELECT id FROM connector_commands WHERE workspace_id=$1 AND project_id=$2 AND operation='request.create' AND payload #>> '{metadata,source,intakeDraftId}'=$3",
+              [workspaceId, projectId, draft.draftId],
+            );
+            expect(commands).toEqual([{ id: first.commandId }]);
             await new Promise<void>((resolve) => {
               setTimeout(resolve, 3000);
             });
