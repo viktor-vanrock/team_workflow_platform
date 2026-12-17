@@ -35,6 +35,8 @@ case "$*" in
     echo '2026-12-18T10:00:07Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON email=user@example.test'
     echo '2026-12-18T10:00:08Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON'
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503 extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
@@ -67,6 +69,14 @@ esac
       2,
     );
     expect(output).not.toContain("DEV_JIRA_CREATE code=UNTRUSTED");
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=deadbeef/g),
+    ).toHaveLength(2);
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef/g),
+    ).toHaveLength(2);
+    expect(output).toContain("code POST_ID_RECEIVED count=1");
+    expect(output).toContain("code POST_ID_RECORDED count=1");
     expect(output.match(/DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503/g)).toHaveLength(
       2,
     );

@@ -74,20 +74,63 @@ describe("corporate Jira worker steps", () => {
 
   it("reports Jira creation before persistence even when recording fails", async () => {
     const onCreated = vi.fn();
+    const onCreateIdReceived = vi.fn();
+    const onCreateIdRecorded = vi.fn();
     const create = vi.fn().mockResolvedValue({ externalEntityId: "secret-jira-id" });
     const recordCreated = vi.fn().mockRejectedValue(new Error("failed"));
     const port = new PersistentJiraRequestCreatePort(
       { create } as never,
       { markInProgress: vi.fn(), recordCreated } as never,
       { effectId: "effect" } as never,
-      { onCreated },
+      { onCreated, onCreateIdReceived, onCreateIdRecorded },
     );
     await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow("failed");
     expect(onCreated).toHaveBeenCalledOnce();
     expect(onCreated).toHaveBeenCalledWith();
+    expect(onCreateIdReceived).toHaveBeenCalledOnce();
+    expect(onCreateIdRecorded).not.toHaveBeenCalled();
     expect(onCreated.mock.invocationCallOrder[0]).toBeLessThan(
       recordCreated.mock.invocationCallOrder[0]!,
     );
+  });
+  it("logs received and durable-recorded IDs in order without exposing them", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const draftId = "83c76017-8e71-442d-912c-4b29104e1341";
+    const events: string[] = [];
+    const port = new PersistentJiraRequestCreatePort(
+      {
+        create: vi.fn(async () => {
+          events.push("create");
+          return { externalEntityId: "secret-jira-id" };
+        }),
+      } as never,
+      {
+        markInProgress: vi.fn(),
+        recordCreated: vi.fn(async () => {
+          events.push("record");
+        }),
+      } as never,
+      { effectId: "effect" } as never,
+      {
+        onCreateIdReceived: () => {
+          events.push("received");
+          logDevJiraCreateStage(draftId, "POST_ID_RECEIVED");
+        },
+        onCreateIdRecorded: () => {
+          events.push("recorded");
+          logDevJiraCreateStage(draftId, "POST_ID_RECORDED");
+        },
+      },
+    );
+    await port.create({ fields: {}, marker: "effect" });
+    expect(events).toEqual(["create", "received", "record", "recorded"]);
+    expect(log.mock.calls).toEqual([
+      ["DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=104e1341"],
+      ["DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=104e1341"],
+    ]);
+    vi.unstubAllEnvs();
   });
   it("quarantines a create failure but not a later read-back failure", async () => {
     const markCreateOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
@@ -103,6 +146,8 @@ describe("corporate Jira worker steps", () => {
       .mockResolvedValueOnce({ externalEntityId: "jira" });
     const onCreateStart = vi.fn();
     const onCreateFailure = vi.fn();
+    const onCreateIdReceived = vi.fn();
+    const onCreateIdRecorded = vi.fn();
     const onScopeOrSubEffect = vi.fn();
     const port = new PersistentJiraRequestCreatePort(
       {
@@ -112,10 +157,19 @@ describe("corporate Jira worker steps", () => {
       } as never,
       effects as never,
       { effectId: "effect" } as never,
-      { ambiguousOnCreateFailure: true, onCreateStart, onCreateFailure, onScopeOrSubEffect },
+      {
+        ambiguousOnCreateFailure: true,
+        onCreateStart,
+        onCreateFailure,
+        onScopeOrSubEffect,
+        onCreateIdReceived,
+        onCreateIdRecorded,
+      },
     );
     await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow("failed");
     expect(markCreateOutcomeUnknown).toHaveBeenCalledOnce();
+    expect(onCreateIdReceived).not.toHaveBeenCalled();
+    expect(onCreateIdRecorded).not.toHaveBeenCalled();
     expect(onCreateFailure).toHaveBeenCalledOnce();
     expect(onCreateFailure.mock.invocationCallOrder[0]).toBeLessThan(
       markCreateOutcomeUnknown.mock.invocationCallOrder[0]!,

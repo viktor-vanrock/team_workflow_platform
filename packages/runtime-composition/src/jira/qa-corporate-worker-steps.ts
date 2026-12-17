@@ -121,6 +121,8 @@ export function logDevJiraCreateStage(draftId: unknown, code: string): void {
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId) ||
     !new Set([
       "JIRA_CREATED",
+      "POST_ID_RECEIVED",
+      "POST_ID_RECORDED",
       "RECORD_CREATED_FAILED",
       "READ_BACK_STARTED",
       "READ_BACK_SUCCEEDED",
@@ -336,6 +338,8 @@ export function createQaJiraCorporateWorkerSteps(
                   logDevJiraCreateFailure(failureStage, error);
                   createFailureLogged = true;
                 },
+                onCreateIdReceived: () => logStage("POST_ID_RECEIVED"),
+                onCreateIdRecorded: () => logStage("POST_ID_RECORDED"),
                 onCreated: () => {
                   logStage("JIRA_CREATED");
                   stage = "RECORD_CREATED";

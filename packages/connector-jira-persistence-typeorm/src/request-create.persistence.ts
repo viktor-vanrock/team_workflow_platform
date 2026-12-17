@@ -48,6 +48,8 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
       ambiguousOnCreateFailure?: boolean;
       onCreateStart?: () => void;
       onCreateFailure?: (error: unknown) => void;
+      onCreateIdReceived?: () => void;
+      onCreateIdRecorded?: () => void;
       onCreated?: () => void;
       onObserve?: () => void;
       onScopeOrSubEffect?: () => void;
@@ -122,8 +124,10 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
         await this.effects.markCreateOutcomeUnknown(this.claim, new Date());
       throw error;
     }
+    notify(this.options.onCreateIdReceived);
     this.options.onCreated?.();
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
+    notify(this.options.onCreateIdRecorded);
     return created;
   }
 
