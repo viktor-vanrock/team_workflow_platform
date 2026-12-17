@@ -36,6 +36,9 @@ case "$*" in
     echo '2026-12-18T10:00:08Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON'
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503 extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
@@ -67,6 +70,13 @@ esac
     expect(output.match(/DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503/g)).toHaveLength(
       2,
     );
+    expect(
+      output.match(/DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503/g),
+    ).toHaveLength(2);
+    expect(
+      output.match(/DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER/g),
+    ).toHaveLength(2);
+    expect(output).not.toContain("PRIVATE_STAGE");
     expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(2);
     expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(2);
     expect(

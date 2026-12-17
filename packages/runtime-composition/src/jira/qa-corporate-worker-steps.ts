@@ -136,13 +136,34 @@ export function logDevJiraCreateStage(draftId: unknown, code: string): void {
   console.info(`DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}`);
 }
 
-export function logDevJiraPostFailure(phase: "REQUEST" | "RESPONSE", error: unknown): void {
+type JiraCreateFailureStage =
+  | "PRE_POST_CHECK"
+  | "POST"
+  | "POST_PARSE"
+  | "POST_RECORD"
+  | "SCOPE_OR_SUBEFFECT"
+  | "READ_BACK"
+  | "OTHER";
+
+export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: unknown): void {
   if (!devJiraOnlyWorker({ component: "worker", env: process.env })) return;
+  if (
+    ![
+      "PRE_POST_CHECK",
+      "POST",
+      "POST_PARSE",
+      "POST_RECORD",
+      "SCOPE_OR_SUBEFFECT",
+      "READ_BACK",
+      "OTHER",
+    ].includes(stage)
+  )
+    return;
   let category = "OTHER";
   let status = "";
-  if (phase === "RESPONSE") category = "RESPONSE_PARSE";
-  else if (error instanceof NetworkRequestError) {
-    category = error.category;
+  if (error instanceof NetworkRequestError) {
+    if (["TIMEOUT", "NETWORK", "POLICY", "FORMAT"].includes(error.category))
+      category = error.category;
   } else if (
     error instanceof JiraTransportError &&
     Number.isInteger(error.status) &&
@@ -151,8 +172,26 @@ export function logDevJiraPostFailure(phase: "REQUEST" | "RESPONSE", error: unkn
   ) {
     category = "HTTP";
     status = ` status=${error.status}`;
+  } else if (error instanceof JiraTransportError && error.code === "JIRA_RESPONSE_TOO_LARGE") {
+    category = "FORMAT";
+  } else if (
+    error instanceof JiraTransportError &&
+    [
+      "JIRA_PATH_FORBIDDEN",
+      "JIRA_EGRESS_FORBIDDEN",
+      "JIRA_ORIGIN_NOT_ALLOWLISTED",
+      "JIRA_TLS_REQUIRED",
+    ].includes(error.code)
+  ) {
+    category = "POLICY";
+  } else if (stage === "POST_PARSE" || error instanceof SyntaxError) {
+    category = "PARSE";
   }
-  console.info(`DEV_JIRA_CREATE code=POST_FAILED category=${category}${status}`);
+  try {
+    console.info(`DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status}`);
+  } catch {
+    return;
+  }
 }
 
 export interface CorporateJiraCreateObservationAuthority {
@@ -240,6 +279,8 @@ export function createQaJiraCorporateWorkerSteps(
         const command = await delivery.load(scope);
         if (!command) throw new Error("CORPORATE_JIRA_COMMAND_NOT_FOUND");
         let stage: "OTHER" | "RECORD_CREATED" | "READ_BACK" | "MATERIALIZATION" = "OTHER";
+        let failureStage: JiraCreateFailureStage = "OTHER";
+        let createFailureLogged = false;
         let leaseExpiresAt: Date | undefined;
         const logStage = (code: string) =>
           logDevJiraCreateStage(command.source.intakeDraftId, code);
@@ -278,12 +319,9 @@ export function createQaJiraCorporateWorkerSteps(
           const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
             awpProjectId: command.projectId,
             port: new PersistentJiraRequestCreatePort(
-              createQaJiraPinnedRequestCreatePort(
-                pins,
-                transport,
-                command.projectId,
-                logDevJiraPostFailure,
-              ),
+              createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId, (phase) => {
+                failureStage = phase === "REQUEST" ? "POST" : "POST_PARSE";
+              }),
               effects,
               claim,
               {
@@ -291,12 +329,24 @@ export function createQaJiraCorporateWorkerSteps(
                   component: "worker",
                   env: process.env,
                 }),
+                onCreateStart: () => {
+                  failureStage = "PRE_POST_CHECK";
+                },
+                onCreateFailure: (error) => {
+                  logDevJiraCreateFailure(failureStage, error);
+                  createFailureLogged = true;
+                },
                 onCreated: () => {
                   logStage("JIRA_CREATED");
                   stage = "RECORD_CREATED";
+                  failureStage = "POST_RECORD";
+                },
+                onScopeOrSubEffect: () => {
+                  failureStage = "SCOPE_OR_SUBEFFECT";
                 },
                 onObserve: () => {
                   stage = "READ_BACK";
+                  failureStage = "READ_BACK";
                   logStage("READ_BACK_STARTED");
                 },
               },
@@ -332,6 +382,7 @@ export function createQaJiraCorporateWorkerSteps(
           );
           if ((stage as string) !== "READ_BACK") {
             stage = "READ_BACK";
+            failureStage = "READ_BACK";
             logStage("READ_BACK_STARTED");
           }
           const observation = await input.createObservation.read(
@@ -341,6 +392,7 @@ export function createQaJiraCorporateWorkerSteps(
           );
           logStage("READ_BACK_SUCCEEDED");
           stage = "MATERIALIZATION";
+          failureStage = "OTHER";
           logStage("MATERIALIZATION_STARTED");
           await delivery.confirmWith(
             scope,
@@ -364,6 +416,7 @@ export function createQaJiraCorporateWorkerSteps(
           logStage("MATERIALIZATION_SUCCEEDED");
           return 1;
         } catch (error) {
+          if (!createFailureLogged) logDevJiraCreateFailure(failureStage, error);
           const fenceRejected =
             error instanceof Error &&
             (error.message === "COMMAND_EXECUTION_FENCE_REJECTED" ||

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createJiraDialect,
   JiraHttpRequestCreatePort,
+  JiraRequestCreateService,
   JiraRestClient,
   JiraTransportError,
 } from "../../../packages/connector-jira/src/index.ts";
@@ -11,8 +12,8 @@ import { TypeOrmCommandDeliveryStore } from "../../../packages/platform-persiste
 import {
   corporateJiraDeferredReason,
   createQaJiraCorporateWorkerSteps,
+  logDevJiraCreateFailure,
   logDevJiraCreateStage,
-  logDevJiraPostFailure,
 } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 import { NetworkRequestError } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 
@@ -100,38 +101,75 @@ describe("corporate Jira worker steps", () => {
       .fn()
       .mockRejectedValueOnce(new Error("failed"))
       .mockResolvedValueOnce({ externalEntityId: "jira" });
+    const onCreateStart = vi.fn();
+    const onCreateFailure = vi.fn();
+    const onScopeOrSubEffect = vi.fn();
     const port = new PersistentJiraRequestCreatePort(
-      { create, observe: vi.fn().mockRejectedValue(new Error("read failed")) } as never,
+      {
+        create,
+        assertScope: vi.fn(),
+        observe: vi.fn().mockRejectedValue(new Error("read failed")),
+      } as never,
       effects as never,
       { effectId: "effect" } as never,
-      { ambiguousOnCreateFailure: true },
+      { ambiguousOnCreateFailure: true, onCreateStart, onCreateFailure, onScopeOrSubEffect },
     );
     await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow("failed");
     expect(markCreateOutcomeUnknown).toHaveBeenCalledOnce();
+    expect(onCreateFailure).toHaveBeenCalledOnce();
+    expect(onCreateFailure.mock.invocationCallOrder[0]).toBeLessThan(
+      markCreateOutcomeUnknown.mock.invocationCallOrder[0]!,
+    );
     await port.create({ fields: {}, marker: "effect" });
+    await port.assertScope!("jira", "draft");
+    expect(onScopeOrSubEffect).toHaveBeenCalledOnce();
+    expect(onCreateStart).toHaveBeenCalledTimes(2);
     await expect(port.observe("jira")).rejects.toThrow("read failed");
     expect(markCreateOutcomeUnknown).toHaveBeenCalledOnce();
   });
-  it("logs only bounded POST failure categories and status in dev", () => {
+  it("observes a create error before quarantine and ignores observer failures", async () => {
+    const original = new Error("private create failure");
+    const markCreateOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const onCreateFailure = vi.fn(() => {
+      throw new Error("diagnostic failed");
+    });
+    const port = new PersistentJiraRequestCreatePort(
+      { create: vi.fn().mockRejectedValue(original) } as never,
+      { markInProgress: vi.fn(), markCreateOutcomeUnknown } as never,
+      { effectId: "effect" } as never,
+      { ambiguousOnCreateFailure: true, onCreateFailure },
+    );
+    await expect(port.create({ fields: {}, marker: "effect" })).rejects.toBe(original);
+    expect(onCreateFailure).toHaveBeenCalledWith(original);
+    expect(markCreateOutcomeUnknown).toHaveBeenCalledOnce();
+  });
+  it("logs only bounded create failure stages and categories in dev", () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
-      logDevJiraPostFailure("REQUEST", new NetworkRequestError("TIMEOUT"));
-      logDevJiraPostFailure("REQUEST", new NetworkRequestError("NETWORK"));
-      logDevJiraPostFailure("REQUEST", new JiraTransportError("private", 503));
-      logDevJiraPostFailure("RESPONSE", new Error("private response id"));
-      logDevJiraPostFailure("REQUEST", new Error("private error id"));
+      logDevJiraCreateFailure("PRE_POST_CHECK", new NetworkRequestError("TIMEOUT"));
+      logDevJiraCreateFailure("POST", new NetworkRequestError("NETWORK"));
+      logDevJiraCreateFailure("POST", new JiraTransportError("private", 503));
+      logDevJiraCreateFailure("POST_PARSE", new Error("private response id"));
+      logDevJiraCreateFailure("POST_RECORD", new Error("private error id"));
+      logDevJiraCreateFailure("SCOPE_OR_SUBEFFECT", new NetworkRequestError("POLICY"));
+      logDevJiraCreateFailure("READ_BACK", new NetworkRequestError("FORMAT"));
+      logDevJiraCreateFailure("OTHER", new Error("private error id"));
+      logDevJiraCreateFailure("PRIVATE_STAGE" as never, new Error("private error id"));
       expect(log.mock.calls.map(([message]) => message)).toEqual([
-        "DEV_JIRA_CREATE code=POST_FAILED category=TIMEOUT",
-        "DEV_JIRA_CREATE code=POST_FAILED category=NETWORK",
-        "DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503",
-        "DEV_JIRA_CREATE code=POST_FAILED category=RESPONSE_PARSE",
-        "DEV_JIRA_CREATE code=POST_FAILED category=OTHER",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=TIMEOUT",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=NETWORK",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_PARSE category=PARSE",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_RECORD category=OTHER",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=SCOPE_OR_SUBEFFECT category=POLICY",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=READ_BACK category=FORMAT",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER",
       ]);
       vi.stubEnv("AWP_ENVIRONMENT", "PROD");
-      logDevJiraPostFailure("REQUEST", new NetworkRequestError("TIMEOUT"));
-      expect(log).toHaveBeenCalledTimes(5);
+      logDevJiraCreateFailure("POST", new NetworkRequestError("TIMEOUT"));
+      expect(log).toHaveBeenCalledTimes(8);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -161,6 +199,65 @@ describe("corporate Jira worker steps", () => {
       "JIRA_REQUEST_CREATE_RESPONSE_INVALID",
     );
     expect(onPostFailure.mock.calls.map(([phase]) => phase)).toEqual(["REQUEST", "RESPONSE"]);
+  });
+  it("confirms a DC 10 create from a minimal Jira response using the effect port", async () => {
+    const ledger = { state: "NOT_STARTED", externalEntityId: "" };
+    const effects = {
+      beginLookup: vi.fn().mockResolvedValue({}),
+      recordLookup: vi.fn(),
+      markInProgress: vi.fn(() => {
+        ledger.state = "EFFECT_IN_PROGRESS";
+      }),
+      recordCreated: vi.fn((_claim: unknown, id: string) => {
+        ledger.externalEntityId = id;
+      }),
+      assertClaim: vi.fn(),
+      confirm: vi.fn(() => {
+        ledger.state = "CONFIRMED";
+      }),
+    };
+    const requests: string[] = [];
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      requests.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/rest/api/2/search") return Response.json({ issues: [], total: 0 });
+      if (init?.method === "POST")
+        return Response.json(
+          { id: "10001", key: "QA-1", self: "http://localhost/rest/api/2/issue/10001" },
+          { status: 201 },
+        );
+      return Response.json({
+        id: "10001",
+        key: "QA-1",
+        fields: { summary: "QA", updated: "2026-01-01T00:00:00Z" },
+      });
+    });
+    const delegate = new JiraHttpRequestCreatePort({
+      client: new JiraRestClient({
+        baseUrl: "http://localhost",
+        environment: "LOCAL",
+        allowedOrigins: ["http://localhost"],
+        transport,
+      }),
+      dialect: createJiraDialect("jira-dc-10-v2"),
+      projectId: "100",
+      issueTypeId: "1",
+      markerFieldId: "customfield_1",
+    });
+    const persistent = new PersistentJiraRequestCreatePort(
+      delegate,
+      effects as never,
+      { effectId: "effect" } as never,
+    );
+    await expect(
+      new JiraRequestCreateService(persistent).execute({
+        effectMarker: "effect",
+        fields: { summary: "QA" },
+        subEffects: [],
+      }),
+    ).resolves.toMatchObject({ status: "CONFIRMED", externalEntityId: "10001" });
+    expect(requests.filter((entry) => entry === "POST /rest/api/2/issue")).toHaveLength(1);
+    expect(ledger).toEqual({ state: "CONFIRMED", externalEntityId: "10001" });
   });
   it("logs only whitelisted stages and UUID suffixes with both dev flags", () => {
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
