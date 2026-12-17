@@ -1052,7 +1052,7 @@ export class QaPackController {
       Object.keys(body).length !== 1 || !("query" in body) || typeof body.query !== "string" || body.query.length > 512)
       throw new BadRequestException("DEV_GITLAB_INPUT_INVALID");
     try {
-      return await this.devGitLabSearch(body.query, AbortSignal.timeout(30_000));
+      return await this.devGitLabSearch(body.query, AbortSignal.timeout(180_000));
     } catch (error) {
       if (error instanceof Error && error.message === "DEV_GITLAB_INPUT_INVALID")
         throw new BadRequestException("DEV_GITLAB_INPUT_INVALID");

@@ -55,7 +55,11 @@ export function parseCorporateVaultConfig(
     (!qaApiWithoutProvidersDev(options) &&
       !devJiraOnlyWorker(options) &&
       input.connectors.length !== deployment.projectIds.length * 3) ||
-    (devJiraOnlyWorker(options) && input.connectors.length !== deployment.connectorBindings.length)
+    (devJiraOnlyWorker(options) &&
+      (devGitLab
+        ? !Array.isArray(deployment.connectorBindings) ||
+          input.connectors.length !== deployment.connectorBindings.length
+        : input.connectors.length !== 1 && !(devMattermost && input.connectors.length === 2)))
   )
     return deny();
   const vault = object(input.vault);

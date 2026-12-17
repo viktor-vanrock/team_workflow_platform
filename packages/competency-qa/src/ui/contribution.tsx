@@ -19,6 +19,7 @@ import {
 } from "@awp/platform-ui";
 
 import { QaConfirmedBacklog } from "./confirmed-backlog.tsx";
+import { DevGitLabSection } from "./dev-gitlab.tsx";
 import { QaEvidenceReview } from "./evidence-review.tsx";
 import { QaFindingsDefects, qaUs4UiContribution } from "./findings-defects.tsx";
 import { type QaBrowserApiContext, QaRequesterIntake } from "./intake.tsx";
@@ -682,6 +683,7 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
   const [localSelection, setLocalSelection] = useState<string>();
   const workItemId = props.workItemId ?? localSelection;
   const [summary, setSummary] = useState<QaDetailSummary>();
+  const [gitlabEnabled, setGitlabEnabled] = useState(false);
   const [choices, setChoices] = useState<readonly QaBacklogChoice[]>([]);
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -695,6 +697,7 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
     setLoading(true);
     setNotice("");
     setSummary(undefined);
+    setGitlabEnabled(false);
     try {
       const headers = props.request ? {} : { authorization: `Bearer ${props.accessToken}` };
       const backlogResponse = await (props.request ?? fetch)(`${props.apiUrl}${base}/qa/backlog`, {
@@ -718,7 +721,10 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
       if (!response.ok)
         throw new Error(response.status === 403 || response.status === 404 ? "missing" : "load");
       const detail = (await response.json()) as QaDetailSummary;
-      if (sequence === loadSequence.current && detail.workItemId === workItemId) setSummary(detail);
+      if (sequence === loadSequence.current && detail.workItemId === workItemId) {
+        setSummary(detail);
+        setGitlabEnabled(response.headers.get("X-AWP-Dev-GitLab") === "enabled");
+      }
     } catch (error) {
       if (sequence !== loadSequence.current) return;
       setChoices([]);
@@ -746,6 +752,7 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
   }, [load, cancelPendingLoads]);
   const open = (id: string) => {
     setSummary(undefined);
+    setGitlabEnabled(false);
     if (props.onOpenRequest) props.onOpenRequest(id);
     else setLocalSelection(id);
   };
@@ -932,6 +939,9 @@ function QaRequestBrowser(props: Readonly<QaWorkItemDetailProps>) {
                         Проверок: {summary.sessions.length} · замечаний: {summary.findings.length} ·
                         заключений: {summary.verdicts.length}
                       </Typography>
+                      {gitlabEnabled && (
+                        <DevGitLabSection key={workItemId} {...props} workItemId={workItemId} />
+                      )}
                     </Stack>
                   )}
                   {tab === "authority" && (

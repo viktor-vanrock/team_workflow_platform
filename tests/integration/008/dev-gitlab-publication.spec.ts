@@ -7,9 +7,11 @@ import { describe, expect, it, vi } from "vitest";
 import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { TypeOrmCorporateConnectorAuthority } from "../../../packages/runtime-composition/src/pilot/connector-authority.ts";
 import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
 import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
+import { PublishedVaultSecretAuthorization } from "../../../packages/runtime-composition/src/security/published-vault-authorization.ts";
 import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corporate-vault-config.mts";
 import { publishDevGitLabConfiguration } from "../../../tools/deploy/dev-gitlab-publication.mts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
@@ -138,6 +140,46 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev GitLab publi
         });
         const vault = await generateDevCorporateVaultConfig(fixture.source, deployment, env);
         expect(vault.connectors).toHaveLength(2);
+        const parsed = parseCorporateVaultConfig(
+          vault,
+          { profile: "non-local", environmentScope: "NON_PROD", deployment } as never,
+          approved.publications,
+          { component: "api", env },
+        );
+        const connector = parsed.connectors.find(
+          ({ grant }) => grant.binding.provider === "GITLAB",
+        )!;
+        const authority = new TypeOrmCorporateConnectorAuthority(
+          fixture.source,
+          parsed.connectors.map(({ grant }) => grant),
+        );
+        await expect(
+          authority.authorize(
+            connector.grant.binding,
+            "CONNECTOR_READ",
+            new AbortController().signal,
+          ),
+        ).resolves.toBe(true);
+        const credential = connector.credentials[0]!;
+        const authorization = new PublishedVaultSecretAuthorization(
+          fixture.source,
+          parsed.policyRef,
+          [
+            {
+              mapping: credential.credential.mapping,
+              approvedMappingHash: credential.approvedMappingHash,
+            },
+          ],
+          async (_use, signal) =>
+            authority.authorize(connector.grant.binding, "CONNECTOR_READ", signal),
+          1000,
+          { component: "api", env },
+        );
+        const mapping = credential.credential.mapping;
+        await expect(
+          authorization.authorize(mapping.use, mapping, new AbortController().signal),
+        ).resolves.toBe(true);
+        expect(authorization.isCurrent(mapping.use, mapping)).toBe(true);
         for (const component of ["api", "worker"] as const)
           expect(() =>
             parseCorporateVaultConfig(
