@@ -399,7 +399,9 @@ export function createRequestedCapabilityProbeWorker(
         if (committed && options.onCompleted) {
           try {
             options.onCompleted(observations);
-          } catch {}
+          } catch {
+            continue;
+          }
         }
       }
       return { completed, rejected, probes };

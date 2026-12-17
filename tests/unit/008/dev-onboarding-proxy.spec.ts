@@ -8,11 +8,11 @@ import {
   devOnboardingViewAllowed,
 } from "../../../apps/api/src/extensions/onboarding/published-http.ts";
 import { createQaProxy } from "../../../apps/api/src/workspace/qa-proxy.ts";
+import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 import {
   devQaProjectId,
   devQaWorkspaceId,
 } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
-import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 
 const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
 const root = `/qa-api/api/v1/workspaces/${devQaWorkspaceId}/projects/${devQaProjectId}`;
@@ -41,7 +41,9 @@ describe("development onboarding access", () => {
       content,
       content_hash: hash,
     };
-    const query = vi.fn(async (_sql: string, _parameters: unknown[]) => [row]);
+    const query = vi.fn<(sql: string, parameters: unknown[]) => Promise<(typeof row)[]>>(
+      async () => [row],
+    );
     const manager = { query } as never;
     const run = (environment = env, project = devQaProjectId) =>
       devOnboardingBindingRef(manager, devQaWorkspaceId, project, environment, undefined);
