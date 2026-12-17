@@ -21,6 +21,7 @@ case "$*" in
       *) echo 'DEV_JIRA_PROBE operation=request.create status=AVAILABLE' ;;
     esac
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
     echo 'DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID extra=private-data'
@@ -48,6 +49,7 @@ esac
       4,
     );
     expect(output).not.toContain("DEV_JIRA_CREATE code=UNTRUSTED");
+    expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(4);
     expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(4);
     expect(
       output.match(/QA_CONFIRM_REJECTED code=QA_JIRA_VALIDATION_EVIDENCE_PENDING/g),

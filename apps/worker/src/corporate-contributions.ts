@@ -48,6 +48,7 @@ import {
 } from "@awp/runtime-composition";
 
 import type { NamedWorkerLoopContribution } from "./app.module.ts";
+import { createDevJiraMaintenance } from "./dev-jira-maintenance.ts";
 
 export function logDevProbeResults(
   observations: readonly {
@@ -184,13 +185,15 @@ export function createCorporateWorkerContributions(
     createObservation: createCorporateJiraCreateObservationAuthority(input),
   });
   if (devJiraOnlyWorker({ component: "worker", env: process.env })) {
+    const authorize = createCorporateProbeAuthorization({
+      environment: input.environment,
+      grants: input.grants,
+      authority: input.connectorAuthority,
+    });
+    const observe = createCorporateProbeObserver(input);
     const probes = createRequestedCapabilityProbeWorker(input.source, {
-      authorize: createCorporateProbeAuthorization({
-        environment: input.environment,
-        grants: input.grants,
-        authority: input.connectorAuthority,
-      }),
-      observe: createCorporateProbeObserver(input),
+      authorize,
+      observe,
       deadlineMs: 5_000,
       validForMs: 120_000,
       devDemoEnvironment: {
@@ -200,6 +203,13 @@ export function createCorporateWorkerContributions(
       deploymentScope: deployment,
       onCompleted: (observations) => logDevProbeResults(observations, process.env),
       onRejected: (scope, code) => logDevProbeRejection(scope, code, process.env),
+    });
+    const maintenance = createDevJiraMaintenance({
+      source: input.source,
+      env: process.env,
+      scope: deployment,
+      authorize,
+      observe,
     });
     const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
@@ -217,7 +227,15 @@ export function createCorporateWorkerContributions(
           },
         },
       }),
-      closeDispatcherOnlyWorkerContribution("project-onboarding-probes", probes),
+      closeDispatcherOnlyWorkerContribution("project-onboarding-probes", {
+        run: async () => {
+          try {
+            return await probes.run();
+          } finally {
+            await maintenance.run();
+          }
+        },
+      }),
     ];
     if (
       deployment.projectIds.length === 1 &&
