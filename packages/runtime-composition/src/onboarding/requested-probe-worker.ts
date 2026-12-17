@@ -15,6 +15,7 @@ import {
   TypeOrmScopedAccessRepository,
 } from "@awp/platform-persistence-typeorm";
 
+import { devPilotScope } from "../pilot/dev-pilot-proof.ts";
 import { createSafeCapabilityProbe, type SafeCapabilityProbeInput } from "./capability-probes.ts";
 import { integrationConfigurationHash } from "./configuration-hash.ts";
 
@@ -39,6 +40,9 @@ interface Row {
 export interface RequestedCapabilityProbeOptions {
   readonly deadlineMs: number;
   readonly validForMs: number;
+  readonly devDemoEnvironment?: Readonly<
+    Partial<Pick<NodeJS.ProcessEnv, "AWP_ENVIRONMENT" | "AWP_SUPERADMIN_ENVIRONMENT">>
+  >;
   readonly deploymentScope?: Readonly<{ workspaceId: string; projectIds: readonly string[] }>;
   readonly onCompleted?: (observations: readonly SafeCapabilityProbeInput[]) => void;
   readonly onRejected?: (scope: ProjectScope, code: RequestedProbeRejectionCode) => void;
@@ -290,6 +294,10 @@ export function createRequestedCapabilityProbeWorker(
       (!options.deploymentScope.workspaceId || !options.deploymentScope.projectIds.length))
   )
     throw new Error("PROBE_POLICY_INVALID");
+  const devDemoEnvironment = {
+    AWP_ENVIRONMENT: options.devDemoEnvironment?.AWP_ENVIRONMENT,
+    AWP_SUPERADMIN_ENVIRONMENT: options.devDemoEnvironment?.AWP_SUPERADMIN_ENVIRONMENT,
+  };
   const isCurrent = (row: Row) =>
     source.transaction(async (manager) => {
       await manager.query(
@@ -368,7 +376,10 @@ export function createRequestedCapabilityProbeWorker(
               ...result,
               probeId: randomUUID(),
               observedAt: at.toISOString(),
-              validUntil: new Date(at.getTime() + options.validForMs).toISOString(),
+              validUntil: new Date(
+                at.getTime() +
+                  (devPilotScope(target, devDemoEnvironment) ? 900_000 : options.validForMs),
+              ).toISOString(),
             }),
           );
         }

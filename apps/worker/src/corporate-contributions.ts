@@ -193,6 +193,10 @@ export function createCorporateWorkerContributions(
       observe: createCorporateProbeObserver(input),
       deadlineMs: 5_000,
       validForMs: 120_000,
+      devDemoEnvironment: {
+        AWP_ENVIRONMENT: process.env.AWP_ENVIRONMENT,
+        AWP_SUPERADMIN_ENVIRONMENT: process.env.AWP_SUPERADMIN_ENVIRONMENT,
+      },
       deploymentScope: deployment,
       onCompleted: (observations) => logDevProbeResults(observations, process.env),
       onRejected: (scope, code) => logDevProbeRejection(scope, code, process.env),
