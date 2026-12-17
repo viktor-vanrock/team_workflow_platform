@@ -520,7 +520,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               await revisedWorker?.close();
               await secondWorker?.close();
               await worker.close();
-              vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", digest);
+              vi.stubEnv("AWP_RUNTIME_IMAGE_DIGEST", `sha256:${"b".repeat(64)}`);
               resolveSecret.mockRestore();
               pilotPublish.mockRestore();
               configurationPublish.mockRestore();

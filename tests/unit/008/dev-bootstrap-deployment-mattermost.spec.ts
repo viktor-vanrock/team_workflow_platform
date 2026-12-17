@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { createCorporateStartupComposition } from "../../../packages/runtime-composition/src/pilot/corporate-startup-composition.ts";
+import { PinnedNetworkTransport, type OutboundNetworkPolicy } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
+import { DeploymentStartup } from "../../../packages/runtime-composition/src/pilot/startup.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 
 describe("dev deployment Mattermost publication", () => {
@@ -34,6 +37,22 @@ describe("dev deployment Mattermost publication", () => {
       expect(current.deployment.connectorBindings.map((entry) => entry.provider)).toEqual(["jira", "mattermost"]);
       expect(current.deployment.networkPolicyRef.version).toBe(2);
       expect(current.deployment.endpoints).toContainEqual({ purpose: "mattermost", url: "https://mm.sberdevices.ru", allowedOrigin: "https://mm.sberdevices.ru" });
+      const publication = current.policies.find((policy) => policy.kind === "NETWORK_POLICY")!;
+      const network = new PinnedNetworkTransport({ ...publication.document, ref: publication.ref } as OutboundNetworkPolicy);
+      const composition = createCorporateStartupComposition({
+        environment: { profile: "non-local", deployment: current.deployment } as never,
+        imageDigest: env.AWP_RUNTIME_IMAGE_DIGEST, network,
+        policyValidation: { component: "worker", env: enabled },
+      });
+      expect(() => new DeploymentStartup({} as never, {
+        ...composition.startup, policy: current.deployment, component: "worker",
+        references: { assertCurrent: async () => ({ validUntil: publication.validUntil }) },
+      })).not.toThrow();
+      expect(() => new DeploymentStartup({} as never, {
+        ...composition.startup, policy: current.deployment, component: "worker",
+        requests: composition.startup.requests.map((request) => request.purpose === "mattermost" ? { ...request, method: "GET" } : request),
+        references: { assertCurrent: async () => ({ validUntil: publication.validUntil }) },
+      })).toThrow("DEPLOYMENT_STARTUP_INVALID");
       for (const override of [{ AWP_ENVIRONMENT: "PROD" }, { AWP_SUPERADMIN_ENVIRONMENT: "prod" }, { AWP_DEV_MATTERMOST_ENABLED: "false" }])
         expect(() => generateDevBootstrapDeployment({ ...enabled, ...override }, jira, mattermost)).toThrow();
     } finally {

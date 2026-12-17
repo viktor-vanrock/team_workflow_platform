@@ -18,6 +18,7 @@ import {
   parseDeploymentPolicy,
 } from "./deployment-config.ts";
 import { PinnedNetworkTransport } from "./network-policy.ts";
+import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
 
 export interface DeploymentStartupPort {
   assertReady(scope: ProjectScope, deploymentRef: ExactRevisionRef): Promise<void>;
@@ -133,7 +134,16 @@ export class DeploymentStartup implements DeploymentStartupPort {
             !input.requests.some(
               (request) =>
                 request.purpose === value.purpose &&
-                request.url === value.url &&
+                (request.url === value.url ||
+                  (value.purpose === "mattermost" &&
+                    this.policy.projectIds.length === 1 &&
+                    devMattermostEnabled(input.policyValidation?.env ?? {}, {
+                      workspaceId: this.policy.workspaceId,
+                      projectId: this.policy.projectIds[0]!,
+                    }) &&
+                    value.url === devMattermostEndpoint().origin &&
+                    request.url === `${value.url}/api/v4/posts` &&
+                    request.method === "POST")) &&
                 ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method),
             ),
         )
