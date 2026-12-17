@@ -34,9 +34,13 @@ export function OwnQaDrafts(props: {
   const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
-  const [statuses, setStatuses] = useState<Record<string, "ready" | "pending" | "unknown">>({});
+  const [statuses, setStatuses] = useState<
+    Record<string, "ready" | "pending" | "unknown" | "missing" | "stalled" | "ambiguous">
+  >({});
+  const progress = useRef<Record<string, { since: number; signature: string }>>({});
   const confirming = useRef(false);
   const [revision, setRevision] = useState(0);
+  const [statusRevision, setStatusRevision] = useState(0);
   const { apiUrl, accessToken, workspaceId, projects, request, onConfirmed } = props;
   const readStatus = useCallback(
     async (draft: Draft, signal?: AbortSignal) => {
@@ -53,6 +57,7 @@ export function OwnQaDrafts(props: {
         command_id?: string | null;
         command_state?: string | null;
         work_item_id?: string | null;
+        command_ambiguous?: boolean;
       };
     },
     [apiUrl, accessToken, workspaceId, request],
@@ -128,20 +133,48 @@ export function OwnQaDrafts(props: {
             onConfirmed?.();
             return;
           }
-          setStatuses((current) => ({
-            ...current,
-            [draft.draftId]: status.command_id
-              ? "pending"
-              : current[draft.draftId] === "pending"
-                ? "pending"
-                : "ready",
-          }));
-        } catch {
-          if (!controller.signal.aborted)
+          const previous = progress.current[draft.draftId];
+          const signature = JSON.stringify([
+            status.state,
+            status.command_id,
+            status.command_state,
+            status.work_item_id,
+          ]);
+          if (status.command_id || previous || status.command_ambiguous) {
+            const tracking =
+              previous?.signature === signature
+                ? previous
+                : {
+                    since: previous && !previous.signature ? previous.since : Date.now(),
+                    signature,
+                  };
+            progress.current[draft.draftId] = tracking;
+            const timedOut = Date.now() - tracking.since >= 90_000;
             setStatuses((current) => ({
               ...current,
-              [draft.draftId]: current[draft.draftId] === "pending" ? "pending" : "unknown",
+              [draft.draftId]: status.command_ambiguous
+                ? "ambiguous"
+                : timedOut
+                  ? status.command_id
+                    ? "stalled"
+                    : "missing"
+                  : "pending",
             }));
+          } else {
+            setStatuses((current) => ({ ...current, [draft.draftId]: "ready" }));
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            const tracking = progress.current[draft.draftId];
+            setStatuses((current) => ({
+              ...current,
+              [draft.draftId]: tracking
+                ? Date.now() - tracking.since >= 90_000
+                  ? "stalled"
+                  : "pending"
+                : "unknown",
+            }));
+          }
         }
       }
       if (!controller.signal.aborted) timer = setTimeout(() => void check(), 3000);
@@ -151,7 +184,7 @@ export function OwnQaDrafts(props: {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [drafts, readStatus, onConfirmed]);
+  }, [drafts, readStatus, onConfirmed, statusRevision]);
   const confirm = useCallback(
     async (draft: Draft) => {
       if (confirming.current) {
@@ -181,6 +214,7 @@ export function OwnQaDrafts(props: {
           throw new Error("confirm");
         }
         if (response.status === 202) {
+          progress.current[draft.draftId] = { since: Date.now(), signature: "" };
           setStatuses((current) => ({ ...current, [draft.draftId]: "pending" }));
         } else {
           setRevision((value) => value + 1);
@@ -192,6 +226,7 @@ export function OwnQaDrafts(props: {
             "Jira не подключена. Запрос сохранён как черновик, он в разделе «Запросы» → «Мои черновики»",
           );
         else {
+          progress.current[draft.draftId] = { since: Date.now(), signature: "" };
           setStatuses((current) => ({ ...current, [draft.draftId]: "pending" }));
           setError(
             "Результат подтверждения неизвестен. Проверяем состояние этого запроса; повторное создание не требуется.",
@@ -231,6 +266,24 @@ export function OwnQaDrafts(props: {
                   Не удалось проверить состояние. Проверка повторится автоматически.
                 </Typography>
               )}
+              {statuses[draft.draftId] === "missing" && (
+                <Typography>
+                  Команда не найдена больше 90 секунд. Проверьте статус или обратитесь к
+                  администратору; повторное создание не требуется.
+                </Typography>
+              )}
+              {statuses[draft.draftId] === "stalled" && (
+                <Typography>
+                  Состояние не меняется или недоступно больше 90 секунд. Проверьте статус или
+                  обратитесь к администратору; повторное создание не требуется.
+                </Typography>
+              )}
+              {statuses[draft.draftId] === "ambiguous" && (
+                <Typography>
+                  Найдено несколько команд для черновика. Обратитесь к администратору; повторное
+                  создание не требуется.
+                </Typography>
+              )}
               <Stack direction="row" spacing={1}>
                 <Button
                   onClick={() =>
@@ -241,12 +294,18 @@ export function OwnQaDrafts(props: {
                 >
                   Открыть
                 </Button>
-                <Button
-                  disabled={Boolean(busy) || statuses[draft.draftId] !== "ready"}
-                  onClick={() => void confirm(draft)}
-                >
-                  Подтвердить
-                </Button>
+                {["missing", "stalled", "ambiguous"].includes(statuses[draft.draftId] ?? "") ? (
+                  <Button onClick={() => setStatusRevision((value) => value + 1)}>
+                    Проверить статус
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={Boolean(busy) || statuses[draft.draftId] !== "ready"}
+                    onClick={() => void confirm(draft)}
+                  >
+                    Подтвердить
+                  </Button>
+                )}
               </Stack>
             </Stack>
           </CardContent>

@@ -754,7 +754,31 @@ export class QaPackController {
   ) {
     const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
     const rows = (await this.source.query(
-      "SELECT d.state,d.row_version,d.intake_payload,d.created_by,t.work_type_key,w.id AS work_item_id,c.id AS command_id,c.state AS command_state FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id LEFT JOIN work_items w ON w.workspace_id=d.workspace_id AND w.project_id=d.project_id AND w.source_draft_id=d.id LEFT JOIN connector_commands c ON c.workspace_id=d.workspace_id AND c.project_id=d.project_id AND c.target->>'naturalKey'=$4 WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3",
+      `SELECT d.state,d.row_version,d.intake_payload,d.created_by,t.work_type_key,w.id AS work_item_id,
+              CASE WHEN c.command_count=1 THEN c.command_id END AS command_id,
+              CASE WHEN c.command_count=1 THEN c.command_state END AS command_state,
+              c.command_count>1 AS command_ambiguous
+       FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id
+       LEFT JOIN work_items w ON w.workspace_id=d.workspace_id AND w.project_id=d.project_id AND w.source_draft_id=d.id
+       LEFT JOIN LATERAL (
+         SELECT count(*) AS command_count, (array_agg(selected.id))[1] AS command_id,
+                (array_agg(selected.state))[1] AS command_state
+         FROM (
+           SELECT candidate.id,candidate.state,
+                  CASE WHEN candidate.payload #>> '{metadata,source,intakeDraftId}'=$3::uuid::text THEN 0 ELSE 1 END AS priority
+           FROM connector_commands candidate
+           WHERE candidate.workspace_id=d.workspace_id AND candidate.project_id=d.project_id
+             AND candidate.operation='request.create'
+             AND (candidate.payload #>> '{metadata,source,intakeDraftId}'=$3::uuid::text OR candidate.target->>'naturalKey'=$4)
+         ) selected
+         WHERE selected.priority=(
+           SELECT MIN(CASE WHEN candidate.payload #>> '{metadata,source,intakeDraftId}'=$3::uuid::text THEN 0 ELSE 1 END)
+           FROM connector_commands candidate
+           WHERE candidate.workspace_id=d.workspace_id AND candidate.project_id=d.project_id
+             AND candidate.operation='request.create'
+             AND (candidate.payload #>> '{metadata,source,intakeDraftId}'=$3::uuid::text OR candidate.target->>'naturalKey'=$4)
+         )
+       ) c ON true WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.id=$3`,
       [workspaceId, projectId, draftId, `qa-${draftId}`],
     )) as readonly Record<string, unknown>[];
     if (!rows[0]) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
