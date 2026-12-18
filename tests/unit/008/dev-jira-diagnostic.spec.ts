@@ -41,7 +41,7 @@ describe("dev Jira connector diagnostics", () => {
       logDevJiraCreateFailure("POST", new Error("private-id"));
     });
     expect(log).toHaveBeenCalledWith(
-      `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
     );
   });
 
@@ -87,10 +87,30 @@ describe("dev Jira connector diagnostics", () => {
     });
   });
 
+  it("rounds elapsed time for requests without a response and copies it into failure diagnostics", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(12_365);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    await withDevJiraDiagnostic(async () => {
+      await expect(
+        devJiraHttpDiagnostic.run("CREATE", async () => {
+          throw new Error("private");
+        }),
+      ).rejects.toThrow("private");
+      logDevJiraCreateFailure("POST", new Error("private"));
+    });
+    expect(log.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.stringContaining("responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400"),
+      expect.stringContaining("responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400"),
+    ]);
+  });
+
   it("records response, parsed ID and the pre-response and reauthorization failures separately", async () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(performance, "now").mockReturnValue(0);
     await withDevJiraDiagnostic(async () => {
       await devJiraHttpDiagnostic.run("CREATE", async () => {
         recordJiraHttpResponse("POST", "/rest/api/2/issue", 201);
@@ -115,12 +135,12 @@ describe("dev Jira connector diagnostics", () => {
     });
     const lines = log.mock.calls.map(([line]) => String(line));
     expect(lines.filter((line) => line.startsWith("DEV_JIRA_HTTP"))).toEqual([
-      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=50 reauthAfterResponse=allowed parsed=ok hasId=true",
-      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
-      "DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false",
+      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=50 elapsedMs=0 reauthAfterResponse=allowed parsed=ok hasId=true",
+      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=0 elapsedMs=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
+      "DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false",
     ]);
     expect(lines[2]).toContain(
-      "responseReceived=true httpStatus=201 bodyBytes=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
+      "responseReceived=true httpStatus=201 bodyBytes=0 elapsedMs=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
     );
     expect(lines.join("\n")).not.toContain("private");
   });
@@ -129,6 +149,7 @@ describe("dev Jira connector diagnostics", () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(performance, "now").mockReturnValue(0);
     const server = createServer((_request, response) => {
       response.writeHead(201, { "content-type": "application/json" });
       response.end(JSON.stringify({ id: "10001", key: "QA-1", self: "private" }));
@@ -180,7 +201,7 @@ describe("dev Jira connector diagnostics", () => {
             .map(([line]) => String(line))
             .filter((line) => line.startsWith("DEV_JIRA_HTTP")),
         ).toEqual([
-          `DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=${Buffer.byteLength(JSON.stringify({ id: "10001", key: "QA-1", self: "private" }))} reauthAfterResponse=not_reached parsed=ok hasId=true`,
+          `DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=${Buffer.byteLength(JSON.stringify({ id: "10001", key: "QA-1", self: "private" }))} elapsedMs=0 reauthAfterResponse=not_reached parsed=ok hasId=true`,
         ]);
         expect(jiraDiagnostic()?.postSent).toBe(true);
         logDevJiraCreateStage("83c76017-8e71-442d-912c-4b29104e1341", "POST_ID_RECEIVED");

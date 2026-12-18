@@ -256,7 +256,7 @@ export function logDevJiraCreateFailure(
     const sent = diagnostic ? ` post_sent=${diagnostic.postSent}` : "";
     const http = diagnostic?.http
       ? ` ${jiraHttpFields(diagnostic.http)}`
-      : " responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false";
+      : " responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false";
     const suffix =
       typeof draftId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId)

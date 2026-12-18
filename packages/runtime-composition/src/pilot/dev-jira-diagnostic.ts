@@ -22,6 +22,7 @@ type HttpDiagnostic = {
   responseReceived: boolean;
   httpStatus: number;
   bodyBytes: number;
+  elapsedMs: number;
   reauthAfterResponse: "allowed" | "denied" | "not_reached";
   parsed: "ok" | "fail";
   hasId: boolean;
@@ -32,7 +33,7 @@ const storage = new AsyncLocalStorage<Diagnostic>();
 const httpStorage = new AsyncLocalStorage<HttpDiagnostic>();
 
 export function jiraHttpFields(http: HttpDiagnostic): string {
-  return `responseReceived=${http.responseReceived} httpStatus=${http.httpStatus} bodyBytes=${http.bodyBytes} reauthAfterResponse=${http.reauthAfterResponse} parsed=${http.parsed} hasId=${http.hasId}${http.reauthAfterResponse === "denied" ? ` detail=${http.detail ?? "DENY_OTHER"}` : ""}`;
+  return `responseReceived=${http.responseReceived} httpStatus=${http.httpStatus} bodyBytes=${http.bodyBytes} elapsedMs=${http.elapsedMs} reauthAfterResponse=${http.reauthAfterResponse} parsed=${http.parsed} hasId=${http.hasId}${http.reauthAfterResponse === "denied" ? ` detail=${http.detail ?? "DENY_OTHER"}` : ""}`;
 }
 
 export const devJiraHttpDiagnostic: JiraHttpDiagnostic = {
@@ -44,13 +45,16 @@ export const devJiraHttpDiagnostic: JiraHttpDiagnostic = {
       responseReceived: false,
       httpStatus: 0,
       bodyBytes: 0,
+      elapsedMs: 0,
       reauthAfterResponse: "not_reached",
       parsed: "fail",
       hasId: false,
     };
+    const started = performance.now();
     try {
       return await httpStorage.run(http, work);
     } finally {
+      http.elapsedMs = Math.max(0, Math.round((performance.now() - started) / 100) * 100);
       parent.http = http;
       try {
         console.info(`DEV_JIRA_HTTP step=${step} ${jiraHttpFields(http)}`);

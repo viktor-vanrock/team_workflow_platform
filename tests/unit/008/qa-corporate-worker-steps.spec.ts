@@ -272,7 +272,7 @@ describe("corporate Jira worker steps", () => {
           "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER detail=UNKNOWN errorClass=Error",
         ].map(
           (line) =>
-            `${line} responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+            `${line} responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
         ),
       );
       vi.stubEnv("AWP_ENVIRONMENT", "PROD");
