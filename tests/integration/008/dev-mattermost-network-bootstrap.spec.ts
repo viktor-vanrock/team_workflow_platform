@@ -227,7 +227,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(upgraded.version).toBe(3);
           const upgradedSnapshot = await snapshot();
           expect(upgradedSnapshot).toHaveLength(3);
-          expect(upgradedSnapshot.slice(0, 2)).toEqual(after);
+          expect((upgradedSnapshot as unknown[]).slice(0, 2)).toEqual(after);
           expect(upgradedSnapshot[2].semantic_body.document).toEqual({
             ...after[1].semantic_body.document,
             deadlineMs: 25_000,

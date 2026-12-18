@@ -36,8 +36,8 @@ import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
-import { generateDevNetworkDeadlinePolicy, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { generateDevNetworkDeadlinePolicy, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 

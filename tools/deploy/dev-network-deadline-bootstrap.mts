@@ -192,7 +192,7 @@ export async function publishDevNetworkDeadlinePolicy(
         validUntil,
         correlationId: randomUUID(),
       },
-      Number(head.row_version),
+      head.row_version,
     );
     const correlation = randomUUID();
     await manager.query(

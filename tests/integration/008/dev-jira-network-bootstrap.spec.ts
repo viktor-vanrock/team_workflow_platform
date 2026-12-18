@@ -14,13 +14,13 @@ import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corpo
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
-  generateDevNetworkDeadlinePolicy,
-  publishDevNetworkDeadlinePolicy,
-} from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
-import {
   devJiraPublicationReady,
   publishDevJiraConfiguration,
 } from "../../../tools/deploy/dev-jira-publication.mts";
+import {
+  generateDevNetworkDeadlinePolicy,
+  publishDevNetworkDeadlinePolicy,
+} from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { publishDevQaPolicies } from "../../../tools/deploy/dev-qa-policy-bootstrap.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
@@ -503,7 +503,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const mattermostUpgrade = await publishDevNetworkDeadlinePolicy(fixture.source, mattermostEnv, true, false);
           expect(mattermostUpgrade.version).toBe(3);
           const withMattermost = await records();
-          expect(withMattermost.slice(0, 2)).toEqual(revisions);
+          expect((withMattermost as unknown[]).slice(0, 2)).toEqual(revisions);
           expect(withMattermost[2].semantic_body.document.deadlineMs).toBe(25_000);
           expect(await publishDevNetworkDeadlinePolicy(fixture.source, mattermostEnv, true, false)).toEqual(mattermostUpgrade);
           expect(await records()).toEqual(withMattermost);

@@ -14,8 +14,8 @@ import type { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts
 import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
-import { generateDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import type { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { generateDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
