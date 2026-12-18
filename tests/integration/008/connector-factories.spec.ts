@@ -265,7 +265,7 @@ describe("008 corporate connector factories", () => {
       .filter((line) => line.startsWith("DEV_JIRA_HTTP"));
     expect(lines).toEqual([
       expect.stringMatching(
-        /^DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=200 bodyBytes=9 elapsedMs=\d+ reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_OTHER$/u,
+        /^DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=true httpStatus=200 bodyBytes=9 elapsedMs=\d+ reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_OTHER$/u,
       ),
     ]);
     expect(effects).toBe(1);
@@ -292,7 +292,7 @@ describe("008 corporate connector factories", () => {
     });
     expect(log.mock.calls.map(([line]) => String(line))).toEqual([
       expect.stringMatching(
-        /^DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=\d+ reauthAfterResponse=not_reached parsed=fail hasId=false$/u,
+        /^DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=\d+ reauthAfterResponse=not_reached parsed=fail hasId=false$/u,
       ),
     ]);
     expect(effects).toBe(0);

@@ -83,7 +83,7 @@ export async function generateDevCorporateVaultConfig(
       path: "team-workflow-platform/workspace",
       field: devVaultFields.JIRA,
       sharedCredential: true as const,
-      maximumLeaseMs: 1000,
+      maximumLeaseMs: component === "worker" && purpose === "CONNECTOR_WRITE" ? 40_000 : 1000,
     };
     const mapping = {
       ref: {

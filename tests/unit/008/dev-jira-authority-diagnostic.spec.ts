@@ -91,6 +91,6 @@ it.each([
     logDevJiraCreateFailure("POST", new Error("CORPORATE_CONNECTOR_DENIED"));
   });
   expect(log).toHaveBeenCalledWith(
-    `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+    `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false leaseRemainingMs=unknown responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
   );
 });

@@ -32,6 +32,8 @@ import {
   devJiraHttpDiagnostic,
   jiraDiagnostic,
   jiraHttpFields,
+  jiraLeaseRemainingMs,
+  recordJiraLease,
   resetJiraDiagnostic,
   withDevJiraDiagnostic,
 } from "../pilot/dev-jira-diagnostic.ts";
@@ -165,6 +167,10 @@ export function safeJiraErrorDetails(error: unknown): string {
   }
 }
 
+export function qaJiraExecutionLeaseMs(env: NodeJS.ProcessEnv): number {
+  return devJiraOnlyWorker({ component: "worker", env }) ? 120_000 : 30_000;
+}
+
 export function logDevJiraCreateStage(draftId: unknown, code: string): void {
   if (
     !devJiraOnlyWorker({ component: "worker", env: process.env }) ||
@@ -192,7 +198,7 @@ export function logDevJiraCreateStage(draftId: unknown, code: string): void {
       ? ` post_sent=${diagnostic.postSent}`
       : "";
   console.info(
-    `DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}${sent}`,
+    `DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}${sent} leaseRemainingMs=${jiraLeaseRemainingMs()}`,
   );
 }
 
@@ -256,7 +262,7 @@ export function logDevJiraCreateFailure(
     const sent = diagnostic ? ` post_sent=${diagnostic.postSent}` : "";
     const http = diagnostic?.http
       ? ` ${jiraHttpFields(diagnostic.http)}`
-      : " responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false";
+      : ` leaseRemainingMs=${jiraLeaseRemainingMs()} responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`;
     const suffix =
       typeof draftId === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId)
@@ -371,10 +377,16 @@ export function createQaJiraCorporateWorkerSteps(
             )
               throw new Error("CORPORATE_JIRA_CONFIGURATION_CONFLICT");
             const gate = await revalidateQaJiraRequestCreateEffect(input.source, command, pins);
-            const dispatched = await delivery.markDispatched(scope, gate.evaluatedAt, 30_000, gate);
+            const dispatched = await delivery.markDispatched(
+              scope,
+              gate.evaluatedAt,
+              qaJiraExecutionLeaseMs(process.env),
+              gate,
+            );
             if (!dispatched.executionLeaseExpiresAt)
               throw new Error("CORPORATE_JIRA_LEASE_REQUIRED");
             leaseExpiresAt = dispatched.executionLeaseExpiresAt;
+            recordJiraLease(leaseExpiresAt);
             await effects.ensure({
               id: stableUuid(`jira-effect:${dispatched.effectIdempotencyKey}`),
               commandId: dispatched.id,

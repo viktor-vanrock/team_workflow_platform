@@ -28,12 +28,30 @@ type HttpDiagnostic = {
   hasId: boolean;
   detail?: JiraDenyCode;
 };
-type Diagnostic = { detail?: JiraDenyCode; postSent: boolean; http?: HttpDiagnostic };
+type Diagnostic = {
+  detail?: JiraDenyCode;
+  postSent: boolean;
+  http?: HttpDiagnostic;
+  leaseExpiresAt?: number;
+};
 const storage = new AsyncLocalStorage<Diagnostic>();
 const httpStorage = new AsyncLocalStorage<HttpDiagnostic>();
 
 export function jiraHttpFields(http: HttpDiagnostic): string {
-  return `responseReceived=${http.responseReceived} httpStatus=${http.httpStatus} bodyBytes=${http.bodyBytes} elapsedMs=${http.elapsedMs} reauthAfterResponse=${http.reauthAfterResponse} parsed=${http.parsed} hasId=${http.hasId}${http.reauthAfterResponse === "denied" ? ` detail=${http.detail ?? "DENY_OTHER"}` : ""}`;
+  return `leaseRemainingMs=${jiraLeaseRemainingMs()} responseReceived=${http.responseReceived} httpStatus=${http.httpStatus} bodyBytes=${http.bodyBytes} elapsedMs=${http.elapsedMs} reauthAfterResponse=${http.reauthAfterResponse} parsed=${http.parsed} hasId=${http.hasId}${http.reauthAfterResponse === "denied" ? ` detail=${http.detail ?? "DENY_OTHER"}` : ""}`;
+}
+
+export function recordJiraLease(expiresAt: Date): void {
+  const diagnostic = storage.getStore();
+  const value = expiresAt.getTime();
+  if (diagnostic && Number.isFinite(value)) diagnostic.leaseExpiresAt = value;
+}
+
+export function jiraLeaseRemainingMs(): number | "unknown" {
+  const expiresAt = storage.getStore()?.leaseExpiresAt;
+  return expiresAt === undefined
+    ? "unknown"
+    : Math.max(0, Math.round((expiresAt - Date.now()) / 1000) * 1000);
 }
 
 export const devJiraHttpDiagnostic: JiraHttpDiagnostic = {

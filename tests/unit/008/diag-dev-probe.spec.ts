@@ -51,6 +51,8 @@ case "$*" in
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
     echo 'DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
     echo 'DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false extra=private-data'
+    echo 'DEV_JIRA_HTTP step=CREATE leaseRemainingMs=118000 responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false extra=private-data'
+    echo 'DEV_JIRA_CREATE code=JIRA_CREATED draftSuffix=deadbeef leaseRemainingMs=117000 extra=private-data'
     for attempt in 1 2; do
       echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE draftSuffix=deadbeef extra=private-data'
     done
@@ -146,6 +148,8 @@ esac
       ),
     ).toHaveLength(2);
     expect(output).not.toContain("DEV_JIRA_HTTP step=PRIVATE");
+    expect(output).toContain("leaseRemainingMs=118000 responseReceived=false");
+    expect(output).toContain("draftSuffix=deadbeef leaseRemainingMs=117000");
     expect(
       output.match(
         /DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false/g,

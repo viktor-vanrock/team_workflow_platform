@@ -14,6 +14,7 @@ import {
   createQaJiraCorporateWorkerSteps,
   logDevJiraCreateFailure,
   logDevJiraCreateStage,
+  qaJiraExecutionLeaseMs,
   safeJiraErrorDetails,
 } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 import { NetworkRequestError } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
@@ -21,6 +22,16 @@ import { NetworkRequestError } from "../../../packages/runtime-composition/src/p
 afterEach(() => vi.restoreAllMocks());
 
 describe("corporate Jira worker steps", () => {
+  it("extends the execution lease only when both dev flags are set", () => {
+    expect(
+      qaJiraExecutionLeaseMs({ AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" }),
+    ).toBe(120_000);
+    expect(qaJiraExecutionLeaseMs({ AWP_ENVIRONMENT: "NON_PROD" })).toBe(30_000);
+    expect(qaJiraExecutionLeaseMs({ AWP_SUPERADMIN_ENVIRONMENT: "dev" })).toBe(30_000);
+    expect(
+      qaJiraExecutionLeaseMs({ AWP_ENVIRONMENT: "PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev" }),
+    ).toBe(30_000);
+  });
   it("exposes only explicitly allowed deferred reasons", () => {
     expect(corporateJiraDeferredReason(new Error("PILOT_PIN_CONFLICT"))).toBe("PILOT_PIN_CONFLICT");
     expect(
@@ -176,8 +187,8 @@ describe("corporate Jira worker steps", () => {
     await port.create({ fields: {}, marker: "effect" });
     expect(events).toEqual(["create", "received", "record", "recorded"]);
     expect(log.mock.calls).toEqual([
-      ["DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=104e1341"],
-      ["DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=104e1341"],
+      ["DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=104e1341 leaseRemainingMs=unknown"],
+      ["DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=104e1341 leaseRemainingMs=unknown"],
     ]);
     vi.unstubAllEnvs();
   });
@@ -272,7 +283,7 @@ describe("corporate Jira worker steps", () => {
           "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER detail=UNKNOWN errorClass=Error",
         ].map(
           (line) =>
-            `${line} responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+            `${line} leaseRemainingMs=unknown responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
         ),
       );
       vi.stubEnv("AWP_ENVIRONMENT", "PROD");
@@ -406,7 +417,9 @@ describe("corporate Jira worker steps", () => {
     logDevJiraCreateStage(draftId, "SECRET");
     logDevJiraCreateStage("not-a-uuid", "JIRA_CREATED");
     expect(log).toHaveBeenCalledOnce();
-    expect(log).toHaveBeenCalledWith("DEV_JIRA_CREATE code=JIRA_CREATED draftSuffix=104e1341");
+    expect(log).toHaveBeenCalledWith(
+      "DEV_JIRA_CREATE code=JIRA_CREATED draftSuffix=104e1341 leaseRemainingMs=unknown",
+    );
     vi.stubEnv("AWP_ENVIRONMENT", "PROD");
     logDevJiraCreateStage(draftId, "JIRA_CREATED");
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");

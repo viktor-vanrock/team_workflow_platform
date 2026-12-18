@@ -21,6 +21,7 @@ import {
   recordJiraHttpBytes,
   recordJiraHttpReauth,
   recordJiraHttpResponse,
+  recordJiraLease,
   recordJiraPostSent,
   withDevJiraDiagnostic,
 } from "../../../packages/runtime-composition/src/pilot/dev-jira-diagnostic.ts";
@@ -41,7 +42,7 @@ describe("dev Jira connector diagnostics", () => {
       logDevJiraCreateFailure("POST", new Error("private-id"));
     });
     expect(log).toHaveBeenCalledWith(
-      `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false leaseRemainingMs=unknown responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
     );
   });
 
@@ -85,6 +86,26 @@ describe("dev Jira connector diagnostics", () => {
       recordJiraPostSent("POST", "/rest/api/2/issue");
       expect(jiraDiagnostic()).toBeUndefined();
     });
+  });
+
+  it("records rounded remaining lease independently per call", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    await withDevJiraDiagnostic(async () => {
+      recordJiraLease(new Date(130_499));
+      await devJiraHttpDiagnostic.run("CREATE", async () => {});
+      logDevJiraCreateStage("83c76017-8e71-442d-912c-4b29104e1341", "JIRA_CREATED");
+    });
+    expect(log.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.stringContaining("leaseRemainingMs=120000"),
+      expect.stringContaining("leaseRemainingMs=120000"),
+    ]);
+    await withDevJiraDiagnostic(async () => {
+      await devJiraHttpDiagnostic.run("READ", async () => {});
+    });
+    expect(log.mock.calls[2]![0]).toContain("leaseRemainingMs=unknown");
   });
 
   it("rounds elapsed time for requests without a response and copies it into failure diagnostics", async () => {
@@ -135,9 +156,9 @@ describe("dev Jira connector diagnostics", () => {
     });
     const lines = log.mock.calls.map(([line]) => String(line));
     expect(lines.filter((line) => line.startsWith("DEV_JIRA_HTTP"))).toEqual([
-      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=50 elapsedMs=0 reauthAfterResponse=allowed parsed=ok hasId=true",
-      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=0 elapsedMs=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
-      "DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false",
+      "DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=true httpStatus=201 bodyBytes=50 elapsedMs=0 reauthAfterResponse=allowed parsed=ok hasId=true",
+      "DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=true httpStatus=201 bodyBytes=0 elapsedMs=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
+      "DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=0 reauthAfterResponse=not_reached parsed=fail hasId=false",
     ]);
     expect(lines[2]).toContain(
       "responseReceived=true httpStatus=201 bodyBytes=0 elapsedMs=0 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE",
@@ -201,12 +222,12 @@ describe("dev Jira connector diagnostics", () => {
             .map(([line]) => String(line))
             .filter((line) => line.startsWith("DEV_JIRA_HTTP")),
         ).toEqual([
-          `DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=${Buffer.byteLength(JSON.stringify({ id: "10001", key: "QA-1", self: "private" }))} elapsedMs=0 reauthAfterResponse=not_reached parsed=ok hasId=true`,
+          `DEV_JIRA_HTTP step=CREATE leaseRemainingMs=unknown responseReceived=true httpStatus=201 bodyBytes=${Buffer.byteLength(JSON.stringify({ id: "10001", key: "QA-1", self: "private" }))} elapsedMs=0 reauthAfterResponse=not_reached parsed=ok hasId=true`,
         ]);
         expect(jiraDiagnostic()?.postSent).toBe(true);
         logDevJiraCreateStage("83c76017-8e71-442d-912c-4b29104e1341", "POST_ID_RECEIVED");
         expect(log).toHaveBeenCalledWith(
-          "DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=104e1341 post_sent=true",
+          "DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=104e1341 post_sent=true leaseRemainingMs=unknown",
         );
       });
     } finally {
