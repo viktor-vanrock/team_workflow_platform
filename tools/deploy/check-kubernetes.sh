@@ -106,6 +106,22 @@ fi
 grep -F 'helm.sh/hook: pre-install,pre-upgrade' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'name: qa-runtime-bootstrap' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'name: AWP_QA_WITHOUT_PROVIDERS_DEV' "$check_dir/qa-api.yaml" >/dev/null
+for flags in true:false false:true false:false; do
+  mm_enabled=${flags%:*}
+  probe_enabled=${flags#*:}
+  helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
+    --show-only templates/qa-api-dev-runtime-bootstrap.yaml \
+    --set-string "runtimeImageDigest=$digest" \
+    --set-string "configMap.config.AWP_DEV_MATTERMOST_ENABLED=$mm_enabled" \
+    --set-string "configMap.config.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED=$probe_enabled" > "$check_dir/qa-api-bootstrap-flags.yaml"
+  grep -A 1 -F -- '- name: AWP_DEV_MATTERMOST_ENABLED' "$check_dir/qa-api-bootstrap-flags.yaml" | grep -F "value: \"$mm_enabled\"" >/dev/null
+  if [ "$probe_enabled" = true ]; then
+    grep -A 1 -F -- '- name: AWP_DEV_HERMES_MM_DM_PROBE_ENABLED' "$check_dir/qa-api-bootstrap-flags.yaml" | grep -F 'value: "true"' >/dev/null
+  elif grep -F -- '- name: AWP_DEV_HERMES_MM_DM_PROBE_ENABLED' "$check_dir/qa-api-bootstrap-flags.yaml" >/dev/null; then
+    echo 'DM probe flag must be omitted when disabled' >&2
+    exit 1
+  fi
+done
 grep -F 'name: AWP_WORKSPACE_CONFIG_PATH' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'AWP_DEV_BOOTSTRAP_SSO_CIDRS' "$check_dir/qa-api.yaml" >/dev/null
 grep -F "AWP_RUNTIME_IMAGE_DIGEST: \"$digest\"" "$check_dir/qa-api.yaml" >/dev/null

@@ -48,4 +48,21 @@ describe("dev worker deployment configuration", () => {
     expect(template).toContain(".Values.qaApiBootstrapVaultCidrs");
     expect(Object.keys(values.qaApiBootstrapPodAnnotations).join(" ")).not.toContain("sso_cidrs");
   });
+  it("passes the Mattermost flag independently of the DM probe", () => {
+    const values = parse(readFileSync("envs/dev/qa-api.yaml", "utf8")) as {
+      configMap: { config: Record<string, string> };
+    };
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    const mattermost = template.indexOf("- name: AWP_DEV_MATTERMOST_ENABLED");
+    const probeCondition = template.indexOf(
+      '{{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED) "true" }}',
+    );
+    expect(values.configMap.config.AWP_DEV_MATTERMOST_ENABLED).toBe("true");
+    expect(mattermost).toBeGreaterThanOrEqual(0);
+    expect(probeCondition).toBeGreaterThan(mattermost);
+    expect(template.slice(mattermost, probeCondition)).toContain(
+      '.Values.configMap.config.AWP_DEV_MATTERMOST_ENABLED | quote',
+    );
+    expect(ci).toContain("VALUES_PATH: envs/dev/qa-api.yaml");
+  });
 });
