@@ -218,6 +218,7 @@ case "$*" in
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=PRIVATE_STEP code=OTHER errorClass=Error'
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError extra=private-data'
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error extra=private-data'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error extra=private-data'
     ;;
   *"auth can-i"*) echo no ;;
 esac
@@ -228,6 +229,7 @@ esac
     expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error");
     expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError");
     expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error");
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error");
     for (const secret of ["private-text", "private-data", "PRIVATE_CODE", "PRIVATE_STEP"]) expect(output).not.toContain(secret);
   } finally {
     rmSync(directory, { recursive: true, force: true });

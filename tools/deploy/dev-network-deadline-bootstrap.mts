@@ -5,6 +5,7 @@ import type { DataSource } from "typeorm";
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
+import { parseDevBootstrapRowVersion } from "./dev-bootstrap-row-version.mts";
 import { generateDevGitLabNetworkPolicy } from "./dev-gitlab-network-bootstrap.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
@@ -27,6 +28,7 @@ export const networkDeadlineDiagnosticCodes = [
   "NETWORK_DEADLINE_VALIDATOR",
   "NETWORK_DEADLINE_REPOSITORY",
   "NETWORK_DEADLINE_REPOSITORY_ROW_VERSION",
+  "NETWORK_DEADLINE_ROW_VERSION_INVALID",
   "NETWORK_DEADLINE_DATABASE",
 ] as const;
 type NetworkDeadlineDiagnosticCode = (typeof networkDeadlineDiagnosticCodes)[number];
@@ -139,7 +141,7 @@ export async function publishDevNetworkDeadlinePolicy(
         current_hash: string;
         state: string;
         kind: string;
-        row_version: number;
+        row_version: string | number;
       }[];
       if (gitlab && heads.length === 0) {
         await repositoryStep(() =>
@@ -272,6 +274,16 @@ export async function publishDevNetworkDeadlinePolicy(
       await repositoryStep(() =>
         repository.current(manager, scope, previous.ref, "NETWORK_POLICY"),
       );
+      let rowVersion: number;
+      try {
+        rowVersion = parseDevBootstrapRowVersion(
+          head.row_version,
+          "NETWORK_DEADLINE_ROW_VERSION_INVALID",
+        );
+      } catch (error) {
+        annotate(error, "NETWORK_DEADLINE_ROW_VERSION_INVALID");
+        throw error;
+      }
       await repositoryStep(
         () =>
           repository.publish(
@@ -288,9 +300,9 @@ export async function publishDevNetworkDeadlinePolicy(
               validUntil,
               correlationId: randomUUID(),
             },
-            head.row_version,
+            rowVersion,
           ),
-        head.row_version,
+        rowVersion,
       );
       const correlation = randomUUID();
       await manager.query(

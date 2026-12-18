@@ -28,6 +28,7 @@ import { generateDevBootstrapDeployment } from "./dev-bootstrap-deployment.mts";
 import { ensureDevGitLabConnectorGrants, ensureDevJiraConnectorGrants, ensureDevMattermostConnectorGrants } from "./dev-bootstrap-jira-grants.mts";
 import { readDevBootstrapSsoCidrs } from "./dev-bootstrap-network.mts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId, generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
+import { parseDevBootstrapRowVersion } from "./dev-bootstrap-row-version.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 import { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts";
@@ -354,7 +355,7 @@ export async function publishDevRuntimeBundle(
       const heads = (await manager.query(
         "SELECT current_version,current_hash,state,row_version FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
         [publication.workspaceId, publication.ref.id],
-      )) as { current_version: number; current_hash: string; state: string; row_version: number }[];
+      )) as { current_version: number; current_hash: string; state: string; row_version: string | number }[];
       if (heads[0] && heads[0].current_version > publication.ref.version)
         throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
       if (
@@ -407,7 +408,9 @@ export async function publishDevRuntimeBundle(
       await configurations.publish(
         manager,
         publication,
-        generated ? (heads[0]?.row_version ?? 0) : expectedRowVersion,
+        generated
+          ? parseDevBootstrapRowVersion(heads[0]?.row_version ?? 0, "DEV_RUNTIME_BOOTSTRAP_CONFLICT")
+          : expectedRowVersion,
       );
       if (!heads.length || heads[0]?.current_version !== publication.ref.version) {
         const correlation = randomUUID();
