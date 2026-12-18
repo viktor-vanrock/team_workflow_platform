@@ -247,14 +247,29 @@ export function createCorporateWorkerContributions(
         },
       }),
     ];
-    if (
+    const mattermostLoopEnabled =
       deployment.projectIds.length === 1 &&
-      deployment.connectorBindings?.some(({ provider }) => provider === "mattermost") &&
+      deployment.connectorBindings.some(({ provider }) => provider === "mattermost") &&
       devMattermostEnabled(process.env, {
         workspaceId: deployment.workspaceId,
         projectId: deployment.projectIds[0]!,
-      })
+      });
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      !mattermostLoopEnabled
     ) {
+      const reason =
+        process.env.AWP_DEV_MATTERMOST_ENABLED !== "true"
+          ? "FLAG_DISABLED"
+          : deployment.projectIds.length !== 1 ||
+              deployment.workspaceId !== devQaWorkspaceId ||
+              deployment.projectIds[0] !== devQaProjectId
+            ? "SCOPE_DENIED"
+            : "MM_BINDING_MISSING";
+      console.log(`DEV_MM_NOTIFY_LOOP state=DISABLED code=${reason}`);
+    }
+    if (mattermostLoopEnabled) {
       const mattermost = createCorporateMattermostWorkerSteps({
         ...input,
         env: process.env,

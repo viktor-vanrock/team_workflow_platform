@@ -1,6 +1,6 @@
 import type { DataSource } from "typeorm";
 
-import { renderMattermostNotification } from "@awp/connector-mattermost";
+import { MattermostTransportError, renderMattermostNotification } from "@awp/connector-mattermost";
 import type { MessagingLogicalTarget } from "@awp/connector-sdk";
 import type { ConnectorCommand } from "@awp/platform-core";
 import {
@@ -18,6 +18,10 @@ import { resolveCorporateMattermostChannel } from "./corporate-channel.ts";
 import { renderDevJiraNotification } from "./dev-jira-notification.ts";
 import { devMattermostEnabled } from "./dev-mattermost-policy.ts";
 import { reserveDevMattermostRateSlot } from "./dev-mattermost-rate-limit.ts";
+import {
+  logDevMattermostNotification,
+  observeDevMattermostSend,
+} from "./dev-notification-diagnostic.ts";
 import { DurableMattermostNotificationLifecycle } from "./notification-worker.ts";
 
 export interface CorporateMattermostCommandAuthority {
@@ -152,6 +156,9 @@ export function createCorporateMattermostWorkerSteps(
         if (!scope) return 0;
         const command = await delivery.load(scope);
         if (!command) throw new Error("CORPORATE_MATTERMOST_COMMAND_NOT_FOUND");
+        const devDemo = devMattermostEnabled(input.env ?? {}, command);
+        const observation = { sent: false };
+        if (devDemo) await logDevMattermostNotification(input.source, command, "PICKED", "OK");
         try {
           if (
             command.capability.key !== "messaging.notify" ||
@@ -167,13 +174,19 @@ export function createCorporateMattermostWorkerSteps(
               new Date(),
               async (manager, current) => await lifecycle.discard(manager, current, denied),
             );
+            if (devDemo)
+              await logDevMattermostNotification(
+                input.source,
+                command,
+                "POST_FAILED",
+                denied === "NOTIFICATION_EXPIRED" ? "EXPIRED" : "OTHER",
+              );
             return 1;
           }
           await input.commands.guard.assertCommandAllowed(command);
           const gate = await input.authority.revalidate(command);
           const { client, channelId } = await resolve(command);
           const payload = command.payload as Record<string, unknown>;
-          const devDemo = devMattermostEnabled(input.env ?? {}, command);
           if (devDemo && payload.template !== "DEV_JIRA_CREATED")
             throw new Error("DEV_MATTERMOST_TEMPLATE_DENIED");
           const rendered = devDemo
@@ -203,14 +216,20 @@ export function createCorporateMattermostWorkerSteps(
               await lifecycle.mark(manager, current, invocationAt);
             },
           );
-          const response = await input.commands.run(dispatched, async () => {
-            await input.authority.revalidate(dispatched);
-            return await client.post("/api/v4/posts", {
-              channel_id: channelId,
-              message: rendered.message,
-              props: { effectKey: dispatched.effectIdempotencyKey },
+          const send = async () =>
+            await input.commands.run(dispatched, async () => {
+              await input.authority.revalidate(dispatched);
+              return await client.post("/api/v4/posts", {
+                channel_id: channelId,
+                message: rendered.message,
+                props: { effectKey: dispatched.effectIdempotencyKey },
+              });
             });
-          });
+          const response = devDemo
+            ? await observeDevMattermostSend(observation, send)
+            : await send();
+          if (devDemo && observation.sent)
+            await logDevMattermostNotification(input.source, command, "POST_SENT", "STARTED");
           const postId = (response as { id?: unknown } | null)?.id;
           if (
             typeof postId !== "string" ||
@@ -232,11 +251,58 @@ export function createCorporateMattermostWorkerSteps(
               leaseExpiresAt: dispatched.executionLeaseExpiresAt,
             },
           );
+          if (devDemo) await logDevMattermostNotification(input.source, command, "DELIVERED", "OK");
           return 1;
-        } catch {
+        } catch (error) {
+          if (devDemo) {
+            if (observation.sent)
+              await logDevMattermostNotification(input.source, command, "POST_SENT", "STARTED");
+            const status =
+              error instanceof MattermostTransportError &&
+              Number.isInteger(error.status) &&
+              error.status! >= 100 &&
+              error.status! <= 599
+                ? error.status!
+                : 0;
+            const code =
+              status === 401
+                ? "HTTP_401"
+                : status === 403
+                  ? "HTTP_403"
+                  : status === 429
+                    ? "HTTP_429"
+                    : status
+                      ? "HTTP_OTHER"
+                      : error instanceof MattermostTransportError &&
+                          error.code === "MATTERMOST_TIMEOUT"
+                        ? "TIMEOUT"
+                        : error instanceof MattermostTransportError &&
+                            error.code === "MATTERMOST_NETWORK_ERROR"
+                          ? "NETWORK_ERROR"
+                          : error instanceof Error &&
+                              error.message === "DEV_MATTERMOST_RATE_LIMITED"
+                            ? "RATE_LIMITED"
+                            : error instanceof Error &&
+                                [
+                                  "PILOT_ACCESS_REVOKED",
+                                  "PILOT_EFFECT_FENCED",
+                                  "PILOT_WINDOW_CLOSED",
+                                  "PILOT_PIN_CONFLICT",
+                                  "PILOT_COHORT_DENIED",
+                                  "PILOT_PURPOSE_DENIED",
+                                ].includes(error.message)
+                              ? "GUARD_DENIED"
+                              : error instanceof Error &&
+                                  error.message === "CORPORATE_NOTIFICATION_AUTHORIZATION_DENIED"
+                                ? "AUTH_DENIED"
+                                : error instanceof Error &&
+                                    error.message === "MATTERMOST_PROVIDER_POST_ID_REQUIRED"
+                                  ? "RESPONSE_INVALID"
+                                  : "OTHER";
+            await logDevMattermostNotification(input.source, command, "POST_FAILED", code, status);
+          }
           // After dispatch the outcome is uncertain; recovery never sends a second POST.
-          if (!devMattermostEnabled(input.env ?? {}, command))
-            console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
+          if (!devDemo) console.error("CORPORATE_MATTERMOST_COMMAND_DEFERRED");
           return 0;
         }
       },
@@ -271,23 +337,7 @@ export function createCorporateMattermostWorkerSteps(
                 await lifecycle.settle(manager, command, "AMBIGUOUS", "LOOKUP_UNSUPPORTED"),
             );
             if (devMattermostEnabled(input.env ?? {}, current)) {
-              const intentId = current.source.notificationIntentId;
-              const payload = current.payload as Record<string, unknown>;
-              try {
-                const rendered = renderDevJiraNotification({
-                  env: input.env ?? {},
-                  workspaceId: current.workspaceId,
-                  projectId: current.projectId,
-                  target: current.target,
-                  variables: payload.variables,
-                });
-                if (typeof intentId === "string" && /^notification:[a-f0-9]{32}$/u.test(intentId))
-                  console.error(
-                    `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=${rendered.issueKey}`,
-                  );
-              } catch {
-                console.error("code=MATTERMOST_DELIVERY_AMBIGUOUS_DIAGNOSTIC_INVALID");
-              }
+              console.error("code=MATTERMOST_DELIVERY_AMBIGUOUS");
             }
             count++;
             continue;

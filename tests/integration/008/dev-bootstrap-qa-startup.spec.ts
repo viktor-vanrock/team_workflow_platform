@@ -220,6 +220,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(log).toHaveBeenCalledWith(
           "AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED",
         );
+        expect(log).toHaveBeenCalledWith("providers: mattermost=NOT_CONFIGURED");
         expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
         await app.close();
         app = undefined;
