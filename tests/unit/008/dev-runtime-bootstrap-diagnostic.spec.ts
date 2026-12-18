@@ -51,11 +51,8 @@ describe("runtime bootstrap step diagnostics", () => {
     expect(log).toHaveBeenLastCalledWith(
       "DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=SyntaxError",
     );
-    await expect(
-      devRuntimeBootstrapStep("QA_POLICIES", () => {
-        throw "secret";
-      }),
-    ).rejects.toBe("secret");
+    const rejectWithText = vi.fn().mockRejectedValue("secret");
+    await expect(devRuntimeBootstrapStep("QA_POLICIES", rejectWithText)).rejects.toBe("secret");
     expect(log).toHaveBeenLastCalledWith(
       "DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=OTHER errorClass=OTHER",
     );
