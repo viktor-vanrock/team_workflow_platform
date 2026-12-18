@@ -282,6 +282,15 @@ describe("corporate Jira worker steps", () => {
       vi.unstubAllEnvs();
     }
   });
+  it("adds only a validated draft suffix to a create failure", () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    logDevJiraCreateFailure("POST", new Error("private"), "83c76017-8e71-442d-912c-4b29104e1341");
+    expect(log.mock.calls[0]?.[0]).toContain("draftSuffix=104e1341");
+    expect(log.mock.calls[0]?.[0]).not.toContain("83c76017");
+    vi.unstubAllEnvs();
+  });
 
   it("classifies only safe error details without exposing messages or identifiers", () => {
     expect(safeJiraErrorDetails(new Error("CORPORATE_CONNECTOR_DENIED"))).toBe(

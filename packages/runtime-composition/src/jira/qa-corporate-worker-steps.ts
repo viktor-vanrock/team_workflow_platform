@@ -205,7 +205,11 @@ type JiraCreateFailureStage =
   | "READ_BACK"
   | "OTHER";
 
-export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: unknown): void {
+export function logDevJiraCreateFailure(
+  stage: JiraCreateFailureStage,
+  error: unknown,
+  draftId?: unknown,
+): void {
   if (!devJiraOnlyWorker({ component: "worker", env: process.env })) return;
   if (
     ![
@@ -253,8 +257,13 @@ export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: un
     const http = diagnostic?.http
       ? ` ${jiraHttpFields(diagnostic.http)}`
       : " responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false";
+    const suffix =
+      typeof draftId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId)
+        ? ` draftSuffix=${draftId.slice(-8).toLowerCase()}`
+        : "";
     console.info(
-      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}${sent}${http}`,
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}${sent}${http}${suffix}`,
     );
   } catch {
     return;
@@ -409,7 +418,7 @@ export function createQaJiraCorporateWorkerSteps(
                     failureStage = "PRE_POST_CHECK";
                   },
                   onCreateFailure: (error) => {
-                    logDevJiraCreateFailure(failureStage, error);
+                    logDevJiraCreateFailure(failureStage, error, command.source?.intakeDraftId);
                     createFailureLogged = true;
                   },
                   onCreateIdReceived: () => logStage("POST_ID_RECEIVED"),
@@ -494,7 +503,8 @@ export function createQaJiraCorporateWorkerSteps(
             logStage("MATERIALIZATION_SUCCEEDED");
             return 1;
           } catch (error) {
-            if (!createFailureLogged) logDevJiraCreateFailure(failureStage, error);
+            if (!createFailureLogged)
+              logDevJiraCreateFailure(failureStage, error, command.source?.intakeDraftId);
             const fenceRejected =
               error instanceof Error &&
               (error.message === "COMMAND_EXECUTION_FENCE_REJECTED" ||

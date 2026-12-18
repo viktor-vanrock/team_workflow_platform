@@ -42,6 +42,26 @@ worker_logs() {
         delete copy[best]
       }
     }
+    function createField(line, name, value) {
+      if (!match(line, "(^| )" name "=[A-Za-z0-9_]+")) return "UNKNOWN"
+      value = substr(line, RSTART, RLENGTH)
+      sub(/^.*=/, "", value)
+      return value
+    }
+    function countCreate(line, stage, category, detail, sent, response, suffix, key) {
+      stage = createField(line, "stage")
+      category = createField(line, "category")
+      detail = createField(line, "detail")
+      sent = createField(line, "post_sent")
+      response = createField(line, "responseReceived")
+      suffix = createField(line, "draftSuffix")
+      key = "stage=" stage " category=" category " detail=" detail " post_sent=" sent " responseReceived=" response
+      createCounts[key]++
+      if (sent == "true" && suffix != "UNKNOWN" && !(suffix in createDrafts)) {
+        createDrafts[suffix] = 1
+        print line
+      }
+    }
     BEGIN {
       httpFields = "responseReceived=(true|false) httpStatus=(0|[1-5][0-9][0-9]) bodyBytes=[0-9]+ reauthAfterResponse=(allowed|denied|not_reached) parsed=(ok|fail) hasId=(true|false)( detail=(DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER))?"
       split("PILOT_CONTEXT_REQUIRED PILOT_ACCESS_REVOKED PILOT_EFFECT_FENCED PILOT_WINDOW_CLOSED PILOT_PIN_CONFLICT PILOT_COHORT_DENIED PILOT_PURPOSE_DENIED PILOT_COMMAND_ADMISSION_CONFLICT PROJECT_EFFECT_SCOPE_DENIED PROJECT_EFFECTS_SUSPENDED PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT CORPORATE_JIRA_BINDING_REQUIRED CORPORATE_JIRA_CONFIGURATION_CONFLICT CORPORATE_JIRA_LEASE_REQUIRED COMMAND_EXECUTION_FENCE_REJECTED COMMAND_CONFIRMATION_STATE_CONFLICT COMMAND_OUTBOX_STATE_CONFLICT COMMAND_DELIVERY_STATE_CONFLICT JIRA_EFFECT_FENCE_REJECTED JIRA_EFFECT_LEASE_CONFLICT JIRA_EFFECT_STATE_CONFLICT JIRA_EFFECT_AMBIGUOUS JIRA_EFFECT_FAILED_FINAL JIRA_EFFECT_EXTERNAL_ID_CONFLICT JIRA_EFFECT_EXTERNAL_OBSERVATION_CONFLICT JIRA_EFFECT_CONFIRMATION_CONFLICT JIRA_DRAFT_CREATE_AMBIGUOUS DENIED CONFIRMED UNEXPECTED_FAILURE STARTUP_FAILED DEFERRED OTHER", reasonList, " ")
@@ -114,10 +134,10 @@ worker_logs() {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
       } else if (match($0, "DEV_JIRA_HTTP step=(CREATE|SEARCH|READ) " httpFields "([^0-9a-zA-Z_]|$)")) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
-      } else if (match($0, "DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])? detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS|DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)( post_sent=(true|false))? " httpFields "([^0-9a-zA-Z_]|$)")) {
-        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
+      } else if (match($0, "DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])? detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS|DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)( post_sent=(true|false))? " httpFields "( draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])?([^0-9a-zA-Z_]|$)")) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); countCreate(value)
       } else if (match($0, /DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?( detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS|DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)( post_sent=(true|false))?)?([^0-9a-zA-Z_]|$)/)) {
-        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
+        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); countCreate(value)
       } else if (match($0, /DEV_JIRA_CREATE code=POST_FAILED category=(TIMEOUT|NETWORK|HTTP|RESPONSE_PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?([^0-9a-zA-Z_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]( post_sent=(true|false))?([^0-9a-zA-Z]|$)/)) {
@@ -138,6 +158,7 @@ worker_logs() {
     END {
       if (!lines) print "[no log lines or logs unavailable]"
       if (redacted) printf "[redacted %d sensitive lines]\n", redacted
+      for (key in createCounts) printf "DEV_JIRA_CREATE code=CREATE_FAILED %s count=%d\n", key, createCounts[key]
       for (message in deferred) printf "%s count=%d last=%s\n", message, deferred[message], last[message]
       print "--- worker frequency (top 10 per category) ---"
       top("message", messages)

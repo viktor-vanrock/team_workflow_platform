@@ -50,7 +50,9 @@ case "$*" in
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
     echo 'DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
-    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
+    for attempt in 1 2; do
+      echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE draftSuffix=deadbeef extra=private-data'
+    done
     echo 'DEV_JIRA_HTTP step=PRIVATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
@@ -93,7 +95,7 @@ esac
     ).toHaveLength(2);
     expect(
       output.match(
-        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false/g,
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY post_sent=false responseReceived=UNKNOWN count=1/g,
       ),
     ).toHaveLength(2);
     for (const detail of [
@@ -108,12 +110,14 @@ esac
       "DENY_OTHER",
     ]) {
       expect(
-        output.match(new RegExp(`detail=${detail} errorClass=Error post_sent=false`, "g")),
+        output.match(
+          new RegExp(`detail=${detail} post_sent=false responseReceived=UNKNOWN count=1`, "g"),
+        ),
       ).toHaveLength(2);
     }
     expect(
       output.match(
-        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error/g,
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
       ),
     ).toHaveLength(2);
     expect(
@@ -125,10 +129,14 @@ esac
       2,
     );
     expect(
-      output.match(/DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503/g),
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP detail=UNKNOWN post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
+      ),
     ).toHaveLength(2);
     expect(
-      output.match(/DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER/g),
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER detail=UNKNOWN post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
+      ),
     ).toHaveLength(2);
     expect(output).not.toContain("PRIVATE_STAGE");
     expect(
@@ -139,7 +147,12 @@ esac
     expect(output).not.toContain("DEV_JIRA_HTTP step=PRIVATE");
     expect(
       output.match(
-        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE/g,
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE draftSuffix=deadbeef/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /stage=POST category=OTHER detail=DENY_GUARD_FENCE post_sent=true responseReceived=true count=2/g,
       ),
     ).toHaveLength(2);
     expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(2);
