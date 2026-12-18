@@ -14,6 +14,7 @@ import type { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts
 import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
+import { generateDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import type { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
@@ -34,7 +35,7 @@ export function generateDevBootstrapDeployment(
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   if (gitlab && (!jira || !devGitLabEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-  const jiraNetwork = gitlab ? generateDevGitLabNetworkPolicy(env, Boolean(mattermost)) : mattermost ? { kind: "NETWORK_POLICY" as const, ...generateDevMattermostNetworkPolicy(env) } : generateDevJiraNetworkPolicy(env);
+  const jiraNetwork = jira ? generateDevNetworkDeadlinePolicy(env, Boolean(mattermost), Boolean(gitlab)) : gitlab ? generateDevGitLabNetworkPolicy(env, Boolean(mattermost)) : mattermost ? { kind: "NETWORK_POLICY" as const, ...generateDevMattermostNetworkPolicy(env) } : generateDevJiraNetworkPolicy(env);
   const policies = [
     ...generateDevBootstrapPolicies(env).map((policy) =>
       policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,

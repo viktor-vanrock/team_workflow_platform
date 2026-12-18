@@ -29,13 +29,13 @@ describe("dev deployment Mattermost publication", () => {
       const mattermost = { ref: ref("qa-mattermost-binding"), document: { provider: "mattermost" }, validUntil: new Date(Date.now() + 3_600_000).toISOString() } as never;
       const previous = generateDevBootstrapDeployment(env, jira);
       expect(previous.deployment.connectorBindings.map((entry) => entry.provider)).toEqual(["jira"]);
-      expect(previous.deployment.networkPolicyRef.version).toBe(1);
+      expect(previous.deployment.networkPolicyRef.version).toBe(2);
       expect(previous.deployment.endpoints.some((entry) => entry.purpose === "mattermost")).toBe(false);
       expect(() => generateDevBootstrapDeployment(env, jira, mattermost)).toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
       const enabled = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" };
       const current = generateDevBootstrapDeployment(enabled, jira, mattermost);
       expect(current.deployment.connectorBindings.map((entry) => entry.provider)).toEqual(["jira", "mattermost"]);
-      expect(current.deployment.networkPolicyRef.version).toBe(2);
+      expect(current.deployment.networkPolicyRef.version).toBe(3);
       expect(current.deployment.endpoints).toContainEqual({ purpose: "mattermost", url: "https://mm.sberdevices.ru", allowedOrigin: "https://mm.sberdevices.ru" });
       const publication = current.policies.find((policy) => policy.kind === "NETWORK_POLICY")!;
       const network = new PinnedNetworkTransport({ ...publication.document, ref: publication.ref } as OutboundNetworkPolicy);

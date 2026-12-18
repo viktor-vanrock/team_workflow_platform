@@ -14,6 +14,10 @@ import { generateDevCorporateVaultConfig } from "../../../tools/deploy/dev-corpo
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import {
+  generateDevNetworkDeadlinePolicy,
+  publishDevNetworkDeadlinePolicy,
+} from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
+import {
   devJiraPublicationReady,
   publishDevJiraConfiguration,
 } from "../../../tools/deploy/dev-jira-publication.mts";
@@ -265,7 +269,22 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           );
           await seedDevPilotFixture(fixture.source, env, binding.integrationBindingRef);
           const deployment = await publishGeneratedDevRuntime(fixture.source, env, binding);
-          expect(deployment.networkPolicyRef).toEqual(ref);
+          expect(deployment.networkPolicyRef).toEqual(
+            generateDevNetworkDeadlinePolicy(env, false, false).ref,
+          );
+          const networkRevisionsBeforeRepeat = await fixture.source.query(
+            "SELECT version,content_hash,publication_hash FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2 ORDER BY version",
+            [workspaceId, ref.id],
+          );
+          expect(await publishGeneratedDevRuntime(fixture.source, env, binding)).toEqual(
+            deployment,
+          );
+          expect(
+            await fixture.source.query(
+              "SELECT version,content_hash,publication_hash FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2 ORDER BY version",
+              [workspaceId, ref.id],
+            ),
+          ).toEqual(networkRevisionsBeforeRepeat);
           expect(deployment.connectorBindings).toEqual([{ provider: "jira", ref: binding.ref }]);
           const references = new PublishedDeploymentReferences(fixture.source, deployment, 5000, {
             component: "api",
@@ -388,11 +407,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(await snapshot()).toEqual(publicationAudits);
           const records = async () =>
             await fixture.source.query(
-              "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2",
+              "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2 ORDER BY version",
               [workspaceId, ref.id],
             );
           const before = await records();
-          expect(before).toHaveLength(1);
+          expect(before).toHaveLength(2);
           expect(before[0].semantic_body.document.endpoints).toEqual(
             expect.arrayContaining([
               expect.objectContaining({
@@ -405,17 +424,20 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               }),
             ]),
           );
-          expect(await publishDevJiraNetworkPolicy(fixture.source, env)).toEqual(ref);
-          expect(await records()).toEqual(before);
           const audits = await fixture.source.query(
             "SELECT actor,attributes FROM audit_events WHERE workspace_id=$1 AND action='runtime-config.bootstrap' AND attributes->>'kind'='NETWORK_POLICY'",
             [workspaceId],
           );
-          expect(audits).toHaveLength(1);
-          expect(audits[0]).toMatchObject({
-            actor: { kind: "SERVICE", serviceKey: "dev-runtime-bootstrap" },
-            attributes: { kind: "NETWORK_POLICY", ref },
-          });
+          expect(audits).toHaveLength(2);
+          expect(audits).toContainEqual(
+            expect.objectContaining({
+              actor: expect.objectContaining({
+                kind: "SERVICE",
+                serviceKey: "dev-runtime-bootstrap",
+              }),
+              attributes: { kind: "NETWORK_POLICY", ref },
+            }),
+          );
           await expect(
             publishDevJiraNetworkPolicy(fixture.source, {
               ...env,
@@ -447,6 +469,44 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             }),
           ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_VAULT_CIDRS_REQUIRED");
           expect(await records()).toEqual(before);
+          const upgraded = await publishDevNetworkDeadlinePolicy(fixture.source, env, false, false);
+          expect(upgraded.version).toBe(2);
+          const revisions = await records();
+          expect(revisions).toHaveLength(2);
+          expect(revisions).toEqual(before);
+          expect(revisions[1].semantic_body.document).toEqual({
+            ...before[0].semantic_body.document,
+            deadlineMs: 25_000,
+          });
+          expect(await publishDevNetworkDeadlinePolicy(fixture.source, env, false, false)).toEqual(
+            upgraded,
+          );
+          expect(await records()).toEqual(revisions);
+          await expect(
+            publishDevNetworkDeadlinePolicy(
+              fixture.source,
+              { ...env, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.2/32" },
+              false,
+              false,
+            ),
+          ).rejects.toThrow("DEV_JIRA_NETWORK_POLICY_CONFLICT");
+          await expect(
+            publishDevNetworkDeadlinePolicy(
+              fixture.source,
+              { ...env, AWP_ENVIRONMENT: "PROD" },
+              false,
+              false,
+            ),
+          ).rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+          expect(await records()).toEqual(revisions);
+          const mattermostEnv = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" };
+          const mattermostUpgrade = await publishDevNetworkDeadlinePolicy(fixture.source, mattermostEnv, true, false);
+          expect(mattermostUpgrade.version).toBe(3);
+          const withMattermost = await records();
+          expect(withMattermost.slice(0, 2)).toEqual(revisions);
+          expect(withMattermost[2].semantic_body.document.deadlineMs).toBe(25_000);
+          expect(await publishDevNetworkDeadlinePolicy(fixture.source, mattermostEnv, true, false)).toEqual(mattermostUpgrade);
+          expect(await records()).toEqual(withMattermost);
         } finally {
           rmSync(directory, { recursive: true, force: true });
           await stopUs3DatabaseFixture(fixture);

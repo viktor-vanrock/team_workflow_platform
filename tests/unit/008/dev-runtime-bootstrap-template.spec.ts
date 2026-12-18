@@ -5,12 +5,21 @@ import { join } from "node:path";
 import { Ajv } from "ajv/dist/ajv.js";
 import { describe, expect, it } from "vitest";
 
-import { pilotContentHash, validateInputPackage008 } from "../../../packages/platform-core/src/index.ts";
+import {
+  pilotContentHash,
+  validateInputPackage008,
+} from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
-import { devBootstrapJiraEndpoint, devBootstrapVaultEndpoint, readDevBootstrapSsoCidrs, readDevBootstrapVaultCidrs } from "../../../tools/deploy/dev-bootstrap-network.mts";
+import {
+  devBootstrapJiraEndpoint,
+  devBootstrapVaultEndpoint,
+  readDevBootstrapSsoCidrs,
+  readDevBootstrapVaultCidrs,
+} from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
+import { generateDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
@@ -21,15 +30,41 @@ describe("dev runtime bootstrap template", () => {
     expect(endpoint.routes).toEqual([
       { path: "/", match: "EXACT", methods: ["GET"], queryKeys: [] },
       { path: "/rest/api/2/project/RNDB2C", match: "EXACT", methods: ["GET"], queryKeys: [] },
-      { path: "/rest/api/2/mypermissions", match: "EXACT", methods: ["GET"], queryKeys: ["projectKey", "permissions"] },
-      { path: "/rest/api/2/search", match: "EXACT", methods: ["GET"], queryKeys: ["jql", "fields", "maxResults", "startAt"] },
+      {
+        path: "/rest/api/2/mypermissions",
+        match: "EXACT",
+        methods: ["GET"],
+        queryKeys: ["projectKey", "permissions"],
+      },
+      {
+        path: "/rest/api/2/search",
+        match: "EXACT",
+        methods: ["GET"],
+        queryKeys: ["jql", "fields", "maxResults", "startAt"],
+      },
       { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
-      { path: "/rest/api/2/issue/", match: "PREFIX", methods: ["GET"], queryKeys: ["fields", "expand"] },
+      {
+        path: "/rest/api/2/issue/",
+        match: "PREFIX",
+        methods: ["GET"],
+        queryKeys: ["fields", "expand"],
+      },
     ]);
   });
   it("authorizes only the exact Jira root startup route in addition to the probe routes", async () => {
     const endpoint = devBootstrapJiraEndpoint();
-    const network = new PinnedNetworkTransport({ ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] }, { resolve: async () => ["10.135.255.197"] });
+    const network = new PinnedNetworkTransport(
+      {
+        ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` },
+        mode: "CORPORATE",
+        validUntil: new Date(Date.now() + 600_000).toISOString(),
+        deadlineMs: 5000,
+        maximumRequestBytes: 65536,
+        maximumResponseBytes: 65536,
+        endpoints: [endpoint],
+      },
+      { resolve: async () => ["10.135.255.197"] },
+    );
     expect(await network.authorizeEndpoint(endpoint.origin, "GET")).toBe(true);
     expect(await network.authorizeEndpoint(endpoint.origin, "POST")).toBe(false);
     expect(await network.authorizeEndpoint(`${endpoint.origin}/other`, "GET")).toBe(false);
@@ -62,8 +97,18 @@ describe("dev runtime bootstrap template", () => {
     );
   });
   it("enforces the Vault address, routes and TLS through network policy", async () => {
-    const endpoint = devBootstrapVaultEndpoint({ AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" });
-    const policy = { ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` }, mode: "CORPORATE", validUntil: new Date(Date.now() + 600_000).toISOString(), deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [endpoint] } as const;
+    const endpoint = devBootstrapVaultEndpoint({
+      AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
+    });
+    const policy = {
+      ref: { id: "qa-jira-network", version: 1, contentHash: `sha256:${"a".repeat(64)}` },
+      mode: "CORPORATE",
+      validUntil: new Date(Date.now() + 600_000).toISOString(),
+      deadlineMs: 5000,
+      maximumRequestBytes: 65536,
+      maximumResponseBytes: 65536,
+      endpoints: [endpoint],
+    } as const;
     const allowed = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.143"] });
     const denied = new PinnedNetworkTransport(policy, { resolve: async () => ["172.18.0.144"] });
     const login = `${endpoint.origin}/v1/auth/advosd/login`;
@@ -72,13 +117,19 @@ describe("dev runtime bootstrap template", () => {
     expect(await allowed.authorizeEndpoint(login, "GET")).toBe(false);
     expect(await allowed.authorizeEndpoint(`${endpoint.origin}/v1/other`, "GET")).toBe(false);
     expect(allowed.agentOptionsForOrigin(endpoint.origin).rejectUnauthorized).toBe(true);
-    expect(allowed.agentOptionsForOrigin(endpoint.origin).checkServerIdentity).toBeTypeOf("function");
+    expect(allowed.agentOptionsForOrigin(endpoint.origin).checkServerIdentity).toBeTypeOf(
+      "function",
+    );
   });
   it("requires an explicit valid runtime image digest", () => {
     for (const value of [undefined, "", "  "])
-      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED");
+      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow(
+        "DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_REQUIRED",
+      );
     for (const value of ["<no value>", "sha256:abc", `sha256:${"A".repeat(64)}`])
-      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow("DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_INVALID");
+      expect(() => readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: value })).toThrow(
+        "DEV_RUNTIME_BOOTSTRAP_IMAGE_DIGEST_INVALID",
+      );
     const digest = `sha256:${"a".repeat(64)}`;
     expect(readDevBootstrapImageDigest({ AWP_RUNTIME_IMAGE_DIGEST: digest })).toBe(digest);
   });
@@ -106,23 +157,73 @@ describe("dev runtime bootstrap template", () => {
     try {
       writeFileSync(path, JSON.stringify(workspace));
       const policies = generateDevBootstrapPolicies(env);
+      const jiraEnv = { ...env, AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" };
+      const jira = generateDevNetworkDeadlinePolicy(jiraEnv, false, false);
+      expect(jira.previous.document).toMatchObject({ deadlineMs: 5000 });
+      expect(jira.document).toEqual({ ...jira.previous.document, deadlineMs: 25_000 });
+      expect(
+        () => new PinnedNetworkTransport({ ...jira.document, ref: jira.ref } as never),
+      ).not.toThrow();
+      expect(() =>
+        generateDevNetworkDeadlinePolicy({ ...jiraEnv, AWP_ENVIRONMENT: undefined }, false, false),
+      ).toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+      expect(() =>
+        generateDevNetworkDeadlinePolicy(
+          { ...jiraEnv, AWP_SUPERADMIN_ENVIRONMENT: undefined },
+          false,
+          false,
+        ),
+      ).toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
       expect(policies.map((policy) => policy.kind)).toEqual([
-        "INPUT_PACKAGE", "SECRET_RESOLVER_POLICY", "SIGNING_POLICY", "TELEMETRY_POLICY",
-        "NETWORK_POLICY", "ARTIFACT_POLICY", "MODEL_POLICY", "RECOVERY_POLICY",
+        "INPUT_PACKAGE",
+        "SECRET_RESOLVER_POLICY",
+        "SIGNING_POLICY",
+        "TELEMETRY_POLICY",
+        "NETWORK_POLICY",
+        "ARTIFACT_POLICY",
+        "MODEL_POLICY",
+        "RECOVERY_POLICY",
       ]);
       expect(generateDevBootstrapPolicies(env)).toEqual(policies);
       const previousDocuments = [
-        { schemaVersion: 1, id: "qa-input-package", version: 1, profile: "integration", scope: { workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c", projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"] }, status: "NOT_REVIEWED_DEV" },
+        {
+          schemaVersion: 1,
+          id: "qa-input-package",
+          version: 1,
+          profile: "integration",
+          scope: {
+            workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+            projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"],
+          },
+          status: "NOT_REVIEWED_DEV",
+        },
         { status: "NOT_CONFIGURED" },
         { status: "NOT_CONFIGURED" },
         { mode: "CORPORATE", export: "DISABLED_DEV" },
-        { mode: "CORPORATE", validUntil, deadlineMs: 5000, maximumRequestBytes: 65536, maximumResponseBytes: 65536, endpoints: [{ origin: "https://sso.sberdevices.ru", addressRanges: ["192.0.2.1/32", "192.0.2.2/32"], routes: [{ path: "/realms/sberdevices", match: "EXACT", methods: ["GET"], queryKeys: [] }] }] },
+        {
+          mode: "CORPORATE",
+          validUntil,
+          deadlineMs: 5000,
+          maximumRequestBytes: 65536,
+          maximumResponseBytes: 65536,
+          endpoints: [
+            {
+              origin: "https://sso.sberdevices.ru",
+              addressRanges: ["192.0.2.1/32", "192.0.2.2/32"],
+              routes: [
+                { path: "/realms/sberdevices", match: "EXACT", methods: ["GET"], queryKeys: [] },
+              ],
+            },
+          ],
+        },
         { status: "NOT_CONFIGURED" },
         { status: "NOT_CONFIGURED" },
         { status: "NOT_CONFIGURED" },
       ];
       expect(policies.map((policy) => policy.document)).toEqual(previousDocuments);
-      expect(policies.map((policy) => policy.ref.contentHash)).toEqual(previousDocuments.map(pilotContentHash));
+      expect(policies.map((policy) => policy.ref.contentHash)).toEqual(
+        previousDocuments.map(pilotContentHash),
+      );
       expect(new Set(policies.map((policy) => policy.ref.id)).size).toBe(8);
       for (const policy of policies) {
         expect(policy.ref.version).toBe(1);
@@ -139,29 +240,58 @@ describe("dev runtime bootstrap template", () => {
       });
       expect(validateInputPackage008(policies[0]!.document, "N2").status).not.toBe("PASS");
       expect(policies.find((policy) => policy.kind === "TELEMETRY_POLICY")?.document).toEqual({
-        mode: "CORPORATE", export: "DISABLED_DEV",
+        mode: "CORPORATE",
+        export: "DISABLED_DEV",
       });
-      expect(policies.find((policy) => policy.kind === "SIGNING_POLICY")?.document).toEqual({ status: "NOT_CONFIGURED" });
+      expect(policies.find((policy) => policy.kind === "SIGNING_POLICY")?.document).toEqual({
+        status: "NOT_CONFIGURED",
+      });
       const network = policies.find((policy) => policy.kind === "NETWORK_POLICY")!;
-      expect(network.document.endpoints).toEqual([{
-        origin: "https://sso.sberdevices.ru",
-        addressRanges: ["192.0.2.1/32", "192.0.2.2/32"],
-        routes: [{ path: "/realms/sberdevices", match: "EXACT", methods: ["GET"], queryKeys: [] }],
-      }]);
-      expect(() => new PinnedNetworkTransport({ ...network.document, ref: network.ref } as never)).not.toThrow();
+      expect(network.document.endpoints).toEqual([
+        {
+          origin: "https://sso.sberdevices.ru",
+          addressRanges: ["192.0.2.1/32", "192.0.2.2/32"],
+          routes: [
+            { path: "/realms/sberdevices", match: "EXACT", methods: ["GET"], queryKeys: [] },
+          ],
+        },
+      ]);
+      expect(
+        () => new PinnedNetworkTransport({ ...network.document, ref: network.ref } as never),
+      ).not.toThrow();
       for (const patch of [
         { AWP_ENVIRONMENT: "PLATFORM_PROD" },
         { AWP_SUPERADMIN_ENVIRONMENT: "prod" },
         { AWP_QA_WITHOUT_PROVIDERS_DEV: "false" },
       ])
-        expect(() => generateDevBootstrapPolicies({ ...env, ...patch })).toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-      expect(() => generateDevBootstrapPolicies({ ...env, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "" })).toThrow("DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED");
+        expect(() => generateDevBootstrapPolicies({ ...env, ...patch })).toThrow(
+          "DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED",
+        );
+      expect(() =>
+        generateDevBootstrapPolicies({ ...env, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "" }),
+      ).toThrow("DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED");
       for (const delta of [-1000, 0, 299_000]) {
-        writeFileSync(path, JSON.stringify({ ...workspace, network: { ...workspace.network, validUntil: new Date(Date.now() + delta).toISOString() } }));
-        expect(() => generateDevBootstrapPolicies(env)).toThrow("DEV_RUNTIME_BOOTSTRAP_NETWORK_EXPIRY_TOO_SOON");
+        writeFileSync(
+          path,
+          JSON.stringify({
+            ...workspace,
+            network: {
+              ...workspace.network,
+              validUntil: new Date(Date.now() + delta).toISOString(),
+            },
+          }),
+        );
+        expect(() => generateDevBootstrapPolicies(env)).toThrow(
+          "DEV_RUNTIME_BOOTSTRAP_NETWORK_EXPIRY_TOO_SOON",
+        );
       }
-      writeFileSync(path, JSON.stringify({ ...workspace, network: { ...workspace.network, validUntil: "invalid" } }));
-      expect(() => generateDevBootstrapPolicies(env)).toThrow("DEV_RUNTIME_BOOTSTRAP_NETWORK_EXPIRY_INVALID");
+      writeFileSync(
+        path,
+        JSON.stringify({ ...workspace, network: { ...workspace.network, validUntil: "invalid" } }),
+      );
+      expect(() => generateDevBootstrapPolicies(env)).toThrow(
+        "DEV_RUNTIME_BOOTSTRAP_NETWORK_EXPIRY_INVALID",
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -182,10 +312,13 @@ describe("dev runtime bootstrap template", () => {
     };
     try {
       writeFileSync(path, JSON.stringify(config));
-      expect(readDevBootstrapWorkspace({ AWP_WORKSPACE_CONFIG_PATH: path }).session.policyRef).toEqual(
-        ref,
+      expect(
+        readDevBootstrapWorkspace({ AWP_WORKSPACE_CONFIG_PATH: path }).session.policyRef,
+      ).toEqual(ref);
+      writeFileSync(
+        path,
+        JSON.stringify({ ...config, session: { ...config.session, policyRef: {} } }),
       );
-      writeFileSync(path, JSON.stringify({ ...config, session: { ...config.session, policyRef: {} } }));
       expect(() => readDevBootstrapWorkspace({ AWP_WORKSPACE_CONFIG_PATH: path })).toThrow(
         "DEV_RUNTIME_BOOTSTRAP_WORKSPACE_CONFIG_INVALID",
       );
@@ -197,9 +330,7 @@ describe("dev runtime bootstrap template", () => {
     }
   });
   it("requires explicit valid SSO CIDRs for the generated dev bootstrap", () => {
-    expect(() => readDevBootstrapSsoCidrs({})).toThrow(
-      "DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED",
-    );
+    expect(() => readDevBootstrapSsoCidrs({})).toThrow("DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED");
     expect(() => readDevBootstrapSsoCidrs({ AWP_DEV_BOOTSTRAP_SSO_CIDRS: "  " })).toThrow(
       "DEV_RUNTIME_BOOTSTRAP_SSO_CIDRS_REQUIRED",
     );

@@ -14,6 +14,7 @@ import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-
 import { generateDevMattermostConfiguration } from "./dev-mattermost-configuration.mts";
 import { generateDevMattermostMembershipEvidence } from "./dev-mattermost-membership-evidence.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
+import { generateDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 
 type Ref = Readonly<{ id: string; version: number; contentHash: `sha256:${string}` }>;
 
@@ -47,10 +48,13 @@ export async function publishDevMattermostConfiguration(
     )) as unknown[];
     if (projects.length !== 1) throw new Error("DEV_MATTERMOST_PUBLICATION_PROJECT_REQUIRED");
     const repository = new RuntimeConfigurationRepository();
+    const upgradedNetwork = generateDevNetworkDeadlinePolicy(env, true, false);
+    const networkHeads = (await manager.query("SELECT current_version,current_hash FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2", [scope.workspaceId, network.ref.id])) as { current_version: number; current_hash: string }[];
+    const networkRef = networkHeads.length === 1 && networkHeads[0]!.current_version === upgradedNetwork.ref.version && networkHeads[0]!.current_hash === upgradedNetwork.ref.contentHash ? upgradedNetwork.ref : network.ref;
     const publishedNetwork = await repository.current(
       manager,
       scope,
-      network.ref,
+      networkRef,
       "NETWORK_POLICY",
     );
     if (
@@ -58,7 +62,7 @@ export async function publishDevMattermostConfiguration(
       publishedNetwork.validUntil !== network.validUntil ||
       publishedNetwork.projectIds.length !== 1 ||
       publishedNetwork.projectIds[0] !== scope.projectId ||
-      pilotContentHash(publishedNetwork.document) !== network.ref.contentHash
+      pilotContentHash(publishedNetwork.document) !== networkRef.contentHash
     )
       throw new Error("DEV_MATTERMOST_PUBLICATION_NETWORK_INVALID");
     const evidence = await repository.current(manager, scope, evidenceRef, "INPUT_PACKAGE");

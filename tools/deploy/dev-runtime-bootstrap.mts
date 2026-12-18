@@ -36,6 +36,7 @@ import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
+import { generateDevNetworkDeadlinePolicy, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
@@ -435,10 +436,21 @@ export async function publishDevRuntimeBundle(
           ),
         };
         const legacyPolicies = [
+          ...(expectedPolicy.connectorBindings.some((entry) => entry.provider === "jira")
+            ? [{ ...withoutJira, networkPolicyRef: generateDevNetworkDeadlinePolicy(env,
+                expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"),
+                expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")).previous.ref },
+              { ...expectedPolicy, networkPolicyRef: generateDevNetworkDeadlinePolicy(env,
+                expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"),
+                expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")).previous.ref }]
+            : []),
           withoutJira,
           ...(legacyNetwork ? [{ ...withoutJira, networkPolicyRef: legacyNetwork.ref }] : []),
           ...(devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! })
             ? [{ ...expectedPolicy, connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "mattermost"),
+              endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
+              networkPolicyRef: generateDevNetworkDeadlinePolicy(env, false, false).ref },
+              { ...expectedPolicy, connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "mattermost"),
               endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
               networkPolicyRef: generateDevJiraNetworkPolicy(env).ref },
               { ...withoutJira, endpoints: withoutJira.endpoints.filter((endpoint) => endpoint.purpose !== "mattermost"),
@@ -451,7 +463,12 @@ export async function publishDevRuntimeBundle(
               connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "gitlab"),
               endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "gitlab"),
               networkPolicyRef: expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost")
-                ? generateDevMattermostNetworkPolicy(env).ref : generateDevJiraNetworkPolicy(env).ref }] : []),
+                ? generateDevMattermostNetworkPolicy(env).ref : generateDevJiraNetworkPolicy(env).ref },
+              { ...expectedPolicy,
+                connectorBindings: expectedPolicy.connectorBindings.filter((entry) => entry.provider !== "gitlab"),
+                endpoints: expectedPolicy.endpoints.filter((endpoint) => endpoint.purpose !== "gitlab"),
+                networkPolicyRef: generateDevNetworkDeadlinePolicy(env,
+                  expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"), false).ref }] : []),
         ];
         if (
           !samePolicy &&
@@ -527,6 +544,7 @@ export async function publishGeneratedDevRuntime(
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
   gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
 ) {
+  if (jira) await publishDevNetworkDeadlinePolicy(source, env, Boolean(mattermost), Boolean(gitlab));
   const {
     deployment: requestedDeployment,
     policies,
@@ -642,8 +660,16 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       stage = "PUBLISH_JIRA_NETWORK";
       const scope = { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId, channelId: devMattermostChannelId };
       const enableMattermost = devMattermostEnabled(process.env, scope);
-      if (enableMattermost) await publishDevMattermostNetworkChain(source, process.env);
-      else await publishDevJiraNetworkPolicy(source, process.env);
+      const selected = generateDevNetworkDeadlinePolicy(process.env, enableMattermost, false);
+      const currentNetwork = (await source.query("SELECT current_version,current_hash FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2", [devBootstrapWorkspaceId, selected.ref.id])) as { current_version: number; current_hash: string }[];
+      const jiraOnly = generateDevNetworkDeadlinePolicy(process.env, false, false);
+      const currentIsSelected = currentNetwork[0]?.current_version === selected.ref.version && currentNetwork[0]?.current_hash === selected.ref.contentHash;
+      const currentIsJiraOnly = currentNetwork[0]?.current_version === jiraOnly.ref.version && currentNetwork[0]?.current_hash === jiraOnly.ref.contentHash;
+      if (enableMattermost && currentIsJiraOnly) await publishDevNetworkDeadlinePolicy(source, process.env, true, false);
+      else if (!currentIsSelected && !currentIsJiraOnly) {
+        if (enableMattermost) await publishDevMattermostNetworkChain(source, process.env);
+        else await publishDevJiraNetworkPolicy(source, process.env);
+      }
       stage = "PUBLISH_JIRA_CONFIGURATION";
       const refs = await publishDevJiraConfiguration(source, process.env);
       stage = "PUBLISH_JIRA_BINDING";
