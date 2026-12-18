@@ -10,6 +10,8 @@ import {
   freezePilotValue,
 } from "@awp/platform-core";
 
+import { recordJiraDeny, recordJiraPostSent } from "./dev-jira-diagnostic.ts";
+
 export interface OutboundNetworkPolicy {
   readonly ref: ExactRevisionRef;
   readonly mode: "CORPORATE" | "LOCAL_FIXTURE";
@@ -403,7 +405,21 @@ export class PinnedNetworkTransport {
                 });
               },
             );
-            request.once("error", () => deny(signal.aborted ? "TIMEOUT" : "NETWORK"));
+            request.once("finish", () => recordJiraPostSent(method, url.pathname));
+            request.once("error", (error: NodeJS.ErrnoException) => {
+              if (
+                error.code &&
+                [
+                  "CERT_HAS_EXPIRED",
+                  "CERT_NOT_YET_VALID",
+                  "DEPTH_ZERO_SELF_SIGNED_CERT",
+                  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+                  "ERR_TLS_CERT_ALTNAME_INVALID",
+                ].includes(error.code)
+              )
+                recordJiraDeny("DENY_TLS");
+              deny(signal.aborted ? "TIMEOUT" : "NETWORK");
+            });
             request.end(body);
           }),
           signal,

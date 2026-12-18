@@ -28,6 +28,11 @@ import type { RuntimeEnvironment } from "../config/environment.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
+import {
+  jiraDiagnostic,
+  resetJiraDiagnostic,
+  withDevJiraDiagnostic,
+} from "../pilot/dev-jira-diagnostic.ts";
 import { NetworkRequestError } from "../pilot/network-policy.ts";
 import type { CorporateWorkerCommandContext } from "../pilot/worker-command-context.ts";
 import { qaUs1OperationalRoute } from "../qa/operational-composition.ts";
@@ -152,7 +157,7 @@ export function safeJiraErrorDetails(error: unknown): string {
       ].includes(error.code)
     )
       detail = "TLS";
-    return `detail=${detail} errorClass=${errorClass}`;
+    return `detail=${jiraDiagnostic()?.detail ?? detail} errorClass=${errorClass}`;
   } catch {
     return "detail=UNKNOWN errorClass=OTHER";
   }
@@ -179,7 +184,14 @@ export function logDevJiraCreateStage(draftId: unknown, code: string): void {
     ]).has(code)
   )
     return;
-  console.info(`DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}`);
+  const diagnostic = jiraDiagnostic();
+  const sent =
+    diagnostic && (code === "POST_ID_RECEIVED" || code === "POST_ID_RECORDED")
+      ? ` post_sent=${diagnostic.postSent}`
+      : "";
+  console.info(
+    `DEV_JIRA_CREATE code=${code} draftSuffix=${draftId.slice(-8).toLowerCase()}${sent}`,
+  );
 }
 
 type JiraCreateFailureStage =
@@ -234,8 +246,10 @@ export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: un
     category = "PARSE";
   }
   try {
+    const diagnostic = jiraDiagnostic();
+    const sent = diagnostic ? ` post_sent=${diagnostic.postSent}` : "";
     console.info(
-      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}`,
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}${sent}`,
     );
   } catch {
     return;
@@ -321,176 +335,179 @@ export function createQaJiraCorporateWorkerSteps(
       },
     }),
     commands: Object.freeze({
-      run: async () => {
-        const scope = pending.shift();
-        if (!scope) return 0;
-        const command = await delivery.load(scope);
-        if (!command) throw new Error("CORPORATE_JIRA_COMMAND_NOT_FOUND");
-        let stage: "OTHER" | "RECORD_CREATED" | "READ_BACK" | "MATERIALIZATION" = "OTHER";
-        let failureStage: JiraCreateFailureStage = "OTHER";
-        let createFailureLogged = false;
-        let leaseExpiresAt: Date | undefined;
-        const logStage = (code: string) =>
-          logDevJiraCreateStage(command.source.intakeDraftId, code);
-        try {
-          await input.commands.guard.assertCommandAllowed(command);
-          const grant = bindingFor(command);
-          const pins = await resolveAndPinQaJiraCommand(input.source, command, input.environment);
-          if (
-            pins.connectionRef.id !== grant.binding.connectionRef.id ||
-            pins.connectionRef.version !== grant.binding.connectionRef.version
-          )
-            throw new Error("CORPORATE_JIRA_CONFIGURATION_CONFLICT");
-          const gate = await revalidateQaJiraRequestCreateEffect(input.source, command, pins);
-          const dispatched = await delivery.markDispatched(scope, gate.evaluatedAt, 30_000, gate);
-          if (!dispatched.executionLeaseExpiresAt) throw new Error("CORPORATE_JIRA_LEASE_REQUIRED");
-          leaseExpiresAt = dispatched.executionLeaseExpiresAt;
-          await effects.ensure({
-            id: stableUuid(`jira-effect:${dispatched.effectIdempotencyKey}`),
-            commandId: dispatched.id,
-            effectId: dispatched.effectIdempotencyKey,
-            connectionRef: pins.connectionRef,
-            profileRef: pins.profileRef,
-            operation: dispatched.capability.operation,
-            targetHash: dispatched.targetHash,
-            payloadHash: dispatched.payloadHash,
-            marker: dispatched.effectIdempotencyKey,
-            now: gate.evaluatedAt,
-          });
-          const claim = await effects.claim(
-            dispatched.effectIdempotencyKey,
-            `${owner}:${dispatched.attemptCount}`,
-            new Date(),
-            dispatched.executionLeaseExpiresAt,
-          );
-          const transport = input.factories.jiraTransport(grant.binding.ref.id);
-          const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
-            awpProjectId: command.projectId,
-            port: new PersistentJiraRequestCreatePort(
-              createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId, (phase) => {
-                failureStage = phase === "REQUEST" ? "POST" : "POST_PARSE";
-              }),
-              effects,
-              claim,
-              {
-                ambiguousOnCreateFailure: devJiraOnlyWorker({
-                  component: "worker",
-                  env: process.env,
-                }),
-                onCreateStart: () => {
-                  failureStage = "PRE_POST_CHECK";
-                },
-                onCreateFailure: (error) => {
-                  logDevJiraCreateFailure(failureStage, error);
-                  createFailureLogged = true;
-                },
-                onCreateIdReceived: () => logStage("POST_ID_RECEIVED"),
-                onCreateIdRecorded: () => logStage("POST_ID_RECORDED"),
-                onCreated: () => {
-                  logStage("JIRA_CREATED");
-                  stage = "RECORD_CREATED";
-                  failureStage = "POST_RECORD";
-                },
-                onScopeOrSubEffect: () => {
-                  failureStage = "SCOPE_OR_SUBEFFECT";
-                },
-                onObserve: () => {
-                  stage = "READ_BACK";
-                  failureStage = "READ_BACK";
-                  logStage("READ_BACK_STARTED");
-                },
-              },
-            ),
-            receipts: new PersistentJiraRequestSubEffectStore(effects, claim),
-          });
-          const context: ConnectorRuntimeContext = {
-            scope: {
-              kind: "PROJECT",
-              workspaceId: command.workspaceId,
-              projectId: command.projectId,
-            },
-            actor: {
-              kind: "SERVICE",
-              principalId: grant.binding.servicePrincipalId,
-              serviceKey: grant.serviceIdentity.serviceKey,
-            },
-            correlationId: command.correlationId,
-            causationId: command.causationId,
-            effectIdempotencyKey: command.effectIdempotencyKey,
-            profileRef: command.profileRef,
-            classification: defaultClassificationCatalog.reference(command.dataClassificationKey),
-            signal: new AbortController().signal,
-          };
-          const result = await input.commands.run(
-            dispatched,
-            async () =>
-              await broker[qaUs1OperationalRoute].invoke(
-                context,
-                dispatched.target as OperationalWorkItemTarget,
-                dispatched.payload as OperationalRequestCreateInput,
-              ),
-          );
-          if ((stage as string) !== "READ_BACK") {
-            stage = "READ_BACK";
-            failureStage = "READ_BACK";
-            logStage("READ_BACK_STARTED");
-          }
-          const observation = await input.createObservation.read(
-            dispatched,
-            pins,
-            result as QaOperationalRequestCreateResult,
-          );
-          logStage("READ_BACK_SUCCEEDED");
-          stage = "MATERIALIZATION";
-          failureStage = "OTHER";
-          logStage("MATERIALIZATION_STARTED");
-          await delivery.confirmWith(
-            scope,
-            result,
-            new Date(),
-            async (manager, current) =>
-              await materializeQaJiraRequestConfirmation(
-                input.source,
-                manager,
-                current,
-                result as QaOperationalRequestCreateResult,
-                pins,
-                observation,
-                createUnresolvedCorporateQaResponseChannels(),
-              ),
-            {
-              attemptCount: dispatched.attemptCount,
-              leaseExpiresAt: dispatched.executionLeaseExpiresAt,
-            },
-          );
-          logStage("MATERIALIZATION_SUCCEEDED");
-          return 1;
-        } catch (error) {
-          if (!createFailureLogged) logDevJiraCreateFailure(failureStage, error);
-          const fenceRejected =
-            error instanceof Error &&
-            (error.message === "COMMAND_EXECUTION_FENCE_REJECTED" ||
-              error.message === "JIRA_EFFECT_FENCE_REJECTED");
-          if (fenceRejected)
-            logStage(
-              leaseExpiresAt && leaseExpiresAt.getTime() <= Date.now()
-                ? "LEASE_EXPIRED"
-                : "FENCE_REJECTED",
+      run: async () =>
+        withDevJiraDiagnostic(async () => {
+          const scope = pending.shift();
+          if (!scope) return 0;
+          const command = await delivery.load(scope);
+          if (!command) throw new Error("CORPORATE_JIRA_COMMAND_NOT_FOUND");
+          let stage: "OTHER" | "RECORD_CREATED" | "READ_BACK" | "MATERIALIZATION" = "OTHER";
+          let failureStage: JiraCreateFailureStage = "OTHER";
+          let createFailureLogged = false;
+          let leaseExpiresAt: Date | undefined;
+          const logStage = (code: string) =>
+            logDevJiraCreateStage(command.source.intakeDraftId, code);
+          try {
+            await input.commands.guard.assertCommandAllowed(command);
+            const grant = bindingFor(command);
+            const pins = await resolveAndPinQaJiraCommand(input.source, command, input.environment);
+            if (
+              pins.connectionRef.id !== grant.binding.connectionRef.id ||
+              pins.connectionRef.version !== grant.binding.connectionRef.version
+            )
+              throw new Error("CORPORATE_JIRA_CONFIGURATION_CONFLICT");
+            const gate = await revalidateQaJiraRequestCreateEffect(input.source, command, pins);
+            const dispatched = await delivery.markDispatched(scope, gate.evaluatedAt, 30_000, gate);
+            if (!dispatched.executionLeaseExpiresAt)
+              throw new Error("CORPORATE_JIRA_LEASE_REQUIRED");
+            leaseExpiresAt = dispatched.executionLeaseExpiresAt;
+            await effects.ensure({
+              id: stableUuid(`jira-effect:${dispatched.effectIdempotencyKey}`),
+              commandId: dispatched.id,
+              effectId: dispatched.effectIdempotencyKey,
+              connectionRef: pins.connectionRef,
+              profileRef: pins.profileRef,
+              operation: dispatched.capability.operation,
+              targetHash: dispatched.targetHash,
+              payloadHash: dispatched.payloadHash,
+              marker: dispatched.effectIdempotencyKey,
+              now: gate.evaluatedAt,
+            });
+            const claim = await effects.claim(
+              dispatched.effectIdempotencyKey,
+              `${owner}:${dispatched.attemptCount}`,
+              new Date(),
+              dispatched.executionLeaseExpiresAt,
             );
-          if (stage === "READ_BACK") logStage("READ_BACK_FAILED");
-          if ((stage as string) === "RECORD_CREATED") logStage("RECORD_CREATED_FAILED");
-          if (stage === "MATERIALIZATION") logStage("MATERIALIZATION_FAILED");
-          // Never log provider errors or tokens. Durable recovery preserves marked-effect semantics.
-          const reason = corporateJiraDeferredReason(error);
-          const detail =
-            reason.startsWith("OTHER") &&
-            devJiraOnlyWorker({ component: "worker", env: process.env })
-              ? ` ${safeJiraErrorDetails(error)}`
-              : "";
-          console.error(`CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=${reason}${detail}`);
-          return 0;
-        }
-      },
+            const transport = input.factories.jiraTransport(grant.binding.ref.id);
+            const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
+              awpProjectId: command.projectId,
+              port: new PersistentJiraRequestCreatePort(
+                createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId, (phase) => {
+                  failureStage = phase === "REQUEST" ? "POST" : "POST_PARSE";
+                }),
+                effects,
+                claim,
+                {
+                  ambiguousOnCreateFailure: devJiraOnlyWorker({
+                    component: "worker",
+                    env: process.env,
+                  }),
+                  onCreateStart: () => {
+                    resetJiraDiagnostic();
+                    failureStage = "PRE_POST_CHECK";
+                  },
+                  onCreateFailure: (error) => {
+                    logDevJiraCreateFailure(failureStage, error);
+                    createFailureLogged = true;
+                  },
+                  onCreateIdReceived: () => logStage("POST_ID_RECEIVED"),
+                  onCreateIdRecorded: () => logStage("POST_ID_RECORDED"),
+                  onCreated: () => {
+                    logStage("JIRA_CREATED");
+                    stage = "RECORD_CREATED";
+                    failureStage = "POST_RECORD";
+                  },
+                  onScopeOrSubEffect: () => {
+                    failureStage = "SCOPE_OR_SUBEFFECT";
+                  },
+                  onObserve: () => {
+                    stage = "READ_BACK";
+                    failureStage = "READ_BACK";
+                    logStage("READ_BACK_STARTED");
+                  },
+                },
+              ),
+              receipts: new PersistentJiraRequestSubEffectStore(effects, claim),
+            });
+            const context: ConnectorRuntimeContext = {
+              scope: {
+                kind: "PROJECT",
+                workspaceId: command.workspaceId,
+                projectId: command.projectId,
+              },
+              actor: {
+                kind: "SERVICE",
+                principalId: grant.binding.servicePrincipalId,
+                serviceKey: grant.serviceIdentity.serviceKey,
+              },
+              correlationId: command.correlationId,
+              causationId: command.causationId,
+              effectIdempotencyKey: command.effectIdempotencyKey,
+              profileRef: command.profileRef,
+              classification: defaultClassificationCatalog.reference(command.dataClassificationKey),
+              signal: new AbortController().signal,
+            };
+            const result = await input.commands.run(
+              dispatched,
+              async () =>
+                await broker[qaUs1OperationalRoute].invoke(
+                  context,
+                  dispatched.target as OperationalWorkItemTarget,
+                  dispatched.payload as OperationalRequestCreateInput,
+                ),
+            );
+            if ((stage as string) !== "READ_BACK") {
+              stage = "READ_BACK";
+              failureStage = "READ_BACK";
+              logStage("READ_BACK_STARTED");
+            }
+            const observation = await input.createObservation.read(
+              dispatched,
+              pins,
+              result as QaOperationalRequestCreateResult,
+            );
+            logStage("READ_BACK_SUCCEEDED");
+            stage = "MATERIALIZATION";
+            failureStage = "OTHER";
+            logStage("MATERIALIZATION_STARTED");
+            await delivery.confirmWith(
+              scope,
+              result,
+              new Date(),
+              async (manager, current) =>
+                await materializeQaJiraRequestConfirmation(
+                  input.source,
+                  manager,
+                  current,
+                  result as QaOperationalRequestCreateResult,
+                  pins,
+                  observation,
+                  createUnresolvedCorporateQaResponseChannels(),
+                ),
+              {
+                attemptCount: dispatched.attemptCount,
+                leaseExpiresAt: dispatched.executionLeaseExpiresAt,
+              },
+            );
+            logStage("MATERIALIZATION_SUCCEEDED");
+            return 1;
+          } catch (error) {
+            if (!createFailureLogged) logDevJiraCreateFailure(failureStage, error);
+            const fenceRejected =
+              error instanceof Error &&
+              (error.message === "COMMAND_EXECUTION_FENCE_REJECTED" ||
+                error.message === "JIRA_EFFECT_FENCE_REJECTED");
+            if (fenceRejected)
+              logStage(
+                leaseExpiresAt && leaseExpiresAt.getTime() <= Date.now()
+                  ? "LEASE_EXPIRED"
+                  : "FENCE_REJECTED",
+              );
+            if (stage === "READ_BACK") logStage("READ_BACK_FAILED");
+            if ((stage as string) === "RECORD_CREATED") logStage("RECORD_CREATED_FAILED");
+            if (stage === "MATERIALIZATION") logStage("MATERIALIZATION_FAILED");
+            // Never log provider errors or tokens. Durable recovery preserves marked-effect semantics.
+            const reason = corporateJiraDeferredReason(error);
+            const detail =
+              reason.startsWith("OTHER") &&
+              devJiraOnlyWorker({ component: "worker", env: process.env })
+                ? ` ${safeJiraErrorDetails(error)}`
+                : "";
+            console.error(`CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=${reason}${detail}`);
+            return 0;
+          }
+        }),
     }),
   });
 }

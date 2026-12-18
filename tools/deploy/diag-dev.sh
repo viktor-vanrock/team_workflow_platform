@@ -7,7 +7,9 @@ hosts=${DIAG_HOSTS:-llm-router-dev.apps.advosd.sberdevices.ru}
 mask_sensitive_lines() {
   awk '
     {
-      if (tolower($0) ~ /bearer|token|password|postgres(ql)?:\/\/|cookie|authorization|header|database_url|session_keys|secret|api[_-]?key|private[_-]?key/ || $0 ~ /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/ || $0 ~ /[[:alnum:]_.%+-]+@[[:alnum:].-]+/) {
+      check = $0
+      gsub(/detail=DENY_SECRET_(UNAVAILABLE|POLICY)([^A-Z0-9_]|$)/, "detail=SAFE ", check)
+      if (tolower(check) ~ /bearer|token|password|postgres(ql)?:\/\/|cookie|authorization|header|database_url|session_keys|secret|api[_-]?key|private[_-]?key/ || $0 ~ /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/ || $0 ~ /[[:alnum:]_.%+-]+@[[:alnum:].-]+/) {
         print "[REDACTED sensitive line]"
       } else {
         print
@@ -95,7 +97,7 @@ worker_logs() {
       if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" || message == "CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED" || message == "CORPORATE_NOTIFICATION_PROJECTION_DEFERRED" || message == "worker.contribution.deferred") {
         deferred[message]++
         last[message] = timestamp
-        if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" && match($0, /CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=(OTHER|OTHER_ERROR|OTHER_TYPE_ERROR|OTHER_RANGE_ERROR|OTHER_SYNTAX_ERROR) detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)([^0-9a-zA-Z_]|$)/)) {
+        if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" && match($0, /CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=(OTHER|OTHER_ERROR|OTHER_TYPE_ERROR|OTHER_RANGE_ERROR|OTHER_SYNTAX_ERROR) detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS|DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)([^0-9a-zA-Z_]|$)/)) {
           value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
         }
       } else if (message == "source=DB") {
@@ -108,11 +110,11 @@ worker_logs() {
         print startupMessage
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)([^A-Z0-9_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
-      } else if (match($0, /DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?( detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError))?([^0-9a-zA-Z_]|$)/)) {
+      } else if (match($0, /DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?( detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS|DENY_GUARD_DEPLOYMENT_STALE|DENY_GUARD_ONBOARDING_VERSION|DENY_GUARD_FENCE|DENY_BINDING_CHAIN|DENY_NETWORK_POLICY|DENY_SECRET_UNAVAILABLE|DENY_SECRET_POLICY|DENY_TIMEOUT|DENY_TLS|DENY_OTHER) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)( post_sent=(true|false))?)?([^0-9a-zA-Z_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_CREATE code=POST_FAILED category=(TIMEOUT|NETWORK|HTTP|RESPONSE_PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?([^0-9a-zA-Z_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
-      } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]([^0-9a-zA-Z]|$)/)) {
+      } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]( post_sent=(true|false))?([^0-9a-zA-Z]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_PROBE_REJECTED code=(REQUEST_INVALID|INITIATOR_DENIED|REPORT_INVALID|TARGET_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|PROVIDER_AUTHORITY_DENIED|PROVIDER_DEADLINE|PROVIDER_FAILED|PROVIDER_UNAVAILABLE)([^A-Z0-9_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
@@ -151,7 +153,7 @@ safe_logs() {
         if (length(correlation) >= 16 && length(correlation) <= 64) print line
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)/)) {
         print substr($0, RSTART, RLENGTH)
-      } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
+      } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]( post_sent=(true|false))?/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /DEV_JIRA_PROBE_REJECTED code=(REQUEST_INVALID|INITIATOR_DENIED|REPORT_INVALID|TARGET_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|PROVIDER_AUTHORITY_DENIED|PROVIDER_DEADLINE|PROVIDER_FAILED|PROVIDER_UNAVAILABLE)/)) {
         print substr($0, RSTART, RLENGTH)

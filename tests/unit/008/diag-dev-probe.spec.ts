@@ -37,10 +37,16 @@ case "$*" in
     echo '2026-12-18T10:00:08Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON'
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=aaaaaaaa post_sent=true extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503 extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false token=private-value'
+    for detail in DENY_GUARD_DEPLOYMENT_STALE DENY_GUARD_ONBOARDING_VERSION DENY_GUARD_FENCE DENY_BINDING_CHAIN DENY_NETWORK_POLICY DENY_SECRET_UNAVAILABLE DENY_TIMEOUT DENY_TLS DENY_OTHER; do
+      echo "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=$detail errorClass=Error post_sent=false"
+    done
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
@@ -64,7 +70,7 @@ esac
     expect(output.match(/DEV_JIRA_PROBE operation=request\.read status=UNAVAILABLE/g)).toHaveLength(
       1,
     );
-    expect(output).toContain("[redacted 2 sensitive lines]");
+    expect(output).toContain("[redacted 3 sensitive lines]");
     expect(output).not.toContain("private-value");
     expect(output).not.toContain("private-data");
     expect(output.match(/DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef/g)).toHaveLength(
@@ -78,7 +84,30 @@ esac
       output.match(/DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef/g),
     ).toHaveLength(2);
     expect(output).toContain("code POST_ID_RECEIVED count=1");
-    expect(output).toContain("code POST_ID_RECORDED count=1");
+    expect(output).toContain("code POST_ID_RECORDED count=2");
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=aaaaaaaa post_sent=true/g),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false/g,
+      ),
+    ).toHaveLength(2);
+    for (const detail of [
+      "DENY_GUARD_DEPLOYMENT_STALE",
+      "DENY_GUARD_ONBOARDING_VERSION",
+      "DENY_GUARD_FENCE",
+      "DENY_BINDING_CHAIN",
+      "DENY_NETWORK_POLICY",
+      "DENY_SECRET_UNAVAILABLE",
+      "DENY_TIMEOUT",
+      "DENY_TLS",
+      "DENY_OTHER",
+    ]) {
+      expect(
+        output.match(new RegExp(`detail=${detail} errorClass=Error post_sent=false`, "g")),
+      ).toHaveLength(2);
+    }
     expect(
       output.match(
         /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error/g,
