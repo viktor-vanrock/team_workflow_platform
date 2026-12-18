@@ -249,7 +249,7 @@ export function createCorporateWorkerContributions(
     ];
     const mattermostLoopEnabled =
       deployment.projectIds.length === 1 &&
-      deployment.connectorBindings.some(({ provider }) => provider === "mattermost") &&
+      deployment.connectorBindings?.some(({ provider }) => provider === "mattermost") &&
       devMattermostEnabled(process.env, {
         workspaceId: deployment.workspaceId,
         projectId: deployment.projectIds[0]!,

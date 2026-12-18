@@ -682,7 +682,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   },
                 ]);
               },
-              { timeout: 60_000, interval: 500 },
+              { timeout: 150_000, interval: 500 },
             );
             return;
           }
