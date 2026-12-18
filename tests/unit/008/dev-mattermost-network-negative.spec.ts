@@ -18,6 +18,7 @@ describe("demo Mattermost network boundary", () => {
     for (const [url, method] of [
       ["https://other.example/api/v4/posts", "POST"],
       ["https://mm.sberdevices.ru/api/v4/posts", "GET"],
+      ["https://mm.sberdevices.ru/api/v4/channels/direct", "POST"],
       ["https://mm.sberdevices.ru/api/v4/users/me", "POST"],
       ["https://mm.sberdevices.ru/api/v4/posts/other", "POST"],
       ["https://mm.sberdevices.ru/api/v4/posts?token=secret", "POST"],

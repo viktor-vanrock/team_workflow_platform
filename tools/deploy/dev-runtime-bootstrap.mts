@@ -41,6 +41,7 @@ import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.
 import { generateDevNetworkDeadlinePolicy, networkDeadlineDiagnosticCode, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
+import { publishDevMmDmProbeNetwork } from "./dev-mm-dm-probe-network.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
@@ -748,6 +749,8 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     stage = "PUBLISH";
     if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost, gitlab);
     else await devRuntimeBootstrapStep("RUNTIME_BUNDLE", () => publishDevRuntimeBundle(source!, bundle, process.env));
+    if (process.env.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED === "true")
+      await publishDevMmDmProbeNetwork(source, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
     const message =

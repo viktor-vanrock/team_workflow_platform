@@ -131,6 +131,8 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_DM_PROBE code=(SUCCESS|HTTP_DENIED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|FAILED) httpStatus=(0|[1-5][0-9][0-9])([^0-9a-zA-Z_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)([^A-Z0-9_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
       } else if (match($0, "DEV_JIRA_HTTP step=(CREATE|SEARCH|READ) " httpFields "([^0-9a-zA-Z_]|$)")) {
@@ -183,6 +185,8 @@ safe_logs() {
         correlation = line
         sub(/^.*correlationId=/, "", correlation)
         if (length(correlation) >= 16 && length(correlation) <= 64) print line
+      } else if (match($0, /DEV_MM_DM_PROBE code=(SUCCESS|HTTP_DENIED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|FAILED) httpStatus=(0|[1-5][0-9][0-9])([^0-9a-zA-Z_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", line); print line
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]( post_sent=(true|false))?/)) {
@@ -255,7 +259,7 @@ for pod in $pods; do
       [ "$log_kind" = previous ] && previous=--previous
       oc -n "$namespace" logs "$pod" -c "$container" $previous --tail=200 --timestamps=true 2>&1 \
         | safe_logs \
-        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_JIRA_PROBE|DEV_JIRA_CREATE|DEV_JIRA_HTTP|DEV_JIRA_MAINTENANCE|DEV_RUNTIME_BOOTSTRAP_STEP|QA_CONFIRM_REJECTED|framework\.error' \
+        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_MM_DM_PROBE|DEV_JIRA_PROBE|DEV_JIRA_CREATE|DEV_JIRA_HTTP|DEV_JIRA_MAINTENANCE|DEV_RUNTIME_BOOTSTRAP_STEP|QA_CONFIRM_REJECTED|framework\.error' \
         | tail -n 50 || true
     done
   done

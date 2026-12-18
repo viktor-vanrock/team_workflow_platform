@@ -40,6 +40,12 @@ spec:
               value: NON_PROD
             - name: AWP_SUPERADMIN_ENVIRONMENT
               value: dev
+            {{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED) "true" }}
+            - name: AWP_DEV_HERMES_MM_DM_PROBE_ENABLED
+              value: "true"
+            - name: AWP_DEV_MATTERMOST_ENABLED
+              value: {{ default "false" .Values.configMap.config.AWP_DEV_MATTERMOST_ENABLED | quote }}
+            {{- end }}
             - name: AWP_QA_WITHOUT_PROVIDERS_DEV
               value: "true"
             - name: AWP_DEV_BOOTSTRAP_VAULT_CIDRS
