@@ -37,7 +37,7 @@ import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
-import { generateDevNetworkDeadlinePolicy, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
+import { generateDevNetworkDeadlinePolicy, networkDeadlineDiagnosticCode, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
@@ -82,9 +82,9 @@ export async function devRuntimeBootstrapStep<T>(
   } catch (error) {
     const message = error instanceof Error ? error.message : undefined;
     const rawCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    const code = typeof message === "string" && diagnosticCodes.has(message)
+    const code = networkDeadlineDiagnosticCode(error) ?? (typeof message === "string" && diagnosticCodes.has(message)
       ? message
-      : typeof rawCode === "string" && diagnosticCodes.has(rawCode) ? rawCode : "OTHER";
+      : typeof rawCode === "string" && diagnosticCodes.has(rawCode) ? rawCode : "OTHER");
     const errorClass = error instanceof TypeError ? "TypeError"
       : error instanceof RangeError ? "RangeError"
       : error instanceof SyntaxError ? "SyntaxError"
