@@ -43,6 +43,57 @@ import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
+export const devRuntimeBootstrapSteps = [
+  "JIRA_NETWORK", "JIRA_CONFIGURATION", "JIRA_BINDING", "MATTERMOST_EVIDENCE",
+  "MATTERMOST_CONFIGURATION", "GITLAB_CONFIGURATION", "JIRA_NETWORK_DEADLINE",
+  "DEPLOYMENT_POLICY_REFS", "QA_POLICIES", "RUNTIME_BUNDLE", "PINS_CONFIGURATION",
+  "VAULT_CONFIGURATION",
+] as const;
+
+const diagnosticCodes = new Set([
+  "DEV_JIRA_NETWORK_POLICY_CONFLICT", "DEV_JIRA_NETWORK_POLICY_INVALID",
+  "DEV_JIRA_NETWORK_IDENTITY_CONFLICT", "DEV_JIRA_VAULT_CIDR_INVALID",
+  "DEV_JIRA_BINDING_CONFLICT", "DEV_JIRA_BINDING_ENVIRONMENT_DENIED", "DEV_JIRA_BINDING_IDENTITY_REQUIRED",
+  "DEV_JIRA_BINDING_NETWORK_REQUIRED", "DEV_JIRA_BINDING_PROJECT_REQUIRED", "DEV_JIRA_BINDING_REFERENCE_CONFLICT",
+  "DEV_JIRA_PUBLICATION_CONFLICT", "DEV_JIRA_PUBLICATION_ENVIRONMENT_DENIED", "DEV_JIRA_PUBLICATION_IDENTITY_REQUIRED",
+  "DEV_JIRA_PUBLICATION_NETWORK_REQUIRED", "DEV_JIRA_PUBLICATION_NOT_READY", "DEV_JIRA_PUBLICATION_PROJECT_REQUIRED",
+  "DEV_MATTERMOST_MEMBERSHIP_CONFLICT", "DEV_MATTERMOST_MEMBERSHIP_IDENTITY_REQUIRED",
+  "DEV_MATTERMOST_MEMBERSHIP_PROJECT_REQUIRED", "DEV_MATTERMOST_MEMBERSHIP_SCOPE_DENIED",
+  "DEV_MATTERMOST_PUBLICATION_ALIAS_INVALID", "DEV_MATTERMOST_PUBLICATION_CONFLICT",
+  "DEV_MATTERMOST_PUBLICATION_EVIDENCE_INVALID", "DEV_MATTERMOST_PUBLICATION_IDENTITY_REQUIRED",
+  "DEV_MATTERMOST_PUBLICATION_NETWORK_INVALID", "DEV_MATTERMOST_PUBLICATION_PROJECT_REQUIRED",
+  "DEV_MATTERMOST_PUBLICATION_SCOPE_DENIED", "DEV_GITLAB_PUBLICATION_CONFLICT",
+  "DEV_GITLAB_PUBLICATION_IDENTITY_REQUIRED", "DEV_GITLAB_PUBLICATION_PROJECT_REQUIRED",
+  "DEV_QA_POLICY_ENVIRONMENT_DENIED", "DEV_QA_POLICY_IDENTITY_REQUIRED",
+  "DEV_QA_POLICY_PROJECT_REQUIRED", "DEV_QA_POLICY_NETWORK_REQUIRED", "DEV_QA_POLICY_CONFLICT",
+  "DEV_RUNTIME_BOOTSTRAP_CONFLICT", "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT",
+  "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH", "DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID",
+  "DEV_RUNTIME_BOOTSTRAP_INVALID", "DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED",
+  "DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT", "RUNTIME_CONFIGURATION_CONFLICT",
+  "PILOT_VERSION_CONFLICT", "PILOT_IMMUTABLE_CONFLICT", "23505", "23503", "40001", "40P01",
+]);
+
+export async function devRuntimeBootstrapStep<T>(
+  step: (typeof devRuntimeBootstrapSteps)[number],
+  action: () => T | Promise<T>,
+): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : undefined;
+    const rawCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const code = typeof message === "string" && diagnosticCodes.has(message)
+      ? message
+      : typeof rawCode === "string" && diagnosticCodes.has(rawCode) ? rawCode : "OTHER";
+    const errorClass = error instanceof TypeError ? "TypeError"
+      : error instanceof RangeError ? "RangeError"
+      : error instanceof SyntaxError ? "SyntaxError"
+      : error instanceof Error ? "Error" : "OTHER";
+    console.error(`DEV_RUNTIME_BOOTSTRAP_STEP step=${step} code=${code} errorClass=${errorClass}`);
+    throw error;
+  }
+}
+
 type Bundle = {
   schemaVersion: 1;
   deploymentPolicy: unknown;
@@ -544,13 +595,15 @@ export async function publishGeneratedDevRuntime(
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
   gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
 ) {
-  if (jira) await publishDevNetworkDeadlinePolicy(source, env, Boolean(mattermost), Boolean(gitlab));
+  if (jira) await devRuntimeBootstrapStep("JIRA_NETWORK_DEADLINE", () =>
+    publishDevNetworkDeadlinePolicy(source, env, Boolean(mattermost), Boolean(gitlab)));
   const {
     deployment: requestedDeployment,
     policies,
     identityDocument,
-  } = generateDevBootstrapDeployment(env, jira, mattermost, gitlab);
-  if (jira) await publishDevQaPolicies(source, env);
+  } = await devRuntimeBootstrapStep("DEPLOYMENT_POLICY_REFS", () =>
+    generateDevBootstrapDeployment(env, jira, mattermost, gitlab));
+  if (jira) await devRuntimeBootstrapStep("QA_POLICIES", () => publishDevQaPolicies(source, env));
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
   const projectIds = [...requestedDeployment.projectIds];
@@ -589,7 +642,7 @@ export async function publishGeneratedDevRuntime(
     createdAt: publishedAt,
     body: requestedDeployment as unknown as PilotRecord["body"],
   };
-  const { agentPrincipalId, deployment } = await publishDevRuntimeBundle(
+  const { agentPrincipalId, deployment } = await devRuntimeBootstrapStep("RUNTIME_BUNDLE", () => publishDevRuntimeBundle(
     source,
     {
       schemaVersion: 1,
@@ -601,21 +654,23 @@ export async function publishGeneratedDevRuntime(
     },
     env,
     true,
-  );
-  if (!agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
-  const { deploymentPolicyHash, qaConfig, agentConfig } = buildDevQaConfigs(
-    deployment,
-    agentPrincipalId,
-    env,
-    deployment.connectorBindings.length
-      ? await loadDevQaPublishedPins(source, deployment, env)
-      : undefined,
-  );
+  ));
+  const { deploymentPolicyHash, qaConfig, agentConfig } = await devRuntimeBootstrapStep("PINS_CONFIGURATION", async () => {
+    if (!agentPrincipalId) throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT");
+    return buildDevQaConfigs(
+      deployment,
+      agentPrincipalId,
+      env,
+      deployment.connectorBindings.length
+        ? await loadDevQaPublishedPins(source, deployment, env)
+        : undefined,
+    );
+  });
   console.log(`AWP_DEPLOYMENT_CONFIG=${JSON.stringify(deployment)}`);
   console.log(`CORPORATE_QA_CONFIG=${JSON.stringify(qaConfig)}`);
   if (jira)
     console.log(
-      `CORPORATE_VAULT_CONFIG=${JSON.stringify(await generateDevCorporateVaultConfig(source, deployment, env))}`,
+      `CORPORATE_VAULT_CONFIG=${JSON.stringify(await devRuntimeBootstrapStep("VAULT_CONFIGURATION", () => generateDevCorporateVaultConfig(source, deployment, env)))}`,
     );
   console.log(`CORPORATE_AGENT_CONFIG=${JSON.stringify(agentConfig)}`);
   console.log(`deploymentPolicyHash=${deploymentPolicyHash}`);
@@ -660,34 +715,36 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       stage = "PUBLISH_JIRA_NETWORK";
       const scope = { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId, channelId: devMattermostChannelId };
       const enableMattermost = devMattermostEnabled(process.env, scope);
-      const selected = generateDevNetworkDeadlinePolicy(process.env, enableMattermost, false);
-      const currentNetwork = (await source.query("SELECT current_version,current_hash FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2", [devBootstrapWorkspaceId, selected.ref.id])) as { current_version: number; current_hash: string }[];
-      const jiraOnly = generateDevNetworkDeadlinePolicy(process.env, false, false);
-      const currentIsSelected = currentNetwork[0]?.current_version === selected.ref.version && currentNetwork[0]?.current_hash === selected.ref.contentHash;
-      const currentIsJiraOnly = currentNetwork[0]?.current_version === jiraOnly.ref.version && currentNetwork[0]?.current_hash === jiraOnly.ref.contentHash;
-      if (enableMattermost && currentIsJiraOnly) await publishDevNetworkDeadlinePolicy(source, process.env, true, false);
-      else if (!currentIsSelected && !currentIsJiraOnly) {
-        if (enableMattermost) await publishDevMattermostNetworkChain(source, process.env);
-        else await publishDevJiraNetworkPolicy(source, process.env);
-      }
+      await devRuntimeBootstrapStep("JIRA_NETWORK", async () => {
+        const selected = generateDevNetworkDeadlinePolicy(process.env, enableMattermost, false);
+        const currentNetwork = (await source!.query("SELECT current_version,current_hash FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2", [devBootstrapWorkspaceId, selected.ref.id])) as { current_version: number; current_hash: string }[];
+        const jiraOnly = generateDevNetworkDeadlinePolicy(process.env, false, false);
+        const currentIsSelected = currentNetwork[0]?.current_version === selected.ref.version && currentNetwork[0]?.current_hash === selected.ref.contentHash;
+        const currentIsJiraOnly = currentNetwork[0]?.current_version === jiraOnly.ref.version && currentNetwork[0]?.current_hash === jiraOnly.ref.contentHash;
+        if (enableMattermost && currentIsJiraOnly) await publishDevNetworkDeadlinePolicy(source!, process.env, true, false);
+        else if (!currentIsSelected && !currentIsJiraOnly) {
+          if (enableMattermost) await publishDevMattermostNetworkChain(source!, process.env);
+          else await publishDevJiraNetworkPolicy(source!, process.env);
+        }
+      });
       stage = "PUBLISH_JIRA_CONFIGURATION";
-      const refs = await publishDevJiraConfiguration(source, process.env);
+      const refs = await devRuntimeBootstrapStep("JIRA_CONFIGURATION", () => publishDevJiraConfiguration(source!, process.env));
       stage = "PUBLISH_JIRA_BINDING";
-      jira = await publishDevJiraProjectBinding(source, process.env, refs);
+      jira = await devRuntimeBootstrapStep("JIRA_BINDING", () => publishDevJiraProjectBinding(source!, process.env, refs));
       if (enableMattermost) {
         stage = "PUBLISH_MATTERMOST_EVIDENCE";
-        const evidence = await publishDevMattermostMembershipEvidence(source, process.env, scope);
+        const evidence = await devRuntimeBootstrapStep("MATTERMOST_EVIDENCE", () => publishDevMattermostMembershipEvidence(source!, process.env, scope));
         stage = "PUBLISH_MATTERMOST_CONFIGURATION";
-        mattermost = await publishDevMattermostConfiguration(source, process.env, evidence.ref);
+        mattermost = await devRuntimeBootstrapStep("MATTERMOST_CONFIGURATION", () => publishDevMattermostConfiguration(source!, process.env, evidence.ref));
       }
       if (devGitLabEnabled(process.env, scope)) {
         stage = "PUBLISH_GITLAB_CONFIGURATION";
-        gitlab = await publishDevGitLabConfiguration(source, process.env, enableMattermost);
+        gitlab = await devRuntimeBootstrapStep("GITLAB_CONFIGURATION", () => publishDevGitLabConfiguration(source!, process.env, enableMattermost));
       }
     }
     stage = "PUBLISH";
     if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost, gitlab);
-    else await publishDevRuntimeBundle(source, bundle, process.env);
+    else await devRuntimeBootstrapStep("RUNTIME_BUNDLE", () => publishDevRuntimeBundle(source!, bundle, process.env));
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
     const message =

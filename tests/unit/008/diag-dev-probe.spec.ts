@@ -203,3 +203,31 @@ esac
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("passes only closed bootstrap diagnostics through the pod log filter", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-bootstrap-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/qa-api-bootstrap ;;
+  *"get pod qa-api-bootstrap -o jsonpath={.status.phase}"*) echo Failed ;;
+  *"get pod qa-api-bootstrap -o jsonpath={.spec.containers[*].name}"*) echo qa-runtime-bootstrap ;;
+  *"logs qa-api-bootstrap"*)
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error private-text'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=PRIVATE_CODE errorClass=Error'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=PRIVATE_STEP code=OTHER errorClass=Error'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError extra=private-data'
+    ;;
+  *"auth can-i"*) echo no ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error");
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError");
+    for (const secret of ["private-text", "private-data", "PRIVATE_CODE", "PRIVATE_STEP"]) expect(output).not.toContain(secret);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
