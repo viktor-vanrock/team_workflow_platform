@@ -49,6 +49,9 @@ case "$*" in
     done
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
+    echo 'DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
+    echo 'DEV_JIRA_HTTP step=PRIVATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
@@ -128,6 +131,17 @@ esac
       output.match(/DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER/g),
     ).toHaveLength(2);
     expect(output).not.toContain("PRIVATE_STAGE");
+    expect(
+      output.match(
+        /DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE/g,
+      ),
+    ).toHaveLength(2);
+    expect(output).not.toContain("DEV_JIRA_HTTP step=PRIVATE");
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE/g,
+      ),
+    ).toHaveLength(2);
     expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(2);
     expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(2);
     expect(

@@ -70,17 +70,15 @@ it.each([
       },
     ] as never,
     {
-      load: vi
-        .fn()
-        .mockResolvedValue({
-          workspaceId: "workspace",
-          projectId: "project",
-          profileRef: ref,
-          bindingRef: ref,
-          status: "DISPATCHED",
-          effectGateDecision: "ALLOWED",
-          executionLeaseExpiresAt: new Date(Date.now() + 60_000),
-        }),
+      load: vi.fn().mockResolvedValue({
+        workspaceId: "workspace",
+        projectId: "project",
+        profileRef: ref,
+        bindingRef: ref,
+        status: "DISPATCHED",
+        effectGateDecision: "ALLOWED",
+        executionLeaseExpiresAt: new Date(Date.now() + 60_000),
+      }),
       guard: { assertCommandAllowed: guard },
     } as never,
   );
@@ -93,6 +91,6 @@ it.each([
     logDevJiraCreateFailure("POST", new Error("CORPORATE_CONNECTOR_DENIED"));
   });
   expect(log).toHaveBeenCalledWith(
-    `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false`,
+    `DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=${detail} errorClass=Error post_sent=false responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
   );
 });

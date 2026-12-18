@@ -2,16 +2,24 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type GitLabConnectionConfiguration,
   gitLabOperationIdentityRouting,
 } from "../../../packages/connector-gitlab/src/index.ts";
 import {
+  createJiraDialect,
+  JiraHttpRequestCreatePort,
+} from "../../../packages/connector-jira/src/index.ts";
+import {
   type CorporateConnectorBinding,
   CorporateConnectorFactories,
 } from "../../../packages/runtime-composition/src/pilot/connector-factories.ts";
+import {
+  devJiraHttpDiagnostic,
+  withDevJiraDiagnostic,
+} from "../../../packages/runtime-composition/src/pilot/dev-jira-diagnostic.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { VaultHttpClient } from "../../../packages/runtime-composition/src/security/vault-http-client.ts";
 import {
@@ -29,6 +37,7 @@ describe("008 corporate connector factories", () => {
   let network: PinnedNetworkTransport;
   let client: VaultHttpClient;
   let allowed: boolean;
+  let denyAfterPost: boolean;
   let status: number;
   let effects: number;
   let delayMs: number;
@@ -42,6 +51,7 @@ describe("008 corporate connector factories", () => {
   beforeEach(async () => {
     vault = await startVaultFixture008();
     allowed = true;
+    denyAfterPost = false;
     status = 200;
     effects = 0;
     delayMs = 0;
@@ -62,6 +72,7 @@ describe("008 corporate connector factories", () => {
           body: Buffer.concat(chunks).toString(),
         });
         if (request.method === "POST" && status === 200) effects++;
+        if (request.method === "POST" && denyAfterPost) allowed = false;
         if (delayMs)
           await new Promise((resolve) => {
             setTimeout(resolve, delayMs);
@@ -111,6 +122,8 @@ describe("008 corporate connector factories", () => {
     });
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await vault.stop();
     provider.closeAllConnections();
     await new Promise<void>((resolve) => {
@@ -227,6 +240,59 @@ describe("008 corporate connector factories", () => {
     });
     return { runtime, read, write, webhook };
   }
+  it("records a denied reauthorization after the Jira response", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const value = binding("JIRA");
+    const { runtime } = factories(value);
+    const port = new JiraHttpRequestCreatePort({
+      client: runtime.jira(value.ref.id),
+      dialect: createJiraDialect("jira-cloud-v3"),
+      projectId: "100",
+      issueTypeId: "1",
+      markerFieldId: "customfield_1",
+      httpDiagnostic: devJiraHttpDiagnostic,
+    });
+    denyAfterPost = true;
+    await withDevJiraDiagnostic(async () => {
+      await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow(
+        "CORPORATE_CONNECTOR_DENIED",
+      );
+    });
+    const lines = log.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith("DEV_JIRA_HTTP"));
+    expect(lines).toEqual([
+      "DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=200 bodyBytes=9 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_OTHER",
+    ]);
+    expect(effects).toBe(1);
+  });
+  it("records a connector denial before the Jira response", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const value = binding("JIRA");
+    const { runtime } = factories(value);
+    const port = new JiraHttpRequestCreatePort({
+      client: runtime.jira(value.ref.id),
+      dialect: createJiraDialect("jira-cloud-v3"),
+      projectId: "100",
+      issueTypeId: "1",
+      markerFieldId: "customfield_1",
+      httpDiagnostic: devJiraHttpDiagnostic,
+    });
+    allowed = false;
+    await withDevJiraDiagnostic(async () => {
+      await expect(port.create({ fields: {}, marker: "effect" })).rejects.toThrow(
+        "CORPORATE_CONNECTOR_DENIED",
+      );
+    });
+    expect(log.mock.calls.map(([line]) => String(line))).toEqual([
+      "DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false",
+    ]);
+    expect(effects).toBe(0);
+  });
   it("allows sharing one field only for explicitly marked dev read/write mappings", async () => {
     const value = binding("JIRA");
     const read = { ...mapping(value, "CONNECTOR_READ"), sharedCredential: true as const };

@@ -10,7 +10,12 @@ import {
   freezePilotValue,
 } from "@awp/platform-core";
 
-import { recordJiraDeny, recordJiraPostSent } from "./dev-jira-diagnostic.ts";
+import {
+  recordJiraDeny,
+  recordJiraHttpBytes,
+  recordJiraHttpResponse,
+  recordJiraPostSent,
+} from "./dev-jira-diagnostic.ts";
 
 export interface OutboundNetworkPolicy {
   readonly ref: ExactRevisionRef;
@@ -348,6 +353,7 @@ export class PinnedNetworkTransport {
               },
               (response) => {
                 const status = response.statusCode ?? 0;
+                recordJiraHttpResponse(method, url.pathname, status);
                 if (
                   status < 200 ||
                   status >= 600 ||
@@ -363,6 +369,7 @@ export class PinnedNetworkTransport {
                 }
                 response.on("data", (part: Buffer) => {
                   size += part.length;
+                  recordJiraHttpBytes(method, url.pathname, size);
                   if (rejected || size > this.policy.maximumResponseBytes) {
                     part.fill(0);
                     deny("FORMAT");

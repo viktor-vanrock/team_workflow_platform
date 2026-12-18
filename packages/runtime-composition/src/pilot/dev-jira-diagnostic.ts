@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type { JiraHttpDiagnostic } from "@awp/connector-jira";
+
 import { devJiraOnlyWorker } from "./deployment-config.ts";
 
 export const jiraDenyCodes = [
@@ -15,8 +17,94 @@ export const jiraDenyCodes = [
   "DENY_OTHER",
 ] as const;
 export type JiraDenyCode = (typeof jiraDenyCodes)[number];
-type Diagnostic = { detail?: JiraDenyCode; postSent: boolean };
+type HttpDiagnostic = {
+  step: "CREATE" | "SEARCH" | "READ";
+  responseReceived: boolean;
+  httpStatus: number;
+  bodyBytes: number;
+  reauthAfterResponse: "allowed" | "denied" | "not_reached";
+  parsed: "ok" | "fail";
+  hasId: boolean;
+  detail?: JiraDenyCode;
+};
+type Diagnostic = { detail?: JiraDenyCode; postSent: boolean; http?: HttpDiagnostic };
 const storage = new AsyncLocalStorage<Diagnostic>();
+const httpStorage = new AsyncLocalStorage<HttpDiagnostic>();
+
+export function jiraHttpFields(http: HttpDiagnostic): string {
+  return `responseReceived=${http.responseReceived} httpStatus=${http.httpStatus} bodyBytes=${http.bodyBytes} reauthAfterResponse=${http.reauthAfterResponse} parsed=${http.parsed} hasId=${http.hasId}${http.reauthAfterResponse === "denied" ? ` detail=${http.detail ?? "DENY_OTHER"}` : ""}`;
+}
+
+export const devJiraHttpDiagnostic: JiraHttpDiagnostic = {
+  async run(step, work) {
+    const parent = storage.getStore();
+    if (!parent) return work();
+    const http: HttpDiagnostic = {
+      step,
+      responseReceived: false,
+      httpStatus: 0,
+      bodyBytes: 0,
+      reauthAfterResponse: "not_reached",
+      parsed: "fail",
+      hasId: false,
+    };
+    try {
+      return await httpStorage.run(http, work);
+    } finally {
+      parent.http = http;
+      try {
+        console.info(`DEV_JIRA_HTTP step=${step} ${jiraHttpFields(http)}`);
+      } catch {
+        void 0;
+      }
+    }
+  },
+  parsed(value) {
+    const http = httpStorage.getStore();
+    if (!http) return;
+    http.parsed = "ok";
+    http.hasId =
+      !!value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      typeof (value as Record<string, unknown>).id === "string" &&
+      (value as Record<string, unknown>).id !== "";
+  },
+};
+
+export function recordJiraHttpResponse(method: string, path: string, status: number): void {
+  const http = httpStorage.getStore();
+  if (
+    !http ||
+    !(
+      (method === "POST" && /^\/rest\/api\/[23]\/issue$/u.test(path)) ||
+      (method === "GET" &&
+        /^\/rest\/api\/[23]\/(?:issue\/[^/]+|search(?:\/jql)?|project\/[^/]+)$/u.test(path))
+    )
+  )
+    return;
+  http.responseReceived = true;
+  http.httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0;
+}
+
+export function recordJiraHttpBytes(method: string, path: string, bytes: number): void {
+  const http = httpStorage.getStore();
+  if (
+    http?.responseReceived &&
+    ((http.step === "CREATE" && method === "POST" && /^\/rest\/api\/[23]\/issue$/u.test(path)) ||
+      (http.step !== "CREATE" &&
+        method === "GET" &&
+        /^\/rest\/api\/[23]\/(?:issue\/[^/]+|search(?:\/jql)?|project\/[^/]+)$/u.test(path)))
+  )
+    http.bodyBytes = bytes;
+}
+
+export function recordJiraHttpReauth(allowed: boolean): void {
+  const http = httpStorage.getStore();
+  if (!http?.responseReceived) return;
+  http.reauthAfterResponse = allowed ? "allowed" : "denied";
+  if (!allowed) http.detail = storage.getStore()?.detail ?? "DENY_OTHER";
+}
 
 export function withDevJiraDiagnostic<T>(work: () => T): T {
   if (!devJiraOnlyWorker({ component: "worker", env: process.env })) return work();
@@ -27,6 +115,7 @@ export function resetJiraDiagnostic(): void {
   const diagnostic = storage.getStore();
   if (diagnostic) {
     delete diagnostic.detail;
+    delete diagnostic.http;
     diagnostic.postSent = false;
   }
 }

@@ -599,6 +599,7 @@ export function createQaJiraPinnedRequestCreatePort(
   transport: typeof fetch = fetch,
   awpProjectId?: string,
   onPostFailure?: JiraHttpRequestCreatePortOptions["onPostFailure"],
+  httpDiagnostic?: JiraHttpRequestCreatePortOptions["httpDiagnostic"],
 ): JiraHttpRequestCreatePort {
   const runtime = pinnedRequestCreateRuntime(resolved);
   if (runtime.discriminatorStrategy === "LABEL" && !awpProjectId)
@@ -620,6 +621,7 @@ export function createQaJiraPinnedRequestCreatePort(
     markerFieldId: runtime.markerFieldId,
     markerStrategy: runtime.markerStrategy,
     ...(onPostFailure ? { onPostFailure } : {}),
+    ...(httpDiagnostic ? { httpDiagnostic } : {}),
     ...(runtime.discriminatorStrategy === "LABEL"
       ? { awpProjectId: awpProjectId!, serviceReporter: runtime.serviceReporter! }
       : {}),

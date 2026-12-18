@@ -260,16 +260,21 @@ describe("corporate Jira worker steps", () => {
       logDevJiraCreateFailure("READ_BACK", new NetworkRequestError("FORMAT"));
       logDevJiraCreateFailure("OTHER", new Error("private error id"));
       logDevJiraCreateFailure("PRIVATE_STAGE" as never, new Error("private error id"));
-      expect(log.mock.calls.map(([message]) => message)).toEqual([
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=TIMEOUT detail=UNKNOWN errorClass=NetworkRequestError",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=NETWORK detail=UNKNOWN errorClass=NetworkRequestError",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 detail=UNKNOWN errorClass=JiraTransportError",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_PARSE category=PARSE detail=UNKNOWN errorClass=Error",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_RECORD category=OTHER detail=UNKNOWN errorClass=Error",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=SCOPE_OR_SUBEFFECT category=POLICY detail=NETWORK_POLICY_DENIED errorClass=NetworkRequestError",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=READ_BACK category=FORMAT detail=UNKNOWN errorClass=NetworkRequestError",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER detail=UNKNOWN errorClass=Error",
-      ]);
+      expect(log.mock.calls.map(([message]) => message)).toEqual(
+        [
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=TIMEOUT detail=UNKNOWN errorClass=NetworkRequestError",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=NETWORK detail=UNKNOWN errorClass=NetworkRequestError",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 detail=UNKNOWN errorClass=JiraTransportError",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_PARSE category=PARSE detail=UNKNOWN errorClass=Error",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_RECORD category=OTHER detail=UNKNOWN errorClass=Error",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=SCOPE_OR_SUBEFFECT category=POLICY detail=NETWORK_POLICY_DENIED errorClass=NetworkRequestError",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=READ_BACK category=FORMAT detail=UNKNOWN errorClass=NetworkRequestError",
+          "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER detail=UNKNOWN errorClass=Error",
+        ].map(
+          (line) =>
+            `${line} responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false`,
+        ),
+      );
       vi.stubEnv("AWP_ENVIRONMENT", "PROD");
       logDevJiraCreateFailure("POST", new NetworkRequestError("TIMEOUT"));
       expect(log).toHaveBeenCalledTimes(8);

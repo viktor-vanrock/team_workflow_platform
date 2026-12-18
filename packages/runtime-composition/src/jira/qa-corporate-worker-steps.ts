@@ -29,7 +29,9 @@ import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
 import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
 import {
+  devJiraHttpDiagnostic,
   jiraDiagnostic,
+  jiraHttpFields,
   resetJiraDiagnostic,
   withDevJiraDiagnostic,
 } from "../pilot/dev-jira-diagnostic.ts";
@@ -248,8 +250,11 @@ export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: un
   try {
     const diagnostic = jiraDiagnostic();
     const sent = diagnostic ? ` post_sent=${diagnostic.postSent}` : "";
+    const http = diagnostic?.http
+      ? ` ${jiraHttpFields(diagnostic.http)}`
+      : " responseReceived=false httpStatus=0 bodyBytes=0 reauthAfterResponse=not_reached parsed=fail hasId=false";
     console.info(
-      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}${sent}`,
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}${sent}${http}`,
     );
   } catch {
     return;
@@ -383,9 +388,15 @@ export function createQaJiraCorporateWorkerSteps(
             const broker = createQaJiraPinnedOperationalBrokerMap(pins, transport, {
               awpProjectId: command.projectId,
               port: new PersistentJiraRequestCreatePort(
-                createQaJiraPinnedRequestCreatePort(pins, transport, command.projectId, (phase) => {
-                  failureStage = phase === "REQUEST" ? "POST" : "POST_PARSE";
-                }),
+                createQaJiraPinnedRequestCreatePort(
+                  pins,
+                  transport,
+                  command.projectId,
+                  (phase) => {
+                    failureStage = phase === "REQUEST" ? "POST" : "POST_PARSE";
+                  },
+                  devJiraHttpDiagnostic,
+                ),
                 effects,
                 claim,
                 {

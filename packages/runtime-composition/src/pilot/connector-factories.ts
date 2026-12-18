@@ -31,7 +31,7 @@ import {
   devConnectorCredentialOptions,
   qaApiWithoutProvidersDev,
 } from "./deployment-config.ts";
-import { recordJiraDeny } from "./dev-jira-diagnostic.ts";
+import { recordJiraDeny, recordJiraHttpReauth } from "./dev-jira-diagnostic.ts";
 import { NetworkRequestError, type PinnedNetworkTransport } from "./network-policy.ts";
 
 type Purpose = "CONNECTOR_READ" | "CONNECTOR_WRITE" | "CONNECTOR_WEBHOOK";
@@ -562,7 +562,13 @@ export class CorporateConnectorFactories {
       else recordJiraDeny("DENY_OTHER");
       throw error;
     }
-    await this.authorize(entry, purpose, signal);
+    try {
+      await this.authorize(entry, purpose, signal);
+      recordJiraHttpReauth(true);
+    } catch (error) {
+      recordJiraHttpReauth(false);
+      throw error;
+    }
     return response;
   }
   private async withSecret<T>(
