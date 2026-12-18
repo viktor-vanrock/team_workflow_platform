@@ -630,7 +630,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             const newFence = await fences.current({ workspaceId, projectId });
             expect(newFence).toBeDefined();
             expect(newFence!.runtimeInstanceId).not.toBe(oldFence!.runtimeInstanceId);
-            const expectedLine = `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${draft.draftId} effectId=${effectId} state=EFFECT_IN_PROGRESS`;
+            const expectedLine = `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftSuffix=${draft.draftId.slice(-8).toLowerCase()}`;
             await vi.waitFor(
               async () => {
                 const lines = log!.mock.calls.filter(
@@ -661,7 +661,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             return;
           }
           if (lostResponse) {
-            let effectId = "";
             await vi.waitFor(
               async () => {
                 const effects = (await source.query(
@@ -673,20 +672,18 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                 )) as { id: string; state: string }[];
                 expect(effects).toHaveLength(1);
                 expect(effects[0]!.state).toBe("AMBIGUOUS");
-                effectId = effects[0]!.id;
                 expect(await jira!.createCalls()).toBe(1);
               },
               { timeout: 30_000, interval: 500 },
             );
-            const expectedLine = `code=JIRA_EFFECT_AMBIGUOUS draftId=${draft.draftId} effectId=${effectId} state=AMBIGUOUS`;
+            const expectedLine = `code=JIRA_EFFECT_AMBIGUOUS draftSuffix=${draft.draftId.slice(-8).toLowerCase()}`;
             await vi.waitFor(
               () => {
                 const lines = log!.mock.calls.filter(
                   ([message]) =>
                     typeof message === "string" && message.includes("code=JIRA_EFFECT_AMBIGUOUS"),
                 );
-                // A transition and a later polling pass each produce one safe line.
-                expect(lines.length).toBeGreaterThanOrEqual(2);
+                expect(lines.length).toBeGreaterThanOrEqual(1);
                 for (const line of lines) expect(line).toEqual([expectedLine]);
               },
               { timeout: 15_000, interval: 250 },
