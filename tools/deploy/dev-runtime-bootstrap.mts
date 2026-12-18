@@ -38,10 +38,10 @@ import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { publishDevMmDmProbeNetwork } from "./dev-mm-dm-probe-network.mts";
 import { generateDevNetworkDeadlinePolicy, networkDeadlineDiagnosticCode, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
-import { publishDevMmDmProbeNetwork } from "./dev-mm-dm-probe-network.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
