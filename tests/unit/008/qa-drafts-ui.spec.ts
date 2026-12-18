@@ -17,6 +17,12 @@ vi.stubGlobal("document", dom.window.document);
 vi.stubGlobal("navigator", dom.window.navigator);
 vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
 vi.stubGlobal("sessionStorage", dom.window.sessionStorage);
+vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+  setTimeout(() => callback(performance.now()), 0),
+);
+vi.stubGlobal("cancelAnimationFrame", (handle: ReturnType<typeof setTimeout>) =>
+  clearTimeout(handle),
+);
 const { createElement } = requireWeb("react") as {
   createElement: (component: unknown, props: object) => unknown;
 };
@@ -186,6 +192,21 @@ describe("QA drafts UI", () => {
     );
     await waitFor(() => expect(request).toHaveBeenCalledOnce());
     expect(view.queryByText("Мои черновики")).toBeNull();
+  });
+  it("starts a new request with empty fields instead of restoring a previous draft", () => {
+    sessionStorage.setItem(
+      "draft",
+      JSON.stringify({ draft: { draftId: "old" }, snapshot: { title: "Старый запрос" } }),
+    );
+    const view = render(
+      createElement(QaRequesterIntake, { context: { ...context, draftStorageKey: "draft" } }),
+    );
+    expect(view.getByText("Создание QA-запроса")).toBeTruthy();
+    expect(view.queryByText("Старый запрос")).toBeNull();
+    const title = view.container.querySelector(
+      'input[placeholder="Например: проверить оплату банковской картой"]',
+    ) as HTMLInputElement;
+    expect(title.value).toBe("");
   });
   it("loads server content instead of session storage and confirms the same draft", async () => {
     sessionStorage.setItem(

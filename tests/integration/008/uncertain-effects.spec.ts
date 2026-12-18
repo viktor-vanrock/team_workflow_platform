@@ -73,7 +73,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
               response.destroy();
               return;
             }
-            reply({ id: issue.id, key: `QA-${posts}` });
+            response.writeHead(201, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                id: issue.id,
+                key: `QA-${posts}`,
+                self: `${origin}/rest/api/2/issue/${issue.id}`,
+              }),
+            );
             return;
           }
           if (request.method === "GET" && url.pathname === "/rest/api/2/project/RNDB2C") {
@@ -173,6 +180,19 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true").each(POSTGRES_TES
       };
       return { effectId, repository, persistent, execute, restart };
     }
+    it("confirms a DC 10 create from a 201 id/key/self response with exactly one POST", async () => {
+      lost = false;
+      const value = await effect("jira-dc-10-v2");
+      await expect(value.execute()).resolves.toMatchObject({
+        status: "CONFIRMED",
+        externalEntityId: "10001",
+      });
+      expect(posts).toBe(1);
+      expect(await value.repository().byEffectId(value.effectId)).toMatchObject({
+        state: "CONFIRMED",
+        externalEntityId: "10001",
+      });
+    });
     it.each(["jira-cloud-v3", "jira-dc-10-v2"] as const)(
       "never treats delayed %s search as proof a lost write was absent",
       async (dialect) => {

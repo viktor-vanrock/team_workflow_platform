@@ -32,7 +32,12 @@ import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { startJiraHttpFixture008 } from "../../support/008-jira-http-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
-const endpoints = vi.hoisted(() => ({ jiraPort: 0, vaultPort: 0, mattermostPort: 0 }));
+const endpoints = vi.hoisted(() => ({
+  jiraPort: 0,
+  vaultPort: 0,
+  mattermostPort: 0,
+  delayCreate: false,
+}));
 
 // Only the transport in this test is redirected. The corporate origin, routes,
 // DNS/CIDR checks and all application authorization remain in use.
@@ -78,7 +83,17 @@ vi.mock("node:https", async (importOriginal) => {
           headers: options.headers,
           signal: options.signal,
         },
-        args[1] as (response: import("node:http").IncomingMessage) => void,
+        (response) => {
+          const callback = args[1] as (response: import("node:http").IncomingMessage) => void;
+          if (
+            endpoints.delayCreate &&
+            options.servername === "tasks.sberdevices.ru" &&
+            options.method === "POST" &&
+            options.path === "/rest/api/2/issue"
+          )
+            setTimeout(() => callback(response), 12_000);
+          else callback(response);
+        },
       );
     },
   };
@@ -115,6 +130,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
     it.each(
       POSTGRES_TEST_IMAGES.flatMap((image) =>
         [
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            delayCreate: true,
+            scenario: "confirms a Jira POST after a 12 second response delay without another POST",
+          },
           {
             image,
             lostResponse: false,
@@ -185,6 +208,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           mattermostEnabled: false,
           mattermostLostResponse: false,
           noValidate: false,
+          delayCreate: false,
           ...scenario,
         })),
       ),
@@ -198,6 +222,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         mattermostEnabled,
         mattermostLostResponse,
         noValidate,
+        delayCreate,
       }) => {
         const log =
           lostResponse || crashAfterResponse || mattermostLostResponse
@@ -562,6 +587,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             { timeout: 30_000, interval: 500 },
           );
           if (lostResponse) await jira.setScenario("TIMEOUT_AFTER_EFFECT");
+          endpoints.delayCreate = delayCreate;
           // Simulate termination precisely after the real Jira success response and before
           // the connector persists its external ID. No guard, claim, fence or lease is replaced.
           let returnedIssueId: string | undefined;
@@ -630,7 +656,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             const newFence = await fences.current({ workspaceId, projectId });
             expect(newFence).toBeDefined();
             expect(newFence!.runtimeInstanceId).not.toBe(oldFence!.runtimeInstanceId);
-            const expectedLine = `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${draft.draftId} effectId=${effectId} state=EFFECT_IN_PROGRESS`;
+            const expectedLine = `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftSuffix=${draft.draftId.slice(-8).toLowerCase()}`;
             await vi.waitFor(
               async () => {
                 const lines = log!.mock.calls.filter(
@@ -661,7 +687,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             return;
           }
           if (lostResponse) {
-            let effectId = "";
             await vi.waitFor(
               async () => {
                 const effects = (await source.query(
@@ -673,20 +698,18 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                 )) as { id: string; state: string }[];
                 expect(effects).toHaveLength(1);
                 expect(effects[0]!.state).toBe("AMBIGUOUS");
-                effectId = effects[0]!.id;
                 expect(await jira!.createCalls()).toBe(1);
               },
               { timeout: 30_000, interval: 500 },
             );
-            const expectedLine = `code=JIRA_EFFECT_AMBIGUOUS draftId=${draft.draftId} effectId=${effectId} state=AMBIGUOUS`;
+            const expectedLine = `code=JIRA_EFFECT_AMBIGUOUS draftSuffix=${draft.draftId.slice(-8).toLowerCase()}`;
             await vi.waitFor(
               () => {
                 const lines = log!.mock.calls.filter(
                   ([message]) =>
                     typeof message === "string" && message.includes("code=JIRA_EFFECT_AMBIGUOUS"),
                 );
-                // A transition and a later polling pass each produce one safe line.
-                expect(lines.length).toBeGreaterThanOrEqual(2);
+                expect(lines.length).toBeGreaterThanOrEqual(1);
                 for (const line of lines) expect(line).toEqual([expectedLine]);
               },
               { timeout: 15_000, interval: 250 },
@@ -719,6 +742,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             { timeout: 30_000, interval: 500 },
           );
           expect(await jira.createCalls()).toBe(1);
+          if (delayCreate) {
+            const rows = await source.query(
+              "SELECT e.state,c.state AS command_state FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id WHERE c.id=$1",
+              [first.commandId],
+            );
+            expect(rows).toEqual([{ state: "CONFIRMED", command_state: "CONFIRMED" }]);
+          }
           if (mattermostEnabled) {
             await vi.waitFor(() => expect(mattermostPosts).toHaveLength(1), {
               timeout: 30_000,
@@ -779,7 +809,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             secondWorker = await startCorporateWorkerHost();
             expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
             expect((await fetch(`${await secondWorker.getUrl()}/health/ready`)).status).toBe(200);
-            expect((await confirm()).commandId).toBe(first.commandId);
+            await expect(confirm()).rejects.toThrow("PILOT_PIN_CONFLICT");
+            const commands = await source.query(
+              "SELECT id FROM connector_commands WHERE workspace_id=$1 AND project_id=$2 AND operation='request.create' AND payload #>> '{metadata,source,intakeDraftId}'=$3",
+              [workspaceId, projectId, draft.draftId],
+            );
+            expect(commands).toEqual([{ id: first.commandId }]);
             await new Promise<void>((resolve) => {
               setTimeout(resolve, 3000);
             });
@@ -826,6 +861,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             mattermost.close(() => resolve());
           });
           endpoints.jiraPort = 0;
+          endpoints.delayCreate = false;
           endpoints.vaultPort = 0;
           endpoints.mattermostPort = 0;
           await fixture.close();

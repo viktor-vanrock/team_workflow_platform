@@ -13,6 +13,7 @@ import {
   publishDevMattermostNetworkPolicy,
 } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
+import { publishDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -195,14 +196,24 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const configurationAudits = await configurationSnapshot();
           expect(configuration.document).toMatchObject({
             provider: "mattermost",
-            projects: [{ projectId, endpoint: "https://mm.sberdevices.ru", integrationBindingRef: configuration.integrationBindingRef }],
+            projects: [
+              {
+                projectId,
+                endpoint: "https://mm.sberdevices.ru",
+                integrationBindingRef: configuration.integrationBindingRef,
+              },
+            ],
           });
           const bindingAudits = (await fixture.source.query(
             "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
             [workspaceId, projectId],
           )) as { actor: { kind: string } }[];
           expect(bindingAudits).toHaveLength(2);
-          expect(bindingAudits.every((entry: { actor: { kind: string } }) => entry.actor.kind === "SERVICE")).toBe(true);
+          expect(
+            bindingAudits.every(
+              (entry: { actor: { kind: string } }) => entry.actor.kind === "SERVICE",
+            ),
+          ).toBe(true);
           expect(configurationAudits).toHaveLength(2);
           expect(
             configurationAudits.every(
@@ -212,11 +223,29 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(
             await publishDevMattermostConfiguration(fixture.source, env, evidence.ref),
           ).toEqual(configuration);
+          const upgraded = await publishDevNetworkDeadlinePolicy(fixture.source, env, true, false);
+          expect(upgraded.version).toBe(3);
+          const upgradedSnapshot = await snapshot();
+          expect(upgradedSnapshot).toHaveLength(3);
+          expect((upgradedSnapshot as unknown[]).slice(0, 2)).toEqual(after);
+          expect(upgradedSnapshot[2].semantic_body.document).toEqual({
+            ...after[1].semantic_body.document,
+            deadlineMs: 25_000,
+          });
+          expect(await publishDevNetworkDeadlinePolicy(fixture.source, env, true, false)).toEqual(
+            upgraded,
+          );
+          expect(
+            await publishDevMattermostConfiguration(fixture.source, env, evidence.ref),
+          ).toEqual(configuration);
+          expect(await snapshot()).toEqual(upgradedSnapshot);
           expect(await configurationSnapshot()).toEqual(configurationAudits);
-          expect(await fixture.source.query(
-            "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
-            [workspaceId, projectId],
-          )).toEqual(bindingAudits);
+          expect(
+            await fixture.source.query(
+              "SELECT action,actor,attributes FROM audit_events WHERE workspace_id=$1 AND project_id=$2 AND action IN ('mattermost-binding.bootstrap','mattermost-runtime-binding.bootstrap') ORDER BY action",
+              [workspaceId, projectId],
+            ),
+          ).toEqual(bindingAudits);
           const published = await fixture.source.query(
             "SELECT r.content FROM connector_profile_revisions r WHERE r.workspace_id=$1 AND r.header_id=$2 AND r.version=1",
             [workspaceId, configuration.profile.id],

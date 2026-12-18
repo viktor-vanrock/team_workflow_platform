@@ -30,6 +30,14 @@ function lookupRecord(lookup: JiraEffectLookup): Readonly<{
   return Object.freeze({ state: lookup.state, matchCount: 0 });
 }
 
+function notify(callback: (() => void) | undefined): void {
+  try {
+    callback?.();
+  } catch {
+    return;
+  }
+}
+
 /** Adds a durable Connector-owned recovery ledger around the pure Jira port. */
 export class PersistentJiraRequestCreatePort implements RequestCreatePort {
   constructor(
@@ -38,8 +46,13 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
     private readonly claim: JiraEffectClaim,
     private readonly options: Readonly<{
       ambiguousOnCreateFailure?: boolean;
+      onCreateStart?: () => void;
+      onCreateFailure?: (error: unknown) => void;
+      onCreateIdReceived?: () => void;
+      onCreateIdRecorded?: () => void;
       onCreated?: () => void;
       onObserve?: () => void;
+      onScopeOrSubEffect?: () => void;
     }> = {},
   ) {}
 
@@ -102,15 +115,19 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
       throw new Error("JIRA_DRAFT_CREATE_AMBIGUOUS");
     }
     let created: Readonly<{ externalEntityId: string }>;
+    notify(this.options.onCreateStart);
     try {
       created = await this.delegate.create(input);
     } catch (error) {
+      notify(() => this.options.onCreateFailure?.(error));
       if (this.options.ambiguousOnCreateFailure)
         await this.effects.markCreateOutcomeUnknown(this.claim, new Date());
       throw error;
     }
+    notify(this.options.onCreateIdReceived);
     this.options.onCreated?.();
     await this.effects.recordCreated(this.claim, created.externalEntityId, new Date());
+    notify(this.options.onCreateIdRecorded);
     return created;
   }
 
@@ -133,12 +150,14 @@ export class PersistentJiraRequestCreatePort implements RequestCreatePort {
   get assertScope(): RequestCreatePort["assertScope"] {
     if (!this.delegate.assertScope) return undefined;
     return async (externalEntityId, sourceDraftId) => {
+      notify(this.options.onScopeOrSubEffect);
       await this.effects.assertClaim(this.claim, new Date());
       await this.delegate.assertScope!(externalEntityId, sourceDraftId);
     };
   }
 
   async applySubEffect(externalEntityId: string, effect: RequestSubEffect): Promise<string> {
+    notify(this.options.onScopeOrSubEffect);
     if (!this.delegate.applySubEffect) throw new Error("JIRA_SUB_EFFECT_PORT_REQUIRED");
     await this.effects.assertClaim(this.claim, new Date());
     return await this.delegate.applySubEffect(externalEntityId, effect);

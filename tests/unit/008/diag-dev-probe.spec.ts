@@ -16,11 +16,47 @@ case "$*" in
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers[*].name}"*) echo worker ;;
   *"logs worker-demo"*)
+    case "$*" in *--since=60m*--tail=-1*--timestamps=true*) ;; *) exit 2 ;; esac
     case "$*" in
-      *--previous*) echo 'DEV_JIRA_PROBE operation=request.read status=UNAVAILABLE' ;;
-      *) echo 'DEV_JIRA_PROBE operation=request.create status=AVAILABLE' ;;
+      *--previous*) echo '2026-12-18T10:00:00Z DEV_JIRA_PROBE operation=request.read status=UNAVAILABLE' ;;
+      *) echo '2026-12-18T10:00:00Z DEV_JIRA_PROBE operation=request.create status=AVAILABLE' ;;
     esac
+    echo '2026-12-18T10:00:01Z source=DB digest=private-digest deploymentId=private-deployment'
+    echo '2026-12-18T10:00:02Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PILOT_PIN_CONFLICT draftId=private-id'
+    echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT'
+    echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=DEPLOYMENT_REVISION_STALE'
+    echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error extra=private-data'
+    echo '2026-12-18T10:00:04Z {"message":"worker.contribution.deferred","reasonCode":"DEFERRED"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log","reasonCode":"UNEXPECTED_FAILURE"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log"}'
+    echo '2026-12-18T10:00:04Z {"message":"framework.log"}'
+    echo 'invalid-time CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED'
+    echo '2026-12-18T10:00:05Z code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=private-id effectId=private-effect'
+    echo '2026-12-18T10:00:06Z code=JIRA_EFFECT_AMBIGUOUS draftSuffix=deadbeef effectId=private-effect'
+    echo '2026-12-18T10:00:07Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON email=user@example.test'
+    echo '2026-12-18T10:00:08Z UNTRUSTED_MESSAGE code=PRIVATE_CUSTOM_CODE reasonCode=PRIVATE_REASON'
     echo 'DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=aaaaaaaa post_sent=true extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503 extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY errorClass=Error post_sent=false token=private-value'
+    for detail in DENY_GUARD_DEPLOYMENT_STALE DENY_GUARD_ONBOARDING_VERSION DENY_GUARD_FENCE DENY_BINDING_CHAIN DENY_NETWORK_POLICY DENY_SECRET_UNAVAILABLE DENY_TIMEOUT DENY_TLS DENY_OTHER; do
+      echo "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=$detail errorClass=Error post_sent=false"
+    done
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
+    echo 'DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE extra=private-data'
+    echo 'DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false extra=private-data'
+    echo 'DEV_JIRA_HTTP step=CREATE leaseRemainingMs=118000 responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false extra=private-data'
+    echo 'DEV_JIRA_CREATE code=JIRA_CREATED draftSuffix=deadbeef leaseRemainingMs=117000 extra=private-data'
+    for attempt in 1 2; do
+      echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE draftSuffix=deadbeef extra=private-data'
+    done
+    echo 'DEV_JIRA_HTTP step=PRIVATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
@@ -37,23 +73,164 @@ esac
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
     expect(output.match(/DEV_JIRA_PROBE operation=request\.create status=AVAILABLE/g)).toHaveLength(
-      2,
+      1,
     );
     expect(output.match(/DEV_JIRA_PROBE operation=request\.read status=UNAVAILABLE/g)).toHaveLength(
-      2,
+      1,
     );
-    expect(output).toContain("[REDACTED sensitive line]");
+    expect(output).toContain("[redacted 3 sensitive lines]");
     expect(output).not.toContain("private-value");
     expect(output).not.toContain("private-data");
     expect(output.match(/DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef/g)).toHaveLength(
-      4,
+      2,
     );
     expect(output).not.toContain("DEV_JIRA_CREATE code=UNTRUSTED");
-    expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(4);
-    expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(4);
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECEIVED draftSuffix=deadbeef/g),
+    ).toHaveLength(2);
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef/g),
+    ).toHaveLength(2);
+    expect(output).toContain("code POST_ID_RECEIVED count=1");
+    expect(output).toContain("code POST_ID_RECORDED count=2");
+    expect(
+      output.match(/DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=aaaaaaaa post_sent=true/g),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_SECRET_POLICY post_sent=false responseReceived=UNKNOWN count=1/g,
+      ),
+    ).toHaveLength(2);
+    for (const detail of [
+      "DENY_GUARD_DEPLOYMENT_STALE",
+      "DENY_GUARD_ONBOARDING_VERSION",
+      "DENY_GUARD_FENCE",
+      "DENY_BINDING_CHAIN",
+      "DENY_NETWORK_POLICY",
+      "DENY_SECRET_UNAVAILABLE",
+      "DENY_TIMEOUT",
+      "DENY_TLS",
+      "DENY_OTHER",
+    ]) {
+      expect(
+        output.match(
+          new RegExp(`detail=${detail} post_sent=false responseReceived=UNKNOWN count=1`, "g"),
+        ),
+      ).toHaveLength(2);
+    }
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error/g,
+      ),
+    ).toHaveLength(2);
+    expect(output.match(/DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503/g)).toHaveLength(
+      2,
+    );
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP detail=UNKNOWN post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER detail=UNKNOWN post_sent=UNKNOWN responseReceived=UNKNOWN count=1/g,
+      ),
+    ).toHaveLength(2);
+    expect(output).not.toContain("PRIVATE_STAGE");
+    expect(
+      output.match(
+        /DEV_JIRA_HTTP step=CREATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE/g,
+      ),
+    ).toHaveLength(2);
+    expect(output).not.toContain("DEV_JIRA_HTTP step=PRIVATE");
+    expect(output).toContain("leaseRemainingMs=118000 responseReceived=false");
+    expect(output).toContain("draftSuffix=deadbeef leaseRemainingMs=117000");
+    expect(
+      output.match(
+        /DEV_JIRA_HTTP step=CREATE responseReceived=false httpStatus=0 bodyBytes=0 elapsedMs=12400 reauthAfterResponse=not_reached parsed=fail hasId=false/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=DENY_GUARD_FENCE errorClass=Error post_sent=true responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE draftSuffix=deadbeef/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /stage=POST category=OTHER detail=DENY_GUARD_FENCE post_sent=true responseReceived=true count=2/g,
+      ),
+    ).toHaveLength(2);
+    expect(output.match(/DEV_JIRA_MAINTENANCE code=REPORT_INVALID/g)).toHaveLength(2);
+    expect(output.match(/DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID/g)).toHaveLength(2);
     expect(
       output.match(/QA_CONFIRM_REJECTED code=QA_JIRA_VALIDATION_EVIDENCE_PENDING/g),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
+    expect(output.match(/^source=DB$/gm)).toHaveLength(2);
+    expect(output).toContain(
+      "CORPORATE_JIRA_COMMAND_DEFERRED count=4 last=2026-12-18T10:00:03.123Z",
+    );
+    expect(output).toContain("worker.contribution.deferred count=1 last=2026-12-18T10:00:04Z");
+    expect(output).toContain("CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED count=1 last=unknown");
+    expect(output).toContain("message framework.log count=3");
+    expect(output).toContain("reasonCode PILOT_PIN_CONFLICT count=1");
+    expect(output).toContain("reasonCode PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT count=1");
+    expect(output).toContain("reasonCode DEPLOYMENT_REVISION_STALE count=1");
+    expect(output).toContain("reasonCode DEFERRED count=1");
+    expect(output).toContain("reasonCode UNEXPECTED_FAILURE count=1");
+    expect(output).toContain("reasonCode OTHER count=1");
+    expect(output).toContain("code OTHER count=2");
+    expect(output).toContain("code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED");
+    expect(output).toContain("code=JIRA_EFFECT_AMBIGUOUS draftSuffix=deadbeef");
+    expect(output).not.toContain("reasonCode=PILOT_PIN_CONFLICT");
+    for (const hidden of [
+      "INVALID_WORKER_LOG_OPTIONS",
+      "private-digest",
+      "private-deployment",
+      "private-id",
+      "private-effect",
+      "user@example.test",
+      "PRIVATE_CUSTOM_CODE",
+      "PRIVATE_REASON",
+    ]) {
+      expect(output).not.toContain(hidden);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("passes only closed bootstrap diagnostics through the pod log filter", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-bootstrap-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/qa-api-bootstrap ;;
+  *"get pod qa-api-bootstrap -o jsonpath={.status.phase}"*) echo Failed ;;
+  *"get pod qa-api-bootstrap -o jsonpath={.spec.containers[*].name}"*) echo qa-runtime-bootstrap ;;
+  *"logs qa-api-bootstrap"*)
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error private-text'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=PRIVATE_CODE errorClass=Error'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=PRIVATE_STEP code=OTHER errorClass=Error'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError extra=private-data'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error extra=private-data'
+    echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error extra=private-data'
+    ;;
+  *"auth can-i"*) echo no ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error");
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError");
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error");
+    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error");
+    for (const secret of ["private-text", "private-data", "PRIVATE_CODE", "PRIVATE_STEP"]) expect(output).not.toContain(secret);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

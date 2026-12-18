@@ -124,27 +124,9 @@ export function QaRequesterIntake({
   const [historicalSessionId, setHistoricalSessionId] = useState("");
   const [historicalVersion, setHistoricalVersion] = useState("");
   const [historicalHash, setHistoricalHash] = useState("");
-  const [saved] = useState(() => {
-    if (draftId || !context.draftStorageKey) return undefined;
-    try {
-      const raw = sessionStorage.getItem(context.draftStorageKey);
-      if (!raw || raw.length > 30_000) return undefined;
-      const value = JSON.parse(raw) as { draft?: DraftState; snapshot?: RequestSnapshot };
-      if (
-        !value.draft ||
-        typeof value.draft.draftId !== "string" ||
-        !value.snapshot ||
-        typeof value.snapshot.title !== "string"
-      )
-        return undefined;
-      return value;
-    } catch {
-      return undefined;
-    }
-  });
-  const [draft, setDraft] = useState<DraftState | undefined>(saved?.draft);
-  const [snapshot, setSnapshot] = useState<RequestSnapshot | undefined>(saved?.snapshot);
-  const [phase, setPhase] = useState<IntakePhase>(saved ? "review" : "editing");
+  const [draft, setDraft] = useState<DraftState>();
+  const [snapshot, setSnapshot] = useState<RequestSnapshot>();
+  const [phase, setPhase] = useState<IntakePhase>("editing");
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [notice, setNotice] = useState("");
   const [isError, setIsError] = useState(false);
@@ -236,12 +218,6 @@ export function QaRequesterIntake({
       ) {
         const id = String(current.work_item_id);
         setPhase("confirmed");
-        if (context.draftStorageKey)
-          try {
-            sessionStorage.removeItem(context.draftStorageKey);
-          } catch {
-            /* Optional storage. */
-          }
         setPolling(false);
         setIsError(false);
         setNotice(
@@ -263,7 +239,7 @@ export function QaRequesterIntake({
         );
       }
     },
-    [context.draftStorageKey],
+    [],
   );
   const refreshStatus = useCallback(
     async (signal?: AbortSignal) => {
@@ -364,15 +340,6 @@ export function QaRequesterIntake({
       if (!live.current) return;
       setDraft(created);
       setSnapshot(saved);
-      if (context.draftStorageKey)
-        try {
-          sessionStorage.setItem(
-            context.draftStorageKey,
-            JSON.stringify({ draft: created, snapshot: saved }),
-          );
-        } catch {
-          /* Draft remains on the server. */
-        }
       setStatus(undefined);
       setPhase("review");
     } catch {
@@ -703,12 +670,6 @@ export function QaRequesterIntake({
                 {!draftId && <Button
                   disabled={busy}
                   onClick={() => {
-                    if (context.draftStorageKey)
-                      try {
-                        sessionStorage.removeItem(context.draftStorageKey);
-                      } catch {
-                        /* Optional storage. */
-                      }
                     setDraft(undefined);
                     setSnapshot(undefined);
                     setNotice("");

@@ -31,7 +31,8 @@ import {
   devConnectorCredentialOptions,
   qaApiWithoutProvidersDev,
 } from "./deployment-config.ts";
-import type { PinnedNetworkTransport } from "./network-policy.ts";
+import { recordJiraDeny, recordJiraHttpReauth } from "./dev-jira-diagnostic.ts";
+import { NetworkRequestError, type PinnedNetworkTransport } from "./network-policy.ts";
 
 type Purpose = "CONNECTOR_READ" | "CONNECTOR_WRITE" | "CONNECTOR_WEBHOOK";
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
@@ -498,6 +499,7 @@ export class CorporateConnectorFactories {
       )
         throw denied();
     } catch {
+      recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_OTHER");
       throw denied();
     }
   }
@@ -515,10 +517,16 @@ export class CorporateConnectorFactories {
           : url.pathname === route.path ||
             url.pathname.startsWith(route.path.endsWith("/") ? route.path : `${route.path}/`)),
     );
-    if (url.origin !== entry.binding.endpoint || matches.length !== 1) throw denied();
+    if (url.origin !== entry.binding.endpoint || matches.length !== 1) {
+      recordJiraDeny("DENY_BINDING_CHAIN");
+      throw denied();
+    }
     const purpose = matches[0]!.purpose;
     await this.authorize(entry, purpose, signal);
-    if (!(await this.options.network.authorizeEndpoint(url.href, method, signal))) throw denied();
+    if (!(await this.options.network.authorizeEndpoint(url.href, method, signal))) {
+      recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_NETWORK_POLICY");
+      throw denied();
+    }
     return purpose;
   }
   private async send(
@@ -543,8 +551,24 @@ export class CorporateConnectorFactories {
       ),
     ]);
     if ((await this.prepare(entry, url, init.method ?? "GET", signal)) !== purpose) throw denied();
-    const response = await this.options.network.fetch(url, { ...init, signal, redirect: "error" });
-    await this.authorize(entry, purpose, signal);
+    let response: Response;
+    try {
+      response = await this.options.network.fetch(url, { ...init, signal, redirect: "error" });
+    } catch (error) {
+      if (signal.aborted || (error instanceof NetworkRequestError && error.category === "TIMEOUT"))
+        recordJiraDeny("DENY_TIMEOUT");
+      else if (error instanceof NetworkRequestError && error.category === "POLICY")
+        recordJiraDeny("DENY_NETWORK_POLICY");
+      else recordJiraDeny("DENY_OTHER");
+      throw error;
+    }
+    try {
+      await this.authorize(entry, purpose, signal);
+      recordJiraHttpReauth(true);
+    } catch (error) {
+      recordJiraHttpReauth(false);
+      throw error;
+    }
     return response;
   }
   private async withSecret<T>(
@@ -554,6 +578,7 @@ export class CorporateConnectorFactories {
     consume: (bytes: Uint8Array) => Promise<T>,
   ): Promise<T> {
     let material: Buffer | undefined;
+    let phase: "AUTHORITY" | "CREDENTIAL" | "SEND" = "AUTHORITY";
     let timer: ReturnType<typeof setTimeout> | undefined;
     const erase = () => material?.fill(0);
     try {
@@ -574,6 +599,7 @@ export class CorporateConnectorFactories {
         })
       )
         throw denied();
+      phase = "CREDENTIAL";
       const resolver = new VaultSecretResolver(
         this.options.vault,
         mapping.use,
@@ -586,6 +612,7 @@ export class CorporateConnectorFactories {
         resolver.resolve(mapping.secretRef, secretAllowedUseHash(mapping), signal),
         signal,
       );
+      phase = "AUTHORITY";
       const expiresAt = Date.parse(String(lease.metadata.expiresAt));
       if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw denied();
       material = lease.withMaterial(new Date(), (bytes) => Buffer.from(bytes));
@@ -598,12 +625,15 @@ export class CorporateConnectorFactories {
         expiresAt <= Date.now() ||
         !(await this.options.secretAuthorization.authorize(mapping.use, mapping, signal)) ||
         !this.options.secretAuthorization.isCurrent(mapping.use, mapping)
-      )
+      ) {
+        recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_SECRET_POLICY");
         throw denied();
+      }
       const leaseSignal = AbortSignal.any([
         signal,
         AbortSignal.timeout(Math.max(1, expiresAt - Date.now())),
       ]);
+      phase = "SEND";
       const result = await bounded(
         this.#leaseSignal.run(leaseSignal, () => consume(material!)),
         leaseSignal,
@@ -613,10 +643,21 @@ export class CorporateConnectorFactories {
         expiresAt <= Date.now() ||
         !(await this.options.secretAuthorization.authorize(mapping.use, mapping, signal)) ||
         !this.options.secretAuthorization.isCurrent(mapping.use, mapping)
-      )
+      ) {
+        recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_SECRET_POLICY");
         throw denied();
+      }
       return result;
     } catch (error) {
+      if (signal.aborted) recordJiraDeny("DENY_TIMEOUT");
+      else if (phase === "CREDENTIAL") {
+        if (
+          error instanceof Error &&
+          ["SECRET_USE_DENIED", "SECRET_MAPPING_INVALID"].includes(error.message)
+        )
+          recordJiraDeny("DENY_SECRET_POLICY");
+        else recordJiraDeny("DENY_SECRET_UNAVAILABLE");
+      } else recordJiraDeny("DENY_OTHER");
       // HTTP status survives for classified recovery; provider payloads and secret errors never do.
       if (
         error instanceof Error &&

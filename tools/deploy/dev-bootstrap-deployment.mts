@@ -2,16 +2,20 @@ import { pilotContentHash, samePilotRef } from "../../packages/platform-core/src
 import { workspaceIdentityPolicyDocument } from "../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { devMattermostEnabled, devMattermostEndpoint } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { parseDeploymentPolicy } from "../../packages/runtime-composition/src/pilot/deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "../../packages/runtime-composition/src/pilot/dev-gitlab-network.ts";
 import {
   devBootstrapProjectId,
   devBootstrapWorkspaceId,
   generateDevBootstrapPolicies,
 } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
+import { generateDevGitLabNetworkPolicy } from "./dev-gitlab-network-bootstrap.mts";
+import type { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts";
 import type { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { generateDevMattermostNetworkPolicy } from "./dev-mattermost-network-bootstrap.mts";
 import type { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { generateDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 
 export function readDevBootstrapImageDigest(env: NodeJS.ProcessEnv): string {
   const imageDigest = env.AWP_RUNTIME_IMAGE_DIGEST?.trim();
@@ -25,10 +29,13 @@ export function generateDevBootstrapDeployment(
   env: NodeJS.ProcessEnv,
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
+  gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
 ) {
   if (mattermost && (!jira || !devMattermostEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
-  const jiraNetwork = mattermost ? { kind: "NETWORK_POLICY" as const, ...generateDevMattermostNetworkPolicy(env) } : generateDevJiraNetworkPolicy(env);
+  if (gitlab && (!jira || !devGitLabEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+  const jiraNetwork = jira ? generateDevNetworkDeadlinePolicy(env, Boolean(mattermost), Boolean(gitlab)) : gitlab ? generateDevGitLabNetworkPolicy(env, Boolean(mattermost)) : mattermost ? { kind: "NETWORK_POLICY" as const, ...generateDevMattermostNetworkPolicy(env) } : generateDevJiraNetworkPolicy(env);
   const policies = [
     ...generateDevBootstrapPolicies(env).map((policy) =>
       policy.kind === "NETWORK_POLICY" ? jiraNetwork : policy,
@@ -45,6 +52,8 @@ export function generateDevBootstrapDeployment(
       : []),
     ...(mattermost ? [{ kind: "CONNECTOR_BINDING" as const, ref: mattermost.ref,
       document: mattermost.document, validUntil: mattermost.validUntil }] : []),
+    ...(gitlab ? [{ kind: "CONNECTOR_BINDING" as const, ref: gitlab.ref,
+      document: gitlab.document, validUntil: gitlab.validUntil }] : []),
   ];
   const imageDigest = readDevBootstrapImageDigest(env);
   const workspace = readDevBootstrapWorkspace(env);
@@ -89,6 +98,7 @@ export function generateDevBootstrapDeployment(
       connectorBindings: [
         ...(jira ? [{ provider: "jira", ref: jira.ref }] : []),
         ...(mattermost ? [{ provider: "mattermost", ref: mattermost.ref }] : []),
+        ...(gitlab ? [{ provider: "gitlab", ref: gitlab.ref }] : []),
       ],
       endpoints: [
         ...(jira
@@ -107,6 +117,8 @@ export function generateDevBootstrapDeployment(
           : []),
         ...(mattermost ? [{ purpose: "mattermost", url: devMattermostEndpoint().origin,
           allowedOrigin: devMattermostEndpoint().origin }] : []),
+        ...(gitlab ? [{ purpose: "gitlab", url: devGitLabEndpoint().origin,
+          allowedOrigin: devGitLabEndpoint().origin }] : []),
         { purpose: "browser", url: browser, allowedOrigin: browser },
         { purpose: "callback", url: `${browser}/api/v1/auth/callback`, allowedOrigin: browser },
         { purpose: "identity", url: identity, allowedOrigin: "https://sso.sberdevices.ru" },

@@ -18,6 +18,7 @@ import {
   type DeploymentPolicyValidationOptions,
   parseDeploymentPolicy,
 } from "./deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "./dev-gitlab-network.ts";
 import { PinnedNetworkTransport } from "./network-policy.ts";
 
 export interface DeploymentStartupPort {
@@ -143,7 +144,10 @@ export class DeploymentStartup implements DeploymentStartupPort {
                     }) &&
                     value.url === devMattermostEndpoint().origin &&
                     request.url === `${value.url}/api/v4/posts` &&
-                    request.method === "POST")) &&
+                    request.method === "POST") ||
+                  (value.purpose === "gitlab" && this.policy.projectIds.length === 1 &&
+                    devGitLabEnabled(input.policyValidation?.env ?? {}, { workspaceId: this.policy.workspaceId, projectId: this.policy.projectIds[0]! }) &&
+                    value.url === devGitLabEndpoint().origin && request.url === `${value.url}/api/v4/projects/141564/merge_requests` && request.method === "GET")) &&
                 ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method),
             ),
         )

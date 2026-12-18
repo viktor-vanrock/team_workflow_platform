@@ -1,7 +1,7 @@
 import { type JsonValue, sha256 } from "@awp/platform-contracts";
 
 import type { JiraDialect } from "../dialects/jira-cloud-v3.ts";
-import type { JiraRestClient } from "../http/jira-rest-client.ts";
+import type { JiraRequest, JiraRestClient } from "../http/jira-rest-client.ts";
 import { type JiraEffectLookup, lookupJiraEffect } from "./jira-effect-control.ts";
 import type { RequestCreateObservation, RequestCreatePort } from "./request-create.ts";
 import type { RequestSubEffect } from "./request-create-reconciliation.ts";
@@ -25,6 +25,13 @@ export interface JiraHttpRequestCreatePortOptions {
   readonly issueLinkDirection?: "INWARD" | "OUTWARD";
   readonly remoteLinkStrategy?: JiraRemoteLinkWriteStrategy;
   readonly maxSearchPages?: number;
+  readonly onPostFailure?: (phase: "REQUEST" | "RESPONSE", error: unknown) => void;
+  readonly httpDiagnostic?: JiraHttpDiagnostic;
+}
+
+export interface JiraHttpDiagnostic {
+  run<T>(step: "CREATE" | "SEARCH" | "READ", work: () => Promise<T>): Promise<T>;
+  parsed(value: unknown): void;
 }
 
 interface JiraSearchIssue {
@@ -94,9 +101,12 @@ function asRecord(value: unknown, code: string): Readonly<Record<string, unknown
 async function responseJson(
   response: Response,
   code: string,
+  diagnostic?: JiraHttpDiagnostic,
 ): Promise<Readonly<Record<string, unknown>>> {
   try {
-    return asRecord(await response.json(), code);
+    const value: unknown = await response.json();
+    diagnostic?.parsed(value);
+    return asRecord(value, code);
   } catch (error) {
     if (error instanceof Error && error.message === code) throw error;
     throw new Error(code, { cause: error });
@@ -206,8 +216,12 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
   readonly #issueLinkDirection: "INWARD" | "OUTWARD";
   readonly #remoteLinkStrategy: JiraRemoteLinkWriteStrategy;
   readonly #maxSearchPages: number;
+  readonly #onPostFailure: JiraHttpRequestCreatePortOptions["onPostFailure"];
+  readonly #httpDiagnostic: JiraHttpDiagnostic | undefined;
 
   constructor(options: JiraHttpRequestCreatePortOptions) {
+    this.#onPostFailure = options.onPostFailure;
+    this.#httpDiagnostic = options.httpDiagnostic;
     assertIdentifier(options.projectId, "JIRA_REQUEST_PROJECT_ID_INVALID");
     assertIdentifier(options.issueTypeId, "JIRA_REQUEST_ISSUE_TYPE_ID_INVALID");
     if (
@@ -264,6 +278,20 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
     this.#maxSearchPages = maxSearchPages;
   }
 
+  async #requestJson(
+    step: "CREATE" | "SEARCH" | "READ",
+    request: JiraRequest,
+    code: string,
+    onResponse?: () => void,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    const work = async () => {
+      const response = await this.#client.request(request);
+      onResponse?.();
+      return responseJson(response, code, this.#httpDiagnostic);
+    };
+    return this.#httpDiagnostic ? this.#httpDiagnostic.run(step, work) : work();
+  }
+
   async lookup(marker: string, sourceDraftId?: string): Promise<JiraEffectLookup> {
     assertMarker(marker);
     const searchMarker = this.#markerStrategy === "LABEL" ? draftLabel(sourceDraftId) : marker;
@@ -287,12 +315,9 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
       } else {
         query.set("startAt", String(startAt));
       }
-      const response = await this.#client.request({
-        method: "GET",
-        path: `${this.#dialect.searchPath()}?${query}`,
-      });
-      const page = (await responseJson(
-        response,
+      const page = (await this.#requestJson(
+        "SEARCH",
+        { method: "GET", path: `${this.#dialect.searchPath()}?${query}` },
         "JIRA_MARKER_SEARCH_RESPONSE_INVALID",
       )) as JiraSearchPage;
       if (!Array.isArray(page.issues)) throw new Error("JIRA_MARKER_SEARCH_ISSUES_INVALID");
@@ -372,25 +397,45 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
       issuetype: Object.freeze({ id: this.#issueTypeId }),
       [this.#markerFieldId]: markerValue,
     });
-    const response = await this.#client.request({
-      method: "POST",
-      path: this.#dialect.createIssuePath(),
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ fields }),
-    });
-    const result = await responseJson(response, "JIRA_REQUEST_CREATE_RESPONSE_INVALID");
-    return Object.freeze({
-      externalEntityId: requiredString(result.id, "JIRA_REQUEST_CREATE_ID_INVALID"),
-    });
+    const body = JSON.stringify({ fields });
+    let phase: "REQUEST" | "RESPONSE" = "REQUEST";
+    try {
+      const result = await this.#requestJson(
+        "CREATE",
+        {
+          method: "POST",
+          path: this.#dialect.createIssuePath(),
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body,
+        },
+        "JIRA_REQUEST_CREATE_RESPONSE_INVALID",
+        () => {
+          phase = "RESPONSE";
+        },
+      );
+      return Object.freeze({
+        externalEntityId: requiredString(result.id, "JIRA_REQUEST_CREATE_ID_INVALID"),
+      });
+    } catch (error) {
+      try {
+        this.#onPostFailure?.(phase, error);
+      } catch {
+        throw error;
+      }
+      throw error;
+    }
   }
 
   async verifyMarkerProject(): Promise<void> {
     if (!this.#markerProjectKey) throw new Error("JIRA_MARKER_PROJECT_KEY_REQUIRED");
-    const response = await this.#client.request({
-      method: "GET",
-      path: `/rest/api/2/project/${encodeURIComponent(this.#markerProjectKey)}`,
-    });
-    const project = await responseJson(response, "JIRA_MARKER_PROJECT_RESPONSE_INVALID");
+    const project = await this.#requestJson(
+      "READ",
+      {
+        method: "GET",
+        path: `/rest/api/2/project/${encodeURIComponent(this.#markerProjectKey)}`,
+      },
+      "JIRA_MARKER_PROJECT_RESPONSE_INVALID",
+    );
     if (project.id !== this.#projectId || project.key !== this.#markerProjectKey)
       throw new Error("JIRA_MARKER_PROJECT_MISMATCH");
   }
@@ -399,11 +444,14 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
     if (!this.#projectLabel) return;
     assertIdentifier(externalEntityId, "JIRA_REQUEST_EXTERNAL_ID_INVALID");
     const expectedDraftLabel = draftLabel(sourceDraftId);
-    const response = await this.#client.request({
-      method: "GET",
-      path: `${this.#dialect.issuePath(externalEntityId)}?fields=project,labels,reporter`,
-    });
-    const issue = await responseJson(response, "JIRA_REQUEST_SCOPE_INVALID");
+    const issue = await this.#requestJson(
+      "READ",
+      {
+        method: "GET",
+        path: `${this.#dialect.issuePath(externalEntityId)}?fields=project,labels,reporter`,
+      },
+      "JIRA_REQUEST_SCOPE_INVALID",
+    );
     const fields = asRecord(issue.fields, "JIRA_REQUEST_SCOPE_INVALID");
     const project = asRecord(fields.project, "JIRA_REQUEST_SCOPE_INVALID");
     const reporter = asRecord(fields.reporter, "JIRA_REQUEST_SCOPE_INVALID");
@@ -426,12 +474,9 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
         : "*all",
       expand: "changelog",
     });
-    const response = await this.#client.request({
-      method: "GET",
-      path: `${this.#dialect.issuePath(externalEntityId)}?${query}`,
-    });
-    const issue = (await responseJson(
-      response,
+    const issue = (await this.#requestJson(
+      "READ",
+      { method: "GET", path: `${this.#dialect.issuePath(externalEntityId)}?${query}` },
       "JIRA_REQUEST_OBSERVATION_INVALID",
     )) as JiraIssueDocument;
     const observedId = requiredString(issue.id, "JIRA_REQUEST_OBSERVATION_ID_INVALID");
@@ -499,12 +544,9 @@ export class JiraHttpRequestCreatePort implements RequestCreatePort {
       otherIssueId,
       direction: this.#issueLinkDirection,
     });
-    const currentResponse = await this.#client.request({
-      method: "GET",
-      path: `${this.#dialect.issuePath(externalEntityId)}?fields=issuelinks`,
-    });
-    const current = (await responseJson(
-      currentResponse,
+    const current = (await this.#requestJson(
+      "READ",
+      { method: "GET", path: `${this.#dialect.issuePath(externalEntityId)}?fields=issuelinks` },
       "JIRA_ISSUE_LINK_OBSERVATION_INVALID",
     )) as JiraIssueDocument;
     const matching = observedIssueLinks(current).filter(

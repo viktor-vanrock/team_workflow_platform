@@ -30,6 +30,7 @@ import {
   parseDeploymentPolicy,
   qaApiWithoutProvidersDev,
 } from "./deployment-config.ts";
+import { devGitLabEnabled, devGitLabEndpoint } from "./dev-gitlab-network.ts";
 import type { PilotInputReadiness, PilotInputReadinessPort } from "./readiness-query.ts";
 import { DeploymentStartup, type DeploymentStartupOptions } from "./startup.ts";
 
@@ -77,6 +78,8 @@ export function publishedConnectorEndpoint(
 ): unknown {
   if (provider === "mattermost" && devMattermostEnabled(options.env ?? {}, scope))
     return connection.endpoint === devMattermostEndpoint().origin ? connection.endpoint : undefined;
+  if (provider === "gitlab" && devGitLabEnabled(options.env ?? {}, scope))
+    return connection.endpoint === devGitLabEndpoint().origin ? connection.endpoint : undefined;
   return connection.baseUrl ?? jiraConnectionRuntimeContent(connection).baseUrl;
 }
 const ownerRoles = [

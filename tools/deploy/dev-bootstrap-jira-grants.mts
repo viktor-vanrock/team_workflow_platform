@@ -7,6 +7,7 @@ import {
   type ProjectEntitlementRevision,
 } from "../../packages/platform-core/src/index.ts";
 import { ProjectEntitlementRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { devGitLabEnabled } from "../../packages/runtime-composition/src/pilot/dev-gitlab-network.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 
 const jiraGrant = {
@@ -26,6 +27,15 @@ const mattermostGrant = {
   subject: "dev-mattermost-connector",
   reason: "Dev Mattermost connector demo notification write",
   action: "runtime-bootstrap.mattermost-grants.create",
+};
+const gitlabGrant = {
+  membershipId: "82d3b226-9328-4b6e-b67b-0a291b45f331",
+  roleId: "82d3b226-9328-4b6e-b67b-0a291b45f332",
+  entitlementId: "82d3b226-9328-4b6e-b67b-0a291b45f333",
+  permissions: ["work-item.read"],
+  subject: "dev-gitlab-read-connector",
+  reason: "Dev GitLab connector demo read",
+  action: "runtime-bootstrap.gitlab-read-grants.create",
 };
 
 type GrantRow = {
@@ -63,6 +73,12 @@ export async function ensureDevMattermostConnectorGrants(source: DataSource, man
   if (input.env.AWP_DEV_MATTERMOST_ENABLED !== "true")
     throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
   return ensureDevConnectorGrants(source, manager, input, mattermostGrant);
+}
+
+export async function ensureDevGitLabConnectorGrants(source: DataSource, manager: EntityManager, input: GrantInput) {
+  if (!devGitLabEnabled(input.env, input))
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_INVALID");
+  return ensureDevConnectorGrants(source, manager, input, gitlabGrant);
 }
 
 async function ensureDevConnectorGrants(

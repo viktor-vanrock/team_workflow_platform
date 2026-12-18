@@ -62,6 +62,7 @@ describe("dev Vault configuration", () => {
       });
       expect(entry.credential.mapping).not.toHaveProperty("secretVersion");
       expect(entry.approvedMappingHash).toBe(pilotContentHash(entry.credential.mapping));
+      expect(entry.credential.mapping.maximumLeaseMs).toBe(1000);
     }
   });
   it("gives the dev worker only Jira token mappings", async () => {
@@ -73,6 +74,7 @@ describe("dev Vault configuration", () => {
     expect(config.connectors[0]!.credentials.map((item) => item.credential.mapping.field)).toEqual([
       "JIRA_TOKEN", "JIRA_TOKEN",
     ]);
+    expect(config.connectors[0]!.credentials.map((item) => item.credential.mapping.maximumLeaseMs)).toEqual([1000, 40_000]);
   });
   it("adds only a shared write-only Mattermost token mapping for the fixed demo scope", async () => {
     const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";

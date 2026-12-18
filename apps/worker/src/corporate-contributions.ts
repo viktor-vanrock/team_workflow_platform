@@ -99,32 +99,41 @@ export function logDevProbeRejection(
     console.log(`DEV_JIRA_PROBE_REJECTED code=${code}`);
 }
 
-/** Report only immutable identifiers from quarantined demo effects, never provider data. */
-export async function reportDevAmbiguousJiraEffects(
+export function createDevAmbiguousJiraEffectReporter(
   source: DataSource,
   scope: Readonly<{ workspaceId: string; projectId: string }>,
-): Promise<void> {
-  const rows = (await source.query(
-    `SELECT e.id AS effect_id, e.state, c.payload #>> '{metadata,source,intakeDraftId}' AS draft_id
+): () => Promise<void> {
+  const lastReported = new Map<string, number>();
+  return async () => {
+    const rows = (await source.query(
+      `SELECT e.id AS effect_id, e.state, c.payload #>> '{metadata,source,intakeDraftId}' AS draft_id
        FROM jira_effect_reconciliations e JOIN connector_commands c ON c.id=e.command_id
       WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.operation='request.create'
         AND (e.state='AMBIGUOUS' OR (e.state='EFFECT_IN_PROGRESS'
           AND e.invocation_started_at IS NOT NULL AND e.lease_until<=clock_timestamp()))
       ORDER BY e.id`,
-    [scope.workspaceId, scope.projectId],
-  )) as { effect_id: string; draft_id: string; state: string }[];
-  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
-  for (const row of rows) {
-    if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
-    if (row.state === "AMBIGUOUS")
-      console.error(
-        `code=JIRA_EFFECT_AMBIGUOUS draftId=${row.draft_id} effectId=${row.effect_id} state=AMBIGUOUS`,
-      );
-    else if (row.state === "EFFECT_IN_PROGRESS")
-      console.error(
-        `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftId=${row.draft_id} effectId=${row.effect_id} state=EFFECT_IN_PROGRESS`,
-      );
-  }
+      [scope.workspaceId, scope.projectId],
+    )) as { effect_id: string; draft_id: string; state: string }[];
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+    const now = Date.now();
+    for (const [effectId, previous] of lastReported)
+      if (now - previous >= 300_000) lastReported.delete(effectId);
+    for (const row of rows) {
+      if (!uuid.test(row.effect_id) || !uuid.test(row.draft_id)) continue;
+      const previous = lastReported.get(row.effect_id);
+      if (previous !== undefined && now - previous < 300_000) continue;
+      if (row.state === "AMBIGUOUS")
+        console.error(
+          `code=JIRA_EFFECT_AMBIGUOUS draftSuffix=${row.draft_id.slice(-8).toLowerCase()}`,
+        );
+      else if (row.state === "EFFECT_IN_PROGRESS")
+        console.error(
+          `code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED draftSuffix=${row.draft_id.slice(-8).toLowerCase()}`,
+        );
+      else continue;
+      lastReported.set(row.effect_id, now);
+    }
+  };
 }
 
 /** Every external authority is supplied explicitly; local adapters cannot be selected here. */
@@ -211,6 +220,10 @@ export function createCorporateWorkerContributions(
       authorize,
       observe,
     });
+    const reportAmbiguous = createDevAmbiguousJiraEffectReporter(input.source, {
+      workspaceId: deployment.workspaceId,
+      projectId: deployment.projectIds[0]!,
+    });
     const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
         ...jira,
@@ -219,10 +232,7 @@ export function createCorporateWorkerContributions(
             try {
               return await jira.commands.run();
             } finally {
-              await reportDevAmbiguousJiraEffects(input.source, {
-                workspaceId: deployment.workspaceId,
-                projectId: deployment.projectIds[0]!,
-              });
+              await reportAmbiguous();
             }
           },
         },

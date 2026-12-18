@@ -20,6 +20,7 @@ import type {
   CorporateConnectorBinding,
   CorporateConnectorRequestAuthority,
 } from "./connector-factories.ts";
+import { recordJiraDeny, recordJiraGuardDeny } from "./dev-jira-diagnostic.ts";
 import type { PilotCommandEffectGuard } from "./effect-guard.ts";
 
 type Purpose = Parameters<CorporateConnectorRequestAuthority["authorize"]>[1];
@@ -163,7 +164,10 @@ AND p.content->'connectionRef' @> $13::jsonb`,
           JSON.stringify({ id: binding.connectionRef.id, version: binding.connectionRef.version }),
         ],
       )) as readonly unknown[];
-      if (chain.length !== 1 || signal.aborted) return false;
+      if (chain.length !== 1 || signal.aborted) {
+        recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_BINDING_CHAIN");
+        return false;
+      }
       if (purpose === "CONNECTOR_WRITE") {
         if (!this.commands) return false;
         const command = await this.commands.load(binding);
@@ -179,10 +183,24 @@ AND p.content->'connectionRef' @> $13::jsonb`,
           command.effectGateDecision !== "ALLOWED" ||
           !command.executionLeaseExpiresAt ||
           command.executionLeaseExpiresAt.getTime() <= Date.now()
-        )
+        ) {
+          if (
+            command &&
+            (command.profileRef.id !== binding.profileRef.id ||
+              command.profileRef.version !== binding.profileRef.version ||
+              command.bindingRef.id !== grant.integrationBindingRef.id ||
+              command.bindingRef.version !== grant.integrationBindingRef.version)
+          )
+            recordJiraDeny("DENY_BINDING_CHAIN");
           return false;
+        }
         validateConnectorCommandSnapshot(command);
-        await this.commands.guard.assertCommandAllowed(command);
+        try {
+          await this.commands.guard.assertCommandAllowed(command);
+        } catch (error) {
+          recordJiraGuardDeny(error);
+          throw error;
+        }
       }
       return (
         !signal.aborted &&
@@ -190,6 +208,7 @@ AND p.content->'connectionRef' @> $13::jsonb`,
         Date.parse(binding.expiresAt) > Date.now()
       );
     } catch {
+      recordJiraDeny(signal.aborted ? "DENY_TIMEOUT" : "DENY_OTHER");
       return false;
     }
   }
