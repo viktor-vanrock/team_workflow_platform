@@ -95,6 +95,9 @@ worker_logs() {
       if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" || message == "CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED" || message == "CORPORATE_NOTIFICATION_PROJECTION_DEFERRED" || message == "worker.contribution.deferred") {
         deferred[message]++
         last[message] = timestamp
+        if (message == "CORPORATE_JIRA_COMMAND_DEFERRED" && match($0, /CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=(OTHER|OTHER_ERROR|OTHER_TYPE_ERROR|OTHER_RANGE_ERROR|OTHER_SYNTAX_ERROR) detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError)([^0-9a-zA-Z_]|$)/)) {
+          value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
+        }
       } else if (message == "source=DB") {
         print "source=DB"
       } else if (message == "JIRA_EFFECT_AMBIGUOUS" || message == "JIRA_EFFECT_MANUAL_REVIEW_REQUIRED") {
@@ -105,7 +108,7 @@ worker_logs() {
         print startupMessage
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)([^A-Z0-9_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
-      } else if (match($0, /DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?([^0-9a-zA-Z_]|$)/)) {
+      } else if (match($0, /DEV_JIRA_CREATE code=CREATE_FAILED stage=(PRE_POST_CHECK|POST|POST_PARSE|POST_RECORD|SCOPE_OR_SUBEFFECT|READ_BACK|OTHER) category=(TIMEOUT|NETWORK|HTTP|PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?( detail=(UNKNOWN|CONNECTOR_BOUNDARY_DENIED|NETWORK_POLICY_INVALID|NETWORK_POLICY_DENIED|CREDENTIAL_UNAVAILABLE|DIALECT_UNSUPPORTED|TLS) errorClass=(OTHER|Error|TypeError|RangeError|SyntaxError|NetworkRequestError|JiraTransportError))?([^0-9a-zA-Z_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_CREATE code=POST_FAILED category=(TIMEOUT|NETWORK|HTTP|RESPONSE_PARSE|POLICY|FORMAT|OTHER)( status=[3-5][0-9][0-9])?([^0-9a-zA-Z_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value

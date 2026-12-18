@@ -14,6 +14,7 @@ import {
   createQaJiraCorporateWorkerSteps,
   logDevJiraCreateFailure,
   logDevJiraCreateStage,
+  safeJiraErrorDetails,
 } from "../../../packages/runtime-composition/src/jira/qa-corporate-worker-steps.ts";
 import { NetworkRequestError } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 
@@ -70,6 +71,54 @@ describe("corporate Jira worker steps", () => {
     expect(log).toHaveBeenCalledWith(
       "CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PILOT_PIN_CONFLICT",
     );
+  });
+
+  it("adds safe details to unknown deferred errors only in dev", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    try {
+      const command = { id: "command", workspaceId: "workspace", projectId: "project" };
+      vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "claim").mockResolvedValue([
+        { outbox: {} } as never,
+      ]);
+      vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "acknowledgeEnqueued").mockResolvedValue(
+        command as never,
+      );
+      vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "info").mockImplementation(() => {});
+      const steps = createQaJiraCorporateWorkerSteps({
+        source: { isInitialized: true },
+        environment: {
+          profile: "non-local",
+          environmentScope: "NON_PROD",
+          deployment: { workspaceId: "workspace", projectIds: ["project"] },
+        },
+        grants: [],
+        factories: {},
+        commands: {
+          guard: {
+            assertCommandAllowed: async () => {
+              throw new Error("CORPORATE_CONNECTOR_DENIED");
+            },
+          },
+        },
+        createObservation: { read: vi.fn() },
+      } as never);
+      await steps.dispatcher.run();
+      await steps.commands.run();
+      expect(log).toHaveBeenCalledWith(
+        "CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error",
+      );
+      vi.stubEnv("AWP_ENVIRONMENT", "PROD");
+      await steps.dispatcher.run();
+      await steps.commands.run();
+      expect(log).toHaveBeenLastCalledWith(
+        "CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports Jira creation before persistence even when recording fails", async () => {
@@ -212,14 +261,14 @@ describe("corporate Jira worker steps", () => {
       logDevJiraCreateFailure("OTHER", new Error("private error id"));
       logDevJiraCreateFailure("PRIVATE_STAGE" as never, new Error("private error id"));
       expect(log.mock.calls.map(([message]) => message)).toEqual([
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=TIMEOUT",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=NETWORK",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_PARSE category=PARSE",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_RECORD category=OTHER",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=SCOPE_OR_SUBEFFECT category=POLICY",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=READ_BACK category=FORMAT",
-        "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=TIMEOUT detail=UNKNOWN errorClass=NetworkRequestError",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=NETWORK detail=UNKNOWN errorClass=NetworkRequestError",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 detail=UNKNOWN errorClass=JiraTransportError",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_PARSE category=PARSE detail=UNKNOWN errorClass=Error",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=POST_RECORD category=OTHER detail=UNKNOWN errorClass=Error",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=SCOPE_OR_SUBEFFECT category=POLICY detail=NETWORK_POLICY_DENIED errorClass=NetworkRequestError",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=READ_BACK category=FORMAT detail=UNKNOWN errorClass=NetworkRequestError",
+        "DEV_JIRA_CREATE code=CREATE_FAILED stage=OTHER category=OTHER detail=UNKNOWN errorClass=Error",
       ]);
       vi.stubEnv("AWP_ENVIRONMENT", "PROD");
       logDevJiraCreateFailure("POST", new NetworkRequestError("TIMEOUT"));
@@ -227,6 +276,27 @@ describe("corporate Jira worker steps", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("classifies only safe error details without exposing messages or identifiers", () => {
+    expect(safeJiraErrorDetails(new Error("CORPORATE_CONNECTOR_DENIED"))).toBe(
+      "detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error",
+    );
+    expect(safeJiraErrorDetails(new Error("VAULT_REQUEST_FAILED"))).toBe(
+      "detail=CREDENTIAL_UNAVAILABLE errorClass=Error",
+    );
+    expect(safeJiraErrorDetails(new NetworkRequestError("POLICY"))).toBe(
+      "detail=NETWORK_POLICY_DENIED errorClass=NetworkRequestError",
+    );
+    expect(
+      safeJiraErrorDetails(Object.assign(new Error("private"), { code: "CERT_HAS_EXPIRED" })),
+    ).toBe("detail=TLS errorClass=Error");
+    expect(safeJiraErrorDetails(new Error("CORPORATE_CONNECTOR_DENIED private-id"))).toBe(
+      "detail=UNKNOWN errorClass=Error",
+    );
+    expect(safeJiraErrorDetails({ message: "VAULT_REQUEST_FAILED" })).toBe(
+      "detail=UNKNOWN errorClass=OTHER",
+    );
   });
 
   it("reports POST and response parse failures without changing the thrown error", async () => {

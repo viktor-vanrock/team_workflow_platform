@@ -25,6 +25,7 @@ case "$*" in
     echo '2026-12-18T10:00:02Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PILOT_PIN_CONFLICT draftId=private-id'
     echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=PROJECT_EFFECT_ONBOARDING_VERSION_CONFLICT'
     echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=DEPLOYMENT_REVISION_STALE'
+    echo '2026-12-18T10:00:03.123Z CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error extra=private-data'
     echo '2026-12-18T10:00:04Z {"message":"worker.contribution.deferred","reasonCode":"DEFERRED"}'
     echo '2026-12-18T10:00:04Z {"message":"framework.log","reasonCode":"UNEXPECTED_FAILURE"}'
     echo '2026-12-18T10:00:04Z {"message":"framework.log"}'
@@ -39,6 +40,7 @@ case "$*" in
     echo 'DEV_JIRA_CREATE code=POST_ID_RECORDED draftSuffix=deadbeef extra=private-data'
     echo 'DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503 extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=HTTP status=503 extra=private-data'
+    echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRE_POST_CHECK category=OTHER extra=private-data'
     echo 'DEV_JIRA_CREATE code=CREATE_FAILED stage=PRIVATE_STAGE category=OTHER'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
@@ -77,6 +79,16 @@ esac
     ).toHaveLength(2);
     expect(output).toContain("code POST_ID_RECEIVED count=1");
     expect(output).toContain("code POST_ID_RECORDED count=1");
+    expect(
+      output.match(
+        /DEV_JIRA_CREATE code=CREATE_FAILED stage=POST category=OTHER detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      output.match(
+        /CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=OTHER_ERROR detail=CONNECTOR_BOUNDARY_DENIED errorClass=Error/g,
+      ),
+    ).toHaveLength(2);
     expect(output.match(/DEV_JIRA_CREATE code=POST_FAILED category=HTTP status=503/g)).toHaveLength(
       2,
     );
@@ -94,7 +106,7 @@ esac
     ).toHaveLength(2);
     expect(output.match(/^source=DB$/gm)).toHaveLength(2);
     expect(output).toContain(
-      "CORPORATE_JIRA_COMMAND_DEFERRED count=3 last=2026-12-18T10:00:03.123Z",
+      "CORPORATE_JIRA_COMMAND_DEFERRED count=4 last=2026-12-18T10:00:03.123Z",
     );
     expect(output).toContain("worker.contribution.deferred count=1 last=2026-12-18T10:00:04Z");
     expect(output).toContain("CORPORATE_JIRA_AUTHORITATIVE_READ_DEFERRED count=1 last=unknown");

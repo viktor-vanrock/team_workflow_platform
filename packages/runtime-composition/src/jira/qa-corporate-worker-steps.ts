@@ -114,6 +114,50 @@ export function corporateJiraDeferredReason(error: unknown): string {
   return error instanceof Error ? "OTHER_ERROR" : "OTHER";
 }
 
+export function safeJiraErrorDetails(error: unknown): string {
+  try {
+    let errorClass = "OTHER";
+    if (error instanceof NetworkRequestError) errorClass = "NetworkRequestError";
+    else if (error instanceof JiraTransportError) errorClass = "JiraTransportError";
+    else if (error instanceof TypeError) errorClass = "TypeError";
+    else if (error instanceof RangeError) errorClass = "RangeError";
+    else if (error instanceof SyntaxError) errorClass = "SyntaxError";
+    else if (error instanceof Error && Object.getPrototypeOf(error) === Error.prototype)
+      errorClass = "Error";
+    const codes = new Map([
+      ["CORPORATE_CONNECTOR_DENIED", "CONNECTOR_BOUNDARY_DENIED"],
+      ["NETWORK_POLICY_INVALID", "NETWORK_POLICY_INVALID"],
+      ["VAULT_REQUEST_FAILED", "CREDENTIAL_UNAVAILABLE"],
+      ["VAULT_WORKLOAD_AUTHENTICATION_FAILED", "CREDENTIAL_UNAVAILABLE"],
+      ["SECRET_USE_DENIED", "CREDENTIAL_UNAVAILABLE"],
+      ["SECRET_VERSION_UNAVAILABLE", "CREDENTIAL_UNAVAILABLE"],
+      ["SECRET_VALUE_INVALID", "CREDENTIAL_UNAVAILABLE"],
+      ["JIRA_SECRET_LEASE_EXPIRED", "CREDENTIAL_UNAVAILABLE"],
+      ["JIRA_SECRET_LEASE_EMPTY", "CREDENTIAL_UNAVAILABLE"],
+      ["JIRA_DIALECT_UNSUPPORTED", "DIALECT_UNSUPPORTED"],
+    ]);
+    let detail = error instanceof Error ? (codes.get(error.message) ?? "UNKNOWN") : "UNKNOWN";
+    if (error instanceof NetworkRequestError && error.category === "POLICY")
+      detail = "NETWORK_POLICY_DENIED";
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      typeof error.code === "string" &&
+      [
+        "CERT_HAS_EXPIRED",
+        "CERT_NOT_YET_VALID",
+        "DEPTH_ZERO_SELF_SIGNED_CERT",
+        "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        "ERR_TLS_CERT_ALTNAME_INVALID",
+      ].includes(error.code)
+    )
+      detail = "TLS";
+    return `detail=${detail} errorClass=${errorClass}`;
+  } catch {
+    return "detail=UNKNOWN errorClass=OTHER";
+  }
+}
+
 export function logDevJiraCreateStage(draftId: unknown, code: string): void {
   if (
     !devJiraOnlyWorker({ component: "worker", env: process.env }) ||
@@ -190,7 +234,9 @@ export function logDevJiraCreateFailure(stage: JiraCreateFailureStage, error: un
     category = "PARSE";
   }
   try {
-    console.info(`DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status}`);
+    console.info(
+      `DEV_JIRA_CREATE code=CREATE_FAILED stage=${stage} category=${category}${status} ${safeJiraErrorDetails(error)}`,
+    );
   } catch {
     return;
   }
@@ -435,9 +481,13 @@ export function createQaJiraCorporateWorkerSteps(
           if ((stage as string) === "RECORD_CREATED") logStage("RECORD_CREATED_FAILED");
           if (stage === "MATERIALIZATION") logStage("MATERIALIZATION_FAILED");
           // Never log provider errors or tokens. Durable recovery preserves marked-effect semantics.
-          console.error(
-            `CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=${corporateJiraDeferredReason(error)}`,
-          );
+          const reason = corporateJiraDeferredReason(error);
+          const detail =
+            reason.startsWith("OTHER") &&
+            devJiraOnlyWorker({ component: "worker", env: process.env })
+              ? ` ${safeJiraErrorDetails(error)}`
+              : "";
+          console.error(`CORPORATE_JIRA_COMMAND_DEFERRED reasonCode=${reason}${detail}`);
           return 0;
         }
       },
