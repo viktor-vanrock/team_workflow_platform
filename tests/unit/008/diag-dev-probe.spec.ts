@@ -62,6 +62,10 @@ case "$*" in
     echo 'DEV_MM_NOTIFY stage=INTENT_SKIPPED code=EVENT_INVALID httpStatus=0 draftSuffix=--------'
     echo 'DEV_MM_NOTIFY stage=POST_FAILED code=PRIVATE httpStatus=403 draftSuffix=deadbeef'
     echo 'DEV_MM_NOTIFY_LOOP state=DISABLED code=MM_BINDING_MISSING'
+    echo 'DEV_MM_POLL state=FAILED code=TIMEOUT httpStatus=0 extra=private-data'
+    echo 'DEV_MM_POLL_LOOP state=STOPPED code=ANCHOR_MISSING extra=private-data'
+    echo 'DEV_MM_POLL state=FAILED code=PRIVATE_CODE httpStatus=0'
+    echo 'DEV_MM_POLL_LOOP state=STOPPED code=PRIVATE_CODE'
     echo 'code=MATTERMOST_DELIVERY_AMBIGUOUS extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
@@ -93,6 +97,9 @@ esac
       "DEV_MM_NOTIFY stage=INTENT_SKIPPED code=EVENT_INVALID httpStatus=0 draftSuffix=--------",
     );
     expect(output).toContain("DEV_MM_NOTIFY_LOOP state=DISABLED code=MM_BINDING_MISSING");
+    expect(output.match(/DEV_MM_POLL state=FAILED code=TIMEOUT httpStatus=0/g)).toHaveLength(2);
+    expect(output.match(/DEV_MM_POLL_LOOP state=STOPPED code=ANCHOR_MISSING/g)).toHaveLength(2);
+    expect(output).not.toContain("PRIVATE_CODE");
     expect(output).toContain("code=MATTERMOST_DELIVERY_AMBIGUOUS");
     expect(
       output.match(
