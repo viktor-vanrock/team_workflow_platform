@@ -1,0 +1,89 @@
+import type { EntityManager } from "typeorm";
+
+import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
+import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+
+type Intent =
+  | { readonly kind: "MINE" }
+  | { readonly kind: "STATUS"; readonly key: string }
+  | { readonly kind: "ASSIGNEE" }
+  | { readonly kind: "UNKNOWN" };
+
+export function parseDevMmPollRequest(message: string): Intent {
+  if (message.length > 65_536) return { kind: "UNKNOWN" };
+  const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
+  if (/^мои\s+запросы[?.!]*$/iu.test(text)) return { kind: "MINE" };
+  const status =
+    /^статус\s+(?:запроса\s+)?([a-z][a-z0-9_]{0,31}-[1-9][0-9]{0,15}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})[?.!]*$/iu.exec(
+      text,
+    );
+  if (status) return { kind: "STATUS", key: status[1]!.toUpperCase() };
+  if (/сколько/iu.test(text) && /задач/iu.test(text)) return { kind: "ASSIGNEE" };
+  return { kind: "UNKNOWN" };
+}
+
+type Row = {
+  id: string;
+  external_key: string | null;
+  normalized_status: string | null;
+  state: string;
+  classification_key: string;
+};
+const safeKey =
+  /^(?:[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,15}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/iu;
+const safeStatus = /^[A-Z][A-Z0-9_ -]{0,63}$/u;
+const render = (row: Row) => {
+  const key = row.external_key && safeKey.test(row.external_key) ? row.external_key : row.id;
+  const status = row.normalized_status ?? row.state;
+  return `${key}: ${safeStatus.test(status) ? status : "неизвестен"}`;
+};
+
+export async function answerDevMmPollRequest(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+  message: string,
+): Promise<{ readonly state: "UNBOUND" | "DENIED" | "ANSWER"; readonly text?: string }> {
+  const authority = await currentDevMmPollReadAuthority(manager, env, externalUserId);
+  if (authority.state !== "ALLOWED") return { state: authority.state };
+  const intent = parseDevMmPollRequest(message);
+  if (intent.kind === "ASSIGNEE") return { state: "ANSWER", text: "данных об исполнителе нет" };
+  if (intent.kind === "UNKNOWN")
+    return {
+      state: "ANSWER",
+      text: "Доступно: мои запросы, статус запроса X, сколько задач на человеке.",
+    };
+  const values = [
+    devQaWorkspaceId,
+    devQaProjectId,
+    intent.kind === "MINE" ? authority.principalId : intent.key,
+  ];
+  const filter =
+    intent.kind === "MINE"
+      ? "w.created_by=$3"
+      : "(w.id::text=lower($3) OR upper(b.current_external_display_key)=upper($3))";
+  const rows = (await manager.query(
+    `SELECT w.id::text,b.current_external_display_key AS external_key,w.normalized_status,w.state,w.classification_key
+     FROM work_items w LEFT JOIN operational_bindings b ON (b.workspace_id,b.project_id,b.work_item_id)=(w.workspace_id,w.project_id,w.id)
+     WHERE w.workspace_id=$1 AND w.project_id=$2 AND ${filter} AND w.classification_key IN ('PUBLIC','INTERNAL')
+     ORDER BY w.created_at DESC,w.id DESC LIMIT 11`,
+    values,
+  )) as Row[];
+  const rechecked = await currentDevMmPollReadAuthority(
+    manager,
+    env,
+    externalUserId,
+    rows.map((row) => row.classification_key),
+  );
+  if (rechecked.state !== "ALLOWED" || rechecked.principalId !== authority.principalId)
+    return { state: "DENIED" };
+  if (intent.kind === "STATUS") {
+    if (rows.length !== 1) return { state: "ANSWER", text: "Запрос не найден или недоступен." };
+    return { state: "ANSWER", text: render(rows[0]!) };
+  }
+  if (!rows.length) return { state: "ANSWER", text: "Запросы не найдены." };
+  return {
+    state: "ANSWER",
+    text: `${rows.slice(0, 10).map(render).join("\n")}${rows.length > 10 ? "\nПоказаны первые 10 запросов." : ""}`,
+  };
+}

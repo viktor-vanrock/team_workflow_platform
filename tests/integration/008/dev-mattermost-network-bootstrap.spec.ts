@@ -9,6 +9,7 @@ import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-compo
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { resolveDevMmPollBinding } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-binding.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+import { answerDevMmPollRequest } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 import {
   devMmPollOperatorPrincipalId,
   devMmPollOperatorUserId,
@@ -272,6 +273,35 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             state: "ALLOWED",
             principalId: devMmPollOperatorPrincipalId,
           });
+          const itemId = randomUUID();
+          await fixture.source.query(
+            `INSERT INTO work_items(id,workspace_id,project_id,work_type_definition_id,created_by,state,classification_key,created_at,title,normalized_status,requester_principal_id)
+             SELECT $1,$2,$3,id,$4,'NEW','INTERNAL',clock_timestamp(),'private title','NEW',$4 FROM work_type_definitions LIMIT 1`,
+            [itemId, workspaceId, projectId, devMmPollOperatorPrincipalId],
+          );
+          const answer = (user: string, message: string) =>
+            fixture.source.transaction((manager) =>
+              answerDevMmPollRequest(manager, pollEnv, user, message),
+            );
+          expect(await answer(devMmPollOperatorUserId, "@awp-bot мои запросы")).toEqual({
+            state: "ANSWER",
+            text: `${itemId}: NEW`,
+          });
+          expect(await answer(devMmPollOperatorUserId, `@awp-bot статус ${itemId}`)).toEqual({
+            state: "ANSWER",
+            text: `${itemId}: NEW`,
+          });
+          expect(await answer(devMmPollOperatorUserId, "@awp-bot сколько задач на Y?")).toEqual({
+            state: "ANSWER",
+            text: "данных об исполнителе нет",
+          });
+          expect(await answer(devMmPollOperatorUserId, "@awp-bot создать задачу")).toEqual({
+            state: "ANSWER",
+            text: "Доступно: мои запросы, статус запроса X, сколько задач на человеке.",
+          });
+          expect(await answer("a".repeat(26), "@awp-bot мои запросы")).toEqual({
+            state: "UNBOUND",
+          });
           expect(await authority(devMmPollOperatorUserId, ["CONFIDENTIAL"])).toEqual({
             state: "DENIED",
           });
@@ -280,6 +310,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             [entitlement],
           );
           expect(await authority(devMmPollOperatorUserId)).toEqual({ state: "DENIED" });
+          expect(await answer(devMmPollOperatorUserId, "@awp-bot мои запросы")).toEqual({
+            state: "DENIED",
+          });
           await fixture.source.query(
             "UPDATE external_principal_bindings SET provider_namespace='mattermost.other' WHERE id=$1",
             [pollBinding[0].id],

@@ -31,7 +31,7 @@ export async function currentDevMmPollReadAuthority(
     [scope.workspaceId],
   )) as unknown[];
   const projects = (await manager.query(
-    "SELECT id FROM projects WHERE workspace_id=$1 AND id=$2 AND state='ACTIVE' FOR SHARE",
+    "SELECT id FROM projects WHERE workspace_id=$1 AND id=$2 AND state='ACTIVE' AND registration_status='ACTIVE' FOR SHARE",
     [scope.workspaceId, scope.projectId],
   )) as unknown[];
   const identities = (await manager.query(
