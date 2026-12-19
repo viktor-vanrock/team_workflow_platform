@@ -76,6 +76,28 @@ export class DevMmPollStore {
     });
   }
 
+  async release(lease: DevMmPollLease): Promise<void> {
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(
+        "UPDATE dev_mm_poll_cursors SET lease_owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3",
+        scope,
+      );
+    });
+  }
+
+  async pause(lease: DevMmPollLease, delayMs: number): Promise<void> {
+    if (!Number.isInteger(delayMs) || delayMs < 1_000 || delayMs > 300_000)
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(
+        "UPDATE dev_mm_poll_cursors SET lease_until=clock_timestamp()+($4::integer * interval '1 millisecond'),updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3",
+        [...scope, delayMs],
+      );
+    });
+  }
+
   async initialize(lease: DevMmPollLease, latestPostId: string | null): Promise<void> {
     if (latestPostId !== null && !mmId.test(latestPostId))
       throw new Error("DEV_MM_POLL_INPUT_INVALID");
@@ -150,7 +172,7 @@ export class DevMmPollStore {
         thread_state: string;
       }>(
         await manager.query(
-          "UPDATE dev_mm_poll_inbox SET processing_state='PROCESSING',processing_fence=$4,updated_at=clock_timestamp() WHERE (workspace_id,project_id,channel_id,post_id)=(SELECT workspace_id,project_id,channel_id,post_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PENDING' ORDER BY created_at,post_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING post_id,author_mm_user_id,dm_state,thread_state",
+          "UPDATE dev_mm_poll_inbox SET processing_state='PROCESSING',processing_fence=$4,updated_at=clock_timestamp() WHERE (workspace_id,project_id,channel_id,post_id)=(SELECT workspace_id,project_id,channel_id,post_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PENDING' ORDER BY updated_at,created_at,post_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING post_id,author_mm_user_id,dm_state,thread_state",
           [...scope, lease.fence],
         ),
       );
