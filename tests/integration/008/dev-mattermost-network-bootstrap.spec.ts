@@ -8,14 +8,14 @@ import { describe, expect, it } from "vitest";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { resolveDevMmPollBinding } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-binding.ts";
-import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
-import { answerDevMmPollRequest } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 import {
+  devMmPollConnectionId,
   devMmPollOperatorPrincipalId,
   devMmPollOperatorUserId,
-  devMmPollConnectionId,
   devMmPollProviderNamespace,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
+import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+import { answerDevMmPollRequest } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { devMattermostConnectionId } from "../../../tools/deploy/dev-mattermost-configuration.mts";
 import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
@@ -27,6 +27,7 @@ import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mat
 import { publishDevMmPoll } from "../../../tools/deploy/dev-mm-poll-publication.mts";
 import { publishDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
+import { exerciseDevMmPollJourney } from "../../support/008-dev-mm-poll-journey.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
@@ -302,6 +303,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(await answer("a".repeat(26), "@awp-bot мои запросы")).toEqual({
             state: "UNBOUND",
           });
+          await exerciseDevMmPollJourney(fixture.source, pollEnv);
           expect(await authority(devMmPollOperatorUserId, ["CONFIDENTIAL"])).toEqual({
             state: "DENIED",
           });
