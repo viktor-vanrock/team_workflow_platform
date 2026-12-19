@@ -1,0 +1,125 @@
+import { expect, it } from "vitest";
+
+import {
+  devMattermostBotUserId,
+  devMattermostChannelId,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import {
+  DevMmPollAuthorization,
+  devMmPollThreadMessage,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-authorization.ts";
+import type { VaultSecretMapping } from "../../../packages/runtime-composition/src/security/vault-secret-resolver.ts";
+
+const env = {
+  AWP_ENVIRONMENT: "NON_PROD",
+  AWP_SUPERADMIN_ENVIRONMENT: "dev",
+  AWP_DEV_MATTERMOST_ENABLED: "true",
+  AWP_DEV_HERMES_MM_POLLING_ENABLED: "true",
+};
+const ref = {
+  id: "example",
+  version: 1,
+  contentHash: `sha256:${"a".repeat(64)}` as `sha256:${string}`,
+};
+const mapping: VaultSecretMapping = {
+  ref,
+  secretRef: "secretref://dev/mattermost-write",
+  mount: "rndml",
+  path: "team-workflow-platform/workspace",
+  field: "MATTERMOST_BOT_TOKEN",
+  maximumLeaseMs: 1000,
+  use: {
+    workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+    projectId: "014a1180-bd9d-4904-9b77-91e917967aaa",
+    servicePrincipalId: "service",
+    purpose: "CONNECTOR_WRITE",
+    profileRef: ref,
+    connectionRef: ref,
+    policyRef: ref,
+  },
+};
+
+it("requires every dev gate, exact scope, component and secret", () => {
+  for (const key of Object.keys(env))
+    expect(
+      () => new DevMmPollAuthorization({ ...env, [key]: undefined }, "worker", mapping),
+    ).toThrow();
+  expect(() => new DevMmPollAuthorization(env, "api", mapping)).toThrow();
+  expect(() => new DevMmPollAuthorization(env, "worker", { ...mapping, field: "OTHER" })).toThrow();
+  expect(
+    () =>
+      new DevMmPollAuthorization(env, "worker", {
+        ...mapping,
+        use: { ...mapping.use, projectId: "other" },
+      }),
+  ).toThrow();
+});
+
+it("restricts reads, DM recipient, message, thread and retries", () => {
+  const gate = new DevMmPollAuthorization(env, "worker", mapping);
+  const path = `/api/v4/channels/${devMattermostChannelId}/posts`;
+  expect(gate.authorizeGet("/api/v4/users/me")).toBe(true);
+  expect(gate.authorizeGet(`${path}?page=9&per_page=50`)).toBe(true);
+  for (const suffix of [
+    "?page=10&per_page=50",
+    "?page=0&per_page=51",
+    "?page=0&per_page=50&token=x",
+    "?page=0&page=1&per_page=50",
+  ])
+    expect(gate.authorizeGet(path + suffix)).toBe(false);
+  expect(gate.authorizeGet("/api/v4/users/other")).toBe(false);
+  const author = "a".repeat(26),
+    post = "b".repeat(26),
+    channel = "c".repeat(26);
+  const delivery = gate.delivery(post, author, "answer");
+  expect(() =>
+    delivery.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, "d".repeat(26)]),
+  ).toThrow();
+  delivery.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  expect(() =>
+    delivery.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]),
+  ).toThrow();
+  expect(() => delivery.acceptDirectChannel({ id: channel, type: "D", name: "other" })).toThrow();
+  delivery.acceptDirectChannel({
+    id: channel,
+    type: "D",
+    name: [devMattermostBotUserId, author].sort().join("__"),
+  });
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", { channel_id: channel, message: "other" }),
+  ).toThrow();
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", {
+      channel_id: devMattermostChannelId,
+      message: "answer",
+    }),
+  ).toThrow();
+  delivery.claim("POST", "/api/v4/posts", { channel_id: channel, message: "answer" });
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", { channel_id: channel, message: "answer" }),
+  ).toThrow();
+  delivery.confirmDm();
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", {
+      channel_id: devMattermostChannelId,
+      root_id: post,
+      message: "answer",
+    }),
+  ).toThrow();
+  delivery.claim("POST", "/api/v4/posts", {
+    channel_id: devMattermostChannelId,
+    root_id: post,
+    message: devMmPollThreadMessage,
+  });
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", {
+      channel_id: devMattermostChannelId,
+      root_id: post,
+      message: devMmPollThreadMessage,
+    }),
+  ).toThrow();
+  expect(gate.authorizeSecret(mapping.use, mapping, new AbortController().signal)).toBe(true);
+  gate.close();
+  expect(gate.authorizeSecret(mapping.use, mapping, new AbortController().signal)).toBe(false);
+  expect(gate.authorizeGet("/api/v4/users/me")).toBe(false);
+});
