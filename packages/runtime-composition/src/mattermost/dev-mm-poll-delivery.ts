@@ -1,0 +1,106 @@
+import { devMattermostBotUserId, devMattermostChannelId } from "./dev-mattermost-policy.ts";
+import {
+  type DevMmPollAuthorization,
+  devMmPollThreadMessage,
+} from "./dev-mm-poll-authorization.ts";
+import { devMmPollRetryAfter } from "./dev-mm-poll-http.ts";
+import type { DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
+
+export type DevMmPollDeliveryResult = Readonly<{
+  code: "DELIVERED" | "RATE_LIMITED" | "HTTP_ERROR" | "TIMEOUT" | "OTHER" | "AMBIGUOUS";
+  httpStatus: number;
+  retryAfterMs: number;
+}>;
+
+export async function deliverDevMmPoll(input: {
+  readonly store: Pick<
+    DevMmPollStore,
+    "reserveDm" | "recordDm" | "reserveThread" | "recordThread" | "renew" | "finish" | "defer"
+  >;
+  readonly lease: DevMmPollLease;
+  readonly authorization: DevMmPollAuthorization;
+  readonly postId: string;
+  readonly authorId: string;
+  readonly text: string;
+  readonly bound: boolean;
+  readonly post: (path: string, body: unknown) => Promise<Response>;
+  readonly clock?: () => number;
+}): Promise<DevMmPollDeliveryResult> {
+  const result = (
+    code: DevMmPollDeliveryResult["code"],
+    httpStatus = 0,
+    retryAfterMs = 0,
+  ): DevMmPollDeliveryResult => ({ code, httpStatus, retryAfterMs });
+  const gate = input.authorization.delivery(input.postId, input.authorId, input.text);
+  await input.store.renew(input.lease);
+  if (!(await input.store.reserveDm(input.lease, input.postId, input.bound))) {
+    await input.store.defer(input.lease, input.postId);
+    gate.close();
+    return result("RATE_LIMITED", 0, 15_000);
+  }
+  let status = 0;
+  let retry = 0;
+  try {
+    const send = async (path: string, body: unknown): Promise<Response | null> => {
+      await input.store.renew(input.lease);
+      gate.claim("POST", path, body);
+      status = 0;
+      const response = await input.post(path, body);
+      status = response.status;
+      if (!response.ok) {
+        if (status === 429)
+          retry = devMmPollRetryAfter(
+            response.headers.get("retry-after"),
+            (input.clock ?? Date.now)(),
+          );
+        await response.body?.cancel();
+        return null;
+      }
+      return response;
+    };
+    const direct = await send("/api/v4/channels/direct", [devMattermostBotUserId, input.authorId]);
+    if (!direct) throw new Error("DEV_MM_POLL_POST_FAILED");
+    const channel: unknown = await direct.json();
+    gate.acceptDirectChannel(channel);
+    const dm = await send("/api/v4/posts", {
+      channel_id: (channel as { id: string }).id,
+      message: input.text,
+    });
+    if (!dm) throw new Error("DEV_MM_POLL_POST_FAILED");
+    await dm.body?.cancel();
+    await input.store.recordDm(input.lease, input.postId, "SENT");
+    gate.confirmDm();
+    if (!(await input.store.reserveThread(input.lease, input.postId)))
+      throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    const thread = await send("/api/v4/posts", {
+      channel_id: devMattermostChannelId,
+      root_id: input.postId,
+      message: devMmPollThreadMessage,
+    });
+    if (!thread) throw new Error("DEV_MM_POLL_POST_FAILED");
+    await thread.body?.cancel();
+    await input.store.recordThread(input.lease, input.postId, "SENT");
+    await input.store.finish(input.lease, input.postId, "DELIVERED");
+    return result("DELIVERED", status);
+  } catch (error) {
+    await input.store.finish(input.lease, input.postId, "AMBIGUOUS");
+    const timeout =
+      error instanceof Error &&
+      (error.name === "TimeoutError" ||
+        error.name === "AbortError" ||
+        ("category" in error && error.category === "TIMEOUT"));
+    return result(
+      status === 429
+        ? "RATE_LIMITED"
+        : status >= 400
+          ? "HTTP_ERROR"
+          : timeout
+            ? "TIMEOUT"
+            : "OTHER",
+      status,
+      retry,
+    );
+  } finally {
+    gate.close();
+  }
+}
