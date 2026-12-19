@@ -45,7 +45,7 @@ describe("dev MM channel polling page", () => {
         post(valid, "@awp-bot мои запросы"),
         post("d".repeat(26), "hello"),
         post("e".repeat(26), "@awp-bot", { user_id: devMattermostBotUserId }),
-        post("f".repeat(26), "@awp-bot", { type: "system_join_channel" }),
+        post("f".repeat(26), "@awp-bot", { type: "system_join_channel", user_id: "" }),
         post("g".repeat(26), "@awp-bot-other"),
         post(anchor, "old"),
       ]),
@@ -78,5 +78,19 @@ describe("dev MM channel polling page", () => {
     ).rejects.toThrow("RATE_LIMIT");
     expect(unavailable.accept).not.toHaveBeenCalled();
     expect(unavailable.stopMissingAnchor).not.toHaveBeenCalled();
+  });
+
+  it("never advances beyond the page budget when the anchor is not found", async () => {
+    const storage = store();
+    const fullPage = page(
+      Array.from({ length: 50 }, (_, index) =>
+        post(index.toString(36).padStart(26, "0"), "@awp-bot"),
+      ),
+    );
+    const fetchPage = vi.fn(async () => fullPage);
+    expect(await readDevMmPollPage({ lease, store: storage, fetchPage })).toBe("ANCHOR_MISSING");
+    expect(fetchPage).toHaveBeenCalledTimes(10);
+    expect(storage.accept).not.toHaveBeenCalled();
+    expect(storage.stopMissingAnchor).toHaveBeenCalledOnce();
   });
 });

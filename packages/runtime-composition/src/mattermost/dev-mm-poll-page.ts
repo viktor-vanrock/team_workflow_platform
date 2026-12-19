@@ -38,7 +38,7 @@ function parsePage(value: unknown): Post[] {
     if (
       post.id !== id ||
       typeof post.user_id !== "string" ||
-      !identifier.test(post.user_id) ||
+      (post.type === "" && !identifier.test(post.user_id)) ||
       post.channel_id !== devMattermostChannelId ||
       typeof post.type !== "string" ||
       typeof post.message !== "string" ||
