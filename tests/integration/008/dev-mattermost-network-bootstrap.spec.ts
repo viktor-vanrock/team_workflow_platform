@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { resolveDevMmPollBinding } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-binding.ts";
+import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 import {
   devMmPollOperatorPrincipalId,
   devMmPollOperatorUserId,
@@ -245,6 +247,39 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             );
           expect(await resolveBinding(devMmPollOperatorUserId)).toBe(devMmPollOperatorPrincipalId);
           expect(await resolveBinding("a".repeat(26))).toBeNull();
+          const authority = (userId: string, classifications: readonly string[] = []) =>
+            fixture.source.transaction((manager) =>
+              currentDevMmPollReadAuthority(manager, pollEnv, userId, classifications),
+            );
+          expect(await authority("a".repeat(26))).toEqual({ state: "UNBOUND" });
+          expect(await authority(devMmPollOperatorUserId)).toEqual({ state: "DENIED" });
+          const membership = randomUUID();
+          const role = randomUUID();
+          const entitlement = randomUUID();
+          await fixture.source.query(
+            "INSERT INTO workspace_memberships(id,workspace_id,principal_id,state,valid_from) VALUES($1,$2,$3,'ACTIVE',clock_timestamp()-interval '1 minute')",
+            [membership, workspaceId, devMmPollOperatorPrincipalId],
+          );
+          await fixture.source.query(
+            "INSERT INTO role_assignments(id,workspace_id,project_id,principal_id,role_key,effect,permissions,valid_from) VALUES($1,$2,$3,$4,'requester','ALLOW','[\"work-item.read\"]',clock_timestamp()-interval '1 minute')",
+            [role, workspaceId, projectId, devMmPollOperatorPrincipalId],
+          );
+          await fixture.source.query(
+            "INSERT INTO project_entitlements(id,workspace_id,project_id,principal_id,effect,classification_ceiling_key,permissions,valid_from) VALUES($1,$2,$3,$4,'ALLOW','INTERNAL','[\"work-item.read\"]',clock_timestamp()-interval '1 minute')",
+            [entitlement, workspaceId, projectId, devMmPollOperatorPrincipalId],
+          );
+          expect(await authority(devMmPollOperatorUserId, ["INTERNAL"])).toEqual({
+            state: "ALLOWED",
+            principalId: devMmPollOperatorPrincipalId,
+          });
+          expect(await authority(devMmPollOperatorUserId, ["CONFIDENTIAL"])).toEqual({
+            state: "DENIED",
+          });
+          await fixture.source.query(
+            "UPDATE project_entitlements SET revoked_at=clock_timestamp() WHERE id=$1",
+            [entitlement],
+          );
+          expect(await authority(devMmPollOperatorUserId)).toEqual({ state: "DENIED" });
           await fixture.source.query(
             "UPDATE external_principal_bindings SET provider_namespace='mattermost.other' WHERE id=$1",
             [pollBinding[0].id],
