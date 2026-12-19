@@ -23,7 +23,7 @@ describe("dev MM polling store guard", () => {
     await expect(store.initialize({} as never, "bad-post")).rejects.toThrow(
       "DEV_MM_POLL_INPUT_INVALID",
     );
-    await expect(store.reserveDm({} as never, "bad-post")).rejects.toThrow(
+    await expect(store.reserveDm({} as never, "bad-post", true)).rejects.toThrow(
       "DEV_MM_POLL_INPUT_INVALID",
     );
   });
