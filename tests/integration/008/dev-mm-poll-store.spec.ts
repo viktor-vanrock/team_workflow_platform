@@ -59,8 +59,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             authorId: author,
             dmState: "NOT_STARTED",
           });
-          expect(await store.reserveDm(lease, post)).toBe(true);
-          expect(await store.reserveDm(lease, post)).toBe(false);
+          expect(await store.reserveDm(lease, post, true)).toBe(true);
+          expect(await store.reserveDm(lease, post, true)).toBe(false);
           await source.query(
             "UPDATE dev_mm_poll_cursors SET lease_until=clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3",
             [devQaWorkspaceId, devQaProjectId, devMattermostChannelId],
@@ -68,17 +68,38 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const next = await store.acquire(lease.owner === ownerA ? ownerB : ownerA);
           expect(next).not.toBeNull();
           expect(BigInt(next!.fence)).toBeGreaterThan(BigInt(lease.fence));
-          await expect(store.reserveDm(lease, post)).rejects.toThrow("DEV_MM_POLL_LEASE_LOST");
+          await expect(store.reserveDm(lease, post, true)).rejects.toThrow(
+            "DEV_MM_POLL_LEASE_LOST",
+          );
           expect(await store.claim(next!)).toEqual({
             postId: post,
             authorId: author,
             dmState: "IN_FLIGHT",
           });
-          expect(await store.reserveDm(next!, post)).toBe(false);
+          expect(await store.reserveDm(next!, post, true)).toBe(false);
           await source.query("UPDATE dev_mm_poll_inbox SET dm_state='UNKNOWN' WHERE post_id=$1", [
             post,
           ]);
-          expect(await store.reserveDm(next!, post)).toBe(false);
+          expect(await store.reserveDm(next!, post, true)).toBe(false);
+          const secondPost = "e".repeat(26);
+          await source.query(
+            "INSERT INTO dev_mm_poll_inbox(workspace_id,project_id,channel_id,post_id,author_mm_user_id) VALUES($1,$2,$3,$4,$5)",
+            [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, secondPost, author],
+          );
+          expect((await store.claim(next!))?.postId).toBe(secondPost);
+          expect(await store.reserveDm(next!, secondPost, true)).toBe(false);
+          await source.query(
+            "UPDATE dev_mm_poll_inbox SET dm_attempted_at=clock_timestamp()-interval '2 minutes' WHERE post_id=$1",
+            [post],
+          );
+          expect(await store.reserveDm(next!, secondPost, false)).toBe(false);
+          expect(await store.reserveDm(next!, secondPost, true)).toBe(true);
+          expect(await store.reserveThread(next!, secondPost)).toBe(false);
+          await store.recordDm(next!, secondPost, "SENT");
+          expect(await store.reserveThread(next!, secondPost)).toBe(true);
+          expect(await store.reserveThread(next!, secondPost)).toBe(false);
+          await store.recordThread(next!, secondPost, "UNKNOWN");
+          expect(await store.reserveThread(next!, secondPost)).toBe(false);
           await source.query(
             "UPDATE dev_mm_poll_inbox SET processing_state='FINISHED',processing_fence=NULL,created_at=clock_timestamp()-interval '8 days',updated_at=clock_timestamp()-interval '8 days' WHERE post_id=$1",
             [post],

@@ -159,17 +159,73 @@ export class DevMmPollStore {
     });
   }
 
-  async reserveDm(lease: DevMmPollLease, postId: string): Promise<boolean> {
+  async reserveDm(lease: DevMmPollLease, postId: string, bound: boolean): Promise<boolean> {
     if (!mmId.test(postId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
       const rows = returned(
         await manager.query(
-          "UPDATE dev_mm_poll_inbox SET dm_state='IN_FLIGHT',dm_attempted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='NOT_STARTED' RETURNING 1",
+          `UPDATE dev_mm_poll_inbox AS target SET dm_state='IN_FLIGHT',dm_attempted_at=clock_timestamp(),updated_at=clock_timestamp()
+           WHERE target.workspace_id=$1 AND target.project_id=$2 AND target.channel_id=$3 AND target.post_id=$4
+             AND target.processing_state='PROCESSING' AND target.processing_fence=$5 AND target.dm_state='NOT_STARTED'
+             AND NOT EXISTS (
+               SELECT 1 FROM dev_mm_poll_inbox AS prior
+               WHERE prior.workspace_id=target.workspace_id AND prior.project_id=target.project_id
+                 AND prior.channel_id=target.channel_id AND prior.author_mm_user_id=target.author_mm_user_id
+                 AND prior.dm_attempted_at>clock_timestamp()-($6::integer * interval '1 second')
+             ) RETURNING 1`,
+          [...scope, postId, lease.fence, bound ? 60 : 600],
+        ),
+      );
+      return rows.length === 1;
+    });
+  }
+
+  async recordDm(lease: DevMmPollLease, postId: string, result: "SENT" | "UNKNOWN"): Promise<void> {
+    if (!mmId.test(postId) || (result !== "SENT" && result !== "UNKNOWN"))
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET dm_state=$6,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='IN_FLIGHT' RETURNING 1",
+          [...scope, postId, lease.fence, result],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    });
+  }
+
+  async reserveThread(lease: DevMmPollLease, postId: string): Promise<boolean> {
+    if (!mmId.test(postId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET thread_state='IN_FLIGHT',updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='SENT' AND thread_state='NOT_STARTED' RETURNING 1",
           [...scope, postId, lease.fence],
         ),
       );
       return rows.length === 1;
+    });
+  }
+
+  async recordThread(
+    lease: DevMmPollLease,
+    postId: string,
+    result: "SENT" | "UNKNOWN",
+  ): Promise<void> {
+    if (!mmId.test(postId) || (result !== "SENT" && result !== "UNKNOWN"))
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET thread_state=$6,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='SENT' AND thread_state='IN_FLIGHT' RETURNING 1",
+          [...scope, postId, lease.fence, result],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
     });
   }
 
