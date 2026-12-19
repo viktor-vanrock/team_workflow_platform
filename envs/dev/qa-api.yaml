@@ -105,6 +105,7 @@ configMap:
     PORT: "3000"
     AWP_ENVIRONMENT: NON_PROD
     AWP_SUPERADMIN_ENVIRONMENT: dev
+    AWP_DEV_MATTERMOST_ENABLED: "true"
     AWP_QA_WITHOUT_PROVIDERS_DEV: "true"
     AWP_RUNTIME_PROFILE: non-local
     AWP_COMPOSITION: qa-jira-gitlab-mattermost-test

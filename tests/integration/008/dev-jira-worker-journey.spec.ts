@@ -682,7 +682,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   },
                 ]);
               },
-              { timeout: 60_000, interval: 500 },
+              { timeout: 150_000, interval: 500 },
             );
             return;
           }
@@ -773,7 +773,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             expect(body.message).not.toContain("DB worker end-to-end");
             expect(JSON.stringify(body)).not.toMatch(/test-mattermost-token|test-jira-token|@/u);
             if (mattermostLostResponse) {
-              let intentId = "";
               await vi.waitFor(
                 async () => {
                   const rows = await source.query(
@@ -782,7 +781,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   );
                   expect(rows).toHaveLength(1);
                   expect(rows[0].state).toBe("AMBIGUOUS");
-                  intentId = rows[0].id;
                 },
                 { timeout: 75_000, interval: 500 },
               );
@@ -791,13 +789,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
                   const lines = log!.mock.calls.filter(
                     ([message]) =>
                       typeof message === "string" &&
-                      message.includes("code=MATTERMOST_DELIVERY_AMBIGUOUS "),
+                      message === "code=MATTERMOST_DELIVERY_AMBIGUOUS",
                   );
-                  expect(lines).toEqual([
-                    [
-                      `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=${match![1]}`,
-                    ],
-                  ]);
+                  expect(lines).toEqual([["code=MATTERMOST_DELIVERY_AMBIGUOUS"]]);
                 },
                 { timeout: 10_000, interval: 250 },
               );

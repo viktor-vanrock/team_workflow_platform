@@ -109,6 +109,7 @@ export * from "./mattermost/corporate-notification-producer.ts";
 export * from "./mattermost/corporate-template-authority.ts";
 export * from "./mattermost/corporate-worker.ts";
 export * from "./mattermost/dev-mattermost-policy.ts";
+export * from "./mattermost/dev-mm-dm-probe.ts";
 export * from "./mattermost/draft-actions.ts";
 export * from "./mattermost/expiry-sweeper.ts";
 export * from "./mattermost/gitlab-composition.ts";

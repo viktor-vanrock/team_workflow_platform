@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { MattermostTransportError } from "../../../packages/connector-mattermost/src/index.ts";
 import { InMemoryDurableCommandStore } from "../../../packages/platform-core/src/commanding/connector-command.ts";
 import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { TypeOrmCommandDeliveryStore } from "../../../packages/platform-persistence-typeorm/src/command-delivery.store.ts";
 import { createCorporateMattermostWorkerSteps } from "../../../packages/runtime-composition/src/mattermost/corporate-worker.ts";
+import { recordDevMattermostSend } from "../../../packages/runtime-composition/src/mattermost/dev-notification-diagnostic.ts";
 import { DurableMattermostNotificationLifecycle } from "../../../packages/runtime-composition/src/mattermost/notification-worker.ts";
 import { generateDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-membership-evidence.mts";
 import { generateDevMattermostProfile } from "../../../tools/deploy/dev-mattermost-profile.mts";
@@ -79,7 +81,9 @@ describe("corporate Mattermost worker", () => {
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "acknowledgeEnqueued").mockResolvedValue(
       command as never,
     );
-    const load = vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "load").mockResolvedValue(command as never);
+    const load = vi
+      .spyOn(TypeOrmCommandDeliveryStore.prototype, "load")
+      .mockResolvedValue(command as never);
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "markDispatched").mockResolvedValue(
       command as never,
     );
@@ -89,7 +93,11 @@ describe("corporate Mattermost worker", () => {
     vi.spyOn(DurableMattermostNotificationLifecycle.prototype, "denial").mockResolvedValue(
       undefined,
     );
-    const post = vi.fn(async () => ({ id: "message-id" }));
+    const logInfo = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const post = vi.fn(async () => {
+      recordDevMattermostSend("POST", "/api/v4/posts");
+      return { id: "message-id" };
+    });
     const guard = vi.fn();
     const verify = vi.fn(async () => true);
     const worker = createCorporateMattermostWorkerSteps({
@@ -125,6 +133,15 @@ describe("corporate Mattermost worker", () => {
     expect(guard).toHaveBeenCalled();
     expect(verify).toHaveBeenCalled();
     expect(post).toHaveBeenCalledOnce();
+    expect(logInfo).toHaveBeenCalledWith(
+      "DEV_MM_NOTIFY stage=PICKED code=OK httpStatus=0 draftSuffix=--------",
+    );
+    expect(logInfo).toHaveBeenCalledWith(
+      "DEV_MM_NOTIFY stage=POST_SENT code=STARTED httpStatus=0 draftSuffix=--------",
+    );
+    expect(logInfo).toHaveBeenCalledWith(
+      "DEV_MM_NOTIFY stage=DELIVERED code=OK httpStatus=0 draftSuffix=--------",
+    );
     expect(post).toHaveBeenCalledWith(
       "/api/v4/posts",
       expect.objectContaining({
@@ -136,7 +153,16 @@ describe("corporate Mattermost worker", () => {
     post.mockRejectedValueOnce(new Error("token=secret email=user@example.com"));
     await worker.dispatcher.run();
     expect(await worker.commands.run()).toBe(0);
+    expect(logInfo).toHaveBeenCalledWith(
+      "DEV_MM_NOTIFY stage=POST_FAILED code=OTHER httpStatus=0 draftSuffix=--------",
+    );
     expect(log).not.toHaveBeenCalled();
+    post.mockRejectedValueOnce(new MattermostTransportError("MATTERMOST_HTTP_403", 403));
+    await worker.dispatcher.run();
+    expect(await worker.commands.run()).toBe(0);
+    expect(logInfo).toHaveBeenCalledWith(
+      "DEV_MM_NOTIFY stage=POST_FAILED code=HTTP_403 httpStatus=403 draftSuffix=--------",
+    );
     const intentId = `notification:${"a".repeat(32)}`;
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "recoverExpired").mockResolvedValue([]);
     load.mockResolvedValue({
@@ -145,10 +171,12 @@ describe("corporate Mattermost worker", () => {
       effectInvocationStartedAt: new Date(),
     } as never);
     vi.spyOn(TypeOrmCommandDeliveryStore.prototype, "fail").mockResolvedValue(command as never);
-    source.query.mockResolvedValueOnce([{ workspace_id: workspaceId, project_id: projectId, id: command.id }] as never);
+    source.query.mockResolvedValueOnce([
+      { workspace_id: workspaceId, project_id: projectId, id: command.id },
+    ] as never);
     expect(await worker.recovery.run()).toBe(1);
-    expect(log).toHaveBeenCalledExactlyOnceWith(`code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=RNDB2C-123`);
-    expect(post).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledExactlyOnceWith("code=MATTERMOST_DELIVERY_AMBIGUOUS");
+    expect(post).toHaveBeenCalledTimes(3);
   });
   it("rejects missing actor authorization and non-dev profiles", () => {
     const source = { isInitialized: true };
@@ -296,9 +324,7 @@ describe("corporate Mattermost worker", () => {
       templates: { verify: vi.fn() },
     } as never);
     expect(await worker.recovery.run()).toBe(1);
-    expect(log).toHaveBeenCalledExactlyOnceWith(
-      `code=MATTERMOST_DELIVERY_AMBIGUOUS intentId=${intentId} jiraKey=RNDB2C-123`,
-    );
+    expect(log).toHaveBeenCalledExactlyOnceWith("code=MATTERMOST_DELIVERY_AMBIGUOUS");
   });
   it("leaves lookup-required commands pending without a provider lookup", async () => {
     const command = {

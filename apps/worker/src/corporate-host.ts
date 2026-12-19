@@ -29,6 +29,7 @@ import {
   prepareDevQaDatabase,
   PublishedDeploymentReferences,
   PublishedPilotFence,
+  runDevMmDmProbe,
   samePilotRef,
   TypeOrmProjectEffectGuard,
 } from "@awp/runtime-composition";
@@ -216,6 +217,16 @@ async function startCorporateDevWorkerHost(
       commands,
       policyValidation,
     );
+    if (process.env.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED === "true")
+      await runDevMmDmProbe({
+        source,
+        env: process.env,
+        config: vaultConfig,
+        vaultNetwork: network,
+        credentials: connectors.workloadCredentials,
+        validUntil: network.policy.validUntil,
+        ...(ca ? { ca } : {}),
+      });
     const composition = createCorporateStartupComposition({
       environment,
       network,

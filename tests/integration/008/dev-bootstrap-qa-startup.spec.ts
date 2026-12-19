@@ -17,6 +17,7 @@ import { runtimePersistence } from "../../../packages/runtime-composition/src/pi
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publication.mts";
+import { generateDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startUs3DatabaseFixture, stopUs3DatabaseFixture } from "../../support/002-us3-database.ts";
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
@@ -220,6 +221,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(log).toHaveBeenCalledWith(
           "AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=CONFIGURED, mattermost=NOT_CONFIGURED, gitlab=NOT_CONFIGURED, signing=NOT_CONFIGURED",
         );
+        expect(log).toHaveBeenCalledWith("providers: mattermost=NOT_CONFIGURED");
         expect(log).toHaveBeenCalledWith("telemetry=DISABLED_DEV");
         await app.close();
         app = undefined;
@@ -240,7 +242,20 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             semantic_body: unknown;
           }[];
         const originalPolicies = await policies();
-        expect(originalPolicies).toHaveLength(17);
+        expect(originalPolicies).toHaveLength(18);
+        const network = generateDevNetworkDeadlinePolicy(bootstrapEnv, false, false);
+        expect(originalPolicies).toEqual(
+          expect.arrayContaining(
+            [network.previous.ref, network.ref].map((ref) =>
+              expect.objectContaining({
+                kind: "NETWORK_POLICY",
+                configuration_id: ref.id,
+                version: ref.version,
+                content_hash: ref.contentHash,
+              }),
+            ),
+          ),
+        );
         const digestB = `sha256:${"b".repeat(64)}`;
         for (const [digest, version] of [
           [bootstrapEnv.AWP_RUNTIME_IMAGE_DIGEST, 1],
