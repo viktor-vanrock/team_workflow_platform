@@ -6,12 +6,15 @@ import { describe, expect, it } from "vitest";
 
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { resolveDevMmPollBinding } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-binding.ts";
 import {
   devMmPollOperatorPrincipalId,
   devMmPollOperatorUserId,
+  devMmPollConnectionId,
   devMmPollProviderNamespace,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
 import { publishDevJiraNetworkPolicy } from "../../../tools/deploy/dev-jira-network-bootstrap.mts";
+import { devMattermostConnectionId } from "../../../tools/deploy/dev-mattermost-configuration.mts";
 import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
 import {
   publishDevMattermostNetworkChain,
@@ -221,6 +224,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               publishDevMmPoll(fixture.source, { ...pollEnv, [key]: undefined }),
             ).rejects.toThrow("DEV_MM_POLL_PUBLICATION_DENIED");
           const pollRef = await publishDevMmPoll(fixture.source, pollEnv);
+          expect(devMmPollConnectionId).toBe(devMattermostConnectionId);
           expect(pollRef).toMatchObject({ id: "dev-mm-poll-network", version: 1 });
           const pollBinding = await fixture.source.query(
             "SELECT id,external_principal_id,principal_id,state,provider_namespace,verified_at,revoked_at FROM external_principal_bindings WHERE workspace_id=$1 AND provider_namespace=$2",
@@ -235,6 +239,22 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             revoked_at: null,
           });
           expect(pollBinding[0].verified_at).toBeTruthy();
+          const resolveBinding = (userId: string) =>
+            fixture.source.transaction((manager) =>
+              resolveDevMmPollBinding(manager, pollEnv, userId),
+            );
+          expect(await resolveBinding(devMmPollOperatorUserId)).toBe(devMmPollOperatorPrincipalId);
+          expect(await resolveBinding("a".repeat(26))).toBeNull();
+          await fixture.source.query(
+            "UPDATE external_principal_bindings SET provider_namespace='mattermost.other' WHERE id=$1",
+            [pollBinding[0].id],
+          );
+          expect(await resolveBinding(devMmPollOperatorUserId)).toBeNull();
+          await fixture.source.query(
+            "UPDATE external_principal_bindings SET provider_namespace=$2 WHERE id=$1",
+            [pollBinding[0].id, devMmPollProviderNamespace],
+          );
+          expect(await resolveBinding(devMmPollOperatorUserId)).toBe(devMmPollOperatorPrincipalId);
           expect(await publishDevMmPoll(fixture.source, pollEnv)).toEqual(pollRef);
           expect(
             await fixture.source.query(
@@ -246,6 +266,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             "UPDATE external_principal_bindings SET state='REVOKED',revoked_at=clock_timestamp() WHERE id=$1",
             [pollBinding[0].id],
           );
+          expect(await resolveBinding(devMmPollOperatorUserId)).toBeNull();
           await expect(publishDevMmPoll(fixture.source, pollEnv)).rejects.toThrow(
             "DEV_MM_POLL_BINDING_CONFLICT",
           );
