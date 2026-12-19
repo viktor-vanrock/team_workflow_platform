@@ -1,0 +1,188 @@
+import type { DataSource, EntityManager } from "typeorm";
+
+import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
+import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
+import { devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
+
+const scope = [devQaWorkspaceId, devQaProjectId, devMattermostChannelId] as const;
+const mmId = /^[a-z0-9]{26}$/u;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+const returned = <Row>(value: unknown): Row[] =>
+  (Array.isArray(value) && Array.isArray(value[0]) ? value[0] : value) as Row[];
+
+export interface DevMmPollLease {
+  readonly owner: string;
+  readonly fence: string;
+  readonly initialized: boolean;
+  readonly anchorPostId: string | null;
+}
+
+export class DevMmPollStore {
+  constructor(
+    private readonly source: DataSource,
+    private readonly env: Readonly<Record<string, string | undefined>>,
+  ) {
+    this.assertEnabled();
+  }
+
+  private assertEnabled(): void {
+    if (!devMmPollingEnabled(this.env)) throw new Error("DEV_MM_POLL_STORE_DENIED");
+  }
+
+  private async assertLease(manager: EntityManager, lease: DevMmPollLease): Promise<void> {
+    this.assertEnabled();
+    const rows = (await manager.query(
+      "SELECT 1 FROM dev_mm_poll_cursors WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND lease_owner=$4 AND fence=$5 AND lease_until>clock_timestamp() AND polling_state='ACTIVE' FOR UPDATE",
+      [...scope, lease.owner, lease.fence],
+    )) as unknown[];
+    if (rows.length !== 1) throw new Error("DEV_MM_POLL_LEASE_LOST");
+  }
+
+  async acquire(owner: string): Promise<DevMmPollLease | null> {
+    this.assertEnabled();
+    if (!uuid.test(owner)) throw new Error("DEV_MM_POLL_STORE_DENIED");
+    return await this.source.transaction(async (manager) => {
+      await manager.query(
+        "INSERT INTO dev_mm_poll_cursors(workspace_id,project_id,channel_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+        scope,
+      );
+      const rows = returned<{ fence: string; initialized: boolean; anchor_post_id: string | null }>(
+        await manager.query(
+          "UPDATE dev_mm_poll_cursors SET lease_owner=$4,lease_until=clock_timestamp()+interval '60 seconds',fence=fence+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND polling_state='ACTIVE' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING fence::text,initialized,anchor_post_id",
+          [...scope, owner],
+        ),
+      );
+      if (!rows.length) return null;
+      await manager.query(
+        "UPDATE dev_mm_poll_inbox SET processing_state='PENDING',processing_fence=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PROCESSING'",
+        scope,
+      );
+      return {
+        owner,
+        fence: rows[0]!.fence,
+        initialized: rows[0]!.initialized,
+        anchorPostId: rows[0]!.anchor_post_id,
+      };
+    });
+  }
+
+  async renew(lease: DevMmPollLease): Promise<void> {
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(
+        "UPDATE dev_mm_poll_cursors SET lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3",
+        scope,
+      );
+    });
+  }
+
+  async initialize(lease: DevMmPollLease, latestPostId: string | null): Promise<void> {
+    if (latestPostId !== null && !mmId.test(latestPostId))
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_cursors SET initialized=true,anchor_post_id=$4,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND initialized=false RETURNING 1",
+          [...scope, latestPostId],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_CURSOR_CONFLICT");
+    });
+  }
+
+  async accept(
+    lease: DevMmPollLease,
+    previousAnchor: string | null,
+    newAnchor: string,
+    posts: readonly { postId: string; authorId: string }[],
+  ): Promise<void> {
+    if (
+      !mmId.test(newAnchor) ||
+      (previousAnchor !== null && !mmId.test(previousAnchor)) ||
+      posts.length > 500 ||
+      posts.some((post) => !mmId.test(post.postId) || !mmId.test(post.authorId))
+    )
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_cursors SET anchor_post_id=$5,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND initialized=true AND anchor_post_id IS NOT DISTINCT FROM $4 RETURNING 1",
+          [...scope, previousAnchor, newAnchor],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_CURSOR_CONFLICT");
+      for (const post of posts) {
+        await manager.query(
+          "INSERT INTO dev_mm_poll_inbox(workspace_id,project_id,channel_id,post_id,author_mm_user_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+          [...scope, post.postId, post.authorId],
+        );
+        const existing = (await manager.query(
+          "SELECT author_mm_user_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 FOR SHARE",
+          [...scope, post.postId],
+        )) as { author_mm_user_id: string }[];
+        if (existing.length !== 1 || existing[0]!.author_mm_user_id !== post.authorId)
+          throw new Error("DEV_MM_POLL_INPUT_CONFLICT");
+      }
+    });
+  }
+
+  async stopMissingAnchor(lease: DevMmPollLease): Promise<void> {
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(
+        "UPDATE dev_mm_poll_cursors SET polling_state='STOPPED_ANCHOR_MISSING',lease_owner=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3",
+        scope,
+      );
+    });
+  }
+
+  async claim(
+    lease: DevMmPollLease,
+  ): Promise<{ postId: string; authorId: string; dmState: string } | null> {
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned<{ post_id: string; author_mm_user_id: string; dm_state: string }>(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET processing_state='PROCESSING',processing_fence=$4,updated_at=clock_timestamp() WHERE (workspace_id,project_id,channel_id,post_id)=(SELECT workspace_id,project_id,channel_id,post_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PENDING' ORDER BY created_at,post_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING post_id,author_mm_user_id,dm_state",
+          [...scope, lease.fence],
+        ),
+      );
+      return rows[0]
+        ? {
+            postId: rows[0].post_id,
+            authorId: rows[0].author_mm_user_id,
+            dmState: rows[0].dm_state,
+          }
+        : null;
+    });
+  }
+
+  async reserveDm(lease: DevMmPollLease, postId: string): Promise<boolean> {
+    if (!mmId.test(postId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET dm_state='IN_FLIGHT',dm_attempted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='NOT_STARTED' RETURNING 1",
+          [...scope, postId, lease.fence],
+        ),
+      );
+      return rows.length === 1;
+    });
+  }
+
+  async cleanup(lease: DevMmPollLease): Promise<number> {
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "DELETE FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state IN ('FINISHED','INPUT_UNAVAILABLE') AND created_at<clock_timestamp()-interval '7 days' AND updated_at<clock_timestamp()-interval '7 days' AND post_id IS DISTINCT FROM (SELECT anchor_post_id FROM dev_mm_poll_cursors WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3) RETURNING post_id",
+          scope,
+        ),
+      );
+      return rows.length;
+    });
+  }
+}

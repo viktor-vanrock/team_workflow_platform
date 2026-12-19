@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  devMattermostBotUserId,
+  devMattermostChannelId,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { readDevMmPollPage } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts";
+
+const anchor = "a".repeat(26);
+const author = "b".repeat(26);
+const post = (id: string, message: string, extra: object = {}) => ({
+  id,
+  user_id: author,
+  channel_id: devMattermostChannelId,
+  type: "",
+  message,
+  delete_at: 0,
+  ...extra,
+});
+const page = (posts: ReturnType<typeof post>[]) => ({
+  order: posts.map((entry) => entry.id),
+  posts: Object.fromEntries(posts.map((entry) => [entry.id, entry])),
+});
+const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: anchor };
+const store = () => ({ initialize: vi.fn(), accept: vi.fn(), stopMissingAnchor: vi.fn() });
+
+describe("dev MM channel polling page", () => {
+  it("starts at the present and ignores historical posts", async () => {
+    const storage = store();
+    expect(
+      await readDevMmPollPage({
+        lease: { ...lease, initialized: false, anchorPostId: null },
+        store: storage,
+        fetchPage: async () => page([post(anchor, "@awp-bot old")]),
+      }),
+    ).toBe("INITIALIZED");
+    expect(storage.initialize).toHaveBeenCalledWith(expect.anything(), anchor);
+    expect(storage.accept).not.toHaveBeenCalled();
+  });
+  it("accepts explicit mentions only, without persisting message text", async () => {
+    const storage = store();
+    const valid = "c".repeat(26);
+    const fetchPage = vi.fn(async () =>
+      page([
+        post(valid, "@awp-bot мои запросы"),
+        post("d".repeat(26), "hello"),
+        post("e".repeat(26), "@awp-bot", { user_id: devMattermostBotUserId }),
+        post("f".repeat(26), "@awp-bot", { type: "system_join_channel" }),
+        post("g".repeat(26), "@awp-bot-other"),
+        post(anchor, "old"),
+      ]),
+    );
+    expect(await readDevMmPollPage({ lease, store: storage, fetchPage })).toBe("ACCEPTED");
+    expect(fetchPage).toHaveBeenCalledWith(0, 50);
+    expect(storage.accept).toHaveBeenCalledWith(lease, anchor, valid, [
+      { postId: valid, authorId: author },
+    ]);
+  });
+  it("stops on a missing anchor, but does not advance on HTTP failure", async () => {
+    const storage = store();
+    expect(
+      await readDevMmPollPage({
+        lease,
+        store: storage,
+        fetchPage: async () => page([post("c".repeat(26), "@awp-bot")]),
+      }),
+    ).toBe("ANCHOR_MISSING");
+    expect(storage.stopMissingAnchor).toHaveBeenCalledOnce();
+    const unavailable = store();
+    await expect(
+      readDevMmPollPage({
+        lease,
+        store: unavailable,
+        fetchPage: async () => {
+          throw new Error("RATE_LIMIT");
+        },
+      }),
+    ).rejects.toThrow("RATE_LIMIT");
+    expect(unavailable.accept).not.toHaveBeenCalled();
+    expect(unavailable.stopMissingAnchor).not.toHaveBeenCalled();
+  });
+});
