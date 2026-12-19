@@ -61,8 +61,17 @@ describe("dev worker deployment configuration", () => {
     expect(mattermost).toBeGreaterThanOrEqual(0);
     expect(probeCondition).toBeGreaterThan(mattermost);
     expect(template.slice(mattermost, probeCondition)).toContain(
-      '.Values.configMap.config.AWP_DEV_MATTERMOST_ENABLED | quote',
+      ".Values.configMap.config.AWP_DEV_MATTERMOST_ENABLED | quote",
     );
     expect(ci).toContain("VALUES_PATH: envs/dev/qa-api.yaml");
+  });
+  it("passes the polling flag to the hook only when explicitly enabled", () => {
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    expect(template).toContain(
+      '{{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED) "true" }}',
+    );
+    expect(template).toContain("- name: AWP_DEV_HERMES_MM_POLLING_ENABLED");
+    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml"])
+      expect(readFileSync(path, "utf8")).not.toContain("AWP_DEV_HERMES_MM_POLLING_ENABLED");
   });
 });

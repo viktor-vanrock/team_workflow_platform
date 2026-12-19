@@ -39,6 +39,7 @@ import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidenc
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
 import { publishDevMmDmProbeNetwork } from "./dev-mm-dm-probe-network.mts";
+import { publishDevMmPoll } from "./dev-mm-poll-publication.mts";
 import { generateDevNetworkDeadlinePolicy, networkDeadlineDiagnosticCode, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
 import { publishDevPilotCohort } from "./dev-pilot-cohort.mts";
 import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
@@ -751,6 +752,8 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     else await devRuntimeBootstrapStep("RUNTIME_BUNDLE", () => publishDevRuntimeBundle(source!, bundle, process.env));
     if (process.env.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED === "true")
       await publishDevMmDmProbeNetwork(source, process.env);
+    if (process.env.AWP_DEV_HERMES_MM_POLLING_ENABLED === "true")
+      await publishDevMmPoll(source, process.env);
     console.log("DEV_RUNTIME_BOOTSTRAP_COMPLETED");
   } catch (error) {
     const message =
