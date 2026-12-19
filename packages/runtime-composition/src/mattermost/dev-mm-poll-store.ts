@@ -140,12 +140,17 @@ export class DevMmPollStore {
 
   async claim(
     lease: DevMmPollLease,
-  ): Promise<{ postId: string; authorId: string; dmState: string } | null> {
+  ): Promise<{ postId: string; authorId: string; dmState: string; threadState: string } | null> {
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
-      const rows = returned<{ post_id: string; author_mm_user_id: string; dm_state: string }>(
+      const rows = returned<{
+        post_id: string;
+        author_mm_user_id: string;
+        dm_state: string;
+        thread_state: string;
+      }>(
         await manager.query(
-          "UPDATE dev_mm_poll_inbox SET processing_state='PROCESSING',processing_fence=$4,updated_at=clock_timestamp() WHERE (workspace_id,project_id,channel_id,post_id)=(SELECT workspace_id,project_id,channel_id,post_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PENDING' ORDER BY created_at,post_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING post_id,author_mm_user_id,dm_state",
+          "UPDATE dev_mm_poll_inbox SET processing_state='PROCESSING',processing_fence=$4,updated_at=clock_timestamp() WHERE (workspace_id,project_id,channel_id,post_id)=(SELECT workspace_id,project_id,channel_id,post_id FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state='PENDING' ORDER BY created_at,post_id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING post_id,author_mm_user_id,dm_state,thread_state",
           [...scope, lease.fence],
         ),
       );
@@ -154,8 +159,53 @@ export class DevMmPollStore {
             postId: rows[0].post_id,
             authorId: rows[0].author_mm_user_id,
             dmState: rows[0].dm_state,
+            threadState: rows[0].thread_state,
           }
         : null;
+    });
+  }
+
+  async defer(lease: DevMmPollLease, postId: string): Promise<void> {
+    if (!mmId.test(postId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET processing_state='PENDING',processing_fence=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='NOT_STARTED' RETURNING 1",
+          [...scope, postId, lease.fence],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    });
+  }
+
+  async finish(
+    lease: DevMmPollLease,
+    postId: string,
+    reason: "INPUT_UNAVAILABLE" | "DENIED" | "DELIVERED" | "AMBIGUOUS",
+  ): Promise<void> {
+    if (
+      !mmId.test(postId) ||
+      !["INPUT_UNAVAILABLE", "DENIED", "DELIVERED", "AMBIGUOUS"].includes(reason)
+    )
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          `UPDATE dev_mm_poll_inbox SET
+         dm_state=CASE WHEN dm_state='IN_FLIGHT' THEN 'UNKNOWN' WHEN dm_state='NOT_STARTED' THEN 'SKIPPED' ELSE dm_state END,
+         thread_state=CASE WHEN thread_state='IN_FLIGHT' THEN 'UNKNOWN' WHEN thread_state='NOT_STARTED' THEN 'SKIPPED' ELSE thread_state END,
+         processing_state=CASE WHEN $6='INPUT_UNAVAILABLE' THEN 'INPUT_UNAVAILABLE' ELSE 'FINISHED' END,
+         processing_fence=NULL,result_code=$6,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5
+           AND ($6 NOT IN ('INPUT_UNAVAILABLE','DENIED') OR dm_state='NOT_STARTED')
+           AND ($6 <> 'DELIVERED' OR (dm_state='SENT' AND thread_state='SENT'))
+           AND ($6 <> 'AMBIGUOUS' OR dm_state IN ('IN_FLIGHT','UNKNOWN','SENT')) RETURNING 1`,
+          [...scope, postId, lease.fence, reason],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
     });
   }
 

@@ -58,6 +58,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             postId: post,
             authorId: author,
             dmState: "NOT_STARTED",
+            threadState: "NOT_STARTED",
           });
           expect(await store.reserveDm(lease, post, true)).toBe(true);
           expect(await store.reserveDm(lease, post, true)).toBe(false);
@@ -75,6 +76,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             postId: post,
             authorId: author,
             dmState: "IN_FLIGHT",
+            threadState: "NOT_STARTED",
           });
           expect(await store.reserveDm(next!, post, true)).toBe(false);
           await source.query("UPDATE dev_mm_poll_inbox SET dm_state='UNKNOWN' WHERE post_id=$1", [
@@ -100,6 +102,18 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(await store.reserveThread(next!, secondPost)).toBe(false);
           await store.recordThread(next!, secondPost, "UNKNOWN");
           expect(await store.reserveThread(next!, secondPost)).toBe(false);
+          await store.finish(next!, secondPost, "AMBIGUOUS");
+          await store.finish(next!, post, "AMBIGUOUS");
+          expect(await store.reserveDm(next!, post, true)).toBe(false);
+          const thirdPost = "f".repeat(26);
+          await source.query(
+            "INSERT INTO dev_mm_poll_inbox(workspace_id,project_id,channel_id,post_id,author_mm_user_id) VALUES($1,$2,$3,$4,$5)",
+            [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, thirdPost, author],
+          );
+          expect((await store.claim(next!))?.postId).toBe(thirdPost);
+          await store.defer(next!, thirdPost);
+          expect((await store.claim(next!))?.postId).toBe(thirdPost);
+          await store.finish(next!, thirdPost, "INPUT_UNAVAILABLE");
           await source.query(
             "UPDATE dev_mm_poll_inbox SET processing_state='FINISHED',processing_fence=NULL,created_at=clock_timestamp()-interval '8 days',updated_at=clock_timestamp()-interval '8 days' WHERE post_id=$1",
             [post],
