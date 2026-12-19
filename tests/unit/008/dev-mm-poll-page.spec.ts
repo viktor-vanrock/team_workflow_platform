@@ -4,7 +4,10 @@ import {
   devMattermostBotUserId,
   devMattermostChannelId,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
-import { readDevMmPollPage } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts";
+import {
+  readDevMmPollInput,
+  readDevMmPollPage,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts";
 
 const anchor = "a".repeat(26);
 const author = "b".repeat(26);
@@ -25,6 +28,53 @@ const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: anc
 const store = () => ({ initialize: vi.fn(), accept: vi.fn(), stopMissingAnchor: vi.fn() });
 
 describe("dev MM channel polling page", () => {
+  it("rereads only the claimed live mention and rejects altered or missing input", async () => {
+    const input = {
+      postId: anchor,
+      authorId: author,
+      fetchPage: async () => page([post(anchor, "@awp-bot мои запросы")]),
+    };
+    expect(await readDevMmPollInput(input)).toBe("@awp-bot мои запросы");
+    for (const changed of [
+      post(anchor, "@awp-bot текст", { user_id: "c".repeat(26) }),
+      post(anchor, "@awp-bot текст", { delete_at: 1 }),
+      post(anchor, "@awp-bot текст", { type: "system_join_channel" }),
+      post(anchor, "обычный текст"),
+    ])
+      expect(await readDevMmPollInput({ ...input, fetchPage: async () => page([changed]) })).toBe(
+        null,
+      );
+    expect(await readDevMmPollInput({ ...input, fetchPage: async () => page([]) })).toBe(null);
+    await expect(readDevMmPollInput({ ...input, postId: "invalid" })).rejects.toThrow(
+      "DEV_MM_POLL_INPUT_INVALID",
+    );
+    await expect(
+      readDevMmPollInput({
+        ...input,
+        fetchPage: async () => {
+          throw new Error("RATE_LIMIT");
+        },
+      }),
+    ).rejects.toThrow("RATE_LIMIT");
+  });
+
+  it("limits input rereads to ten pages and fails closed on a foreign channel", async () => {
+    const fullPage = page(
+      Array.from({ length: 50 }, (_, index) =>
+        post(index.toString(36).padStart(26, "0"), "@awp-bot текст"),
+      ),
+    );
+    const fetchPage = vi.fn(async () => fullPage);
+    expect(await readDevMmPollInput({ postId: anchor, authorId: author, fetchPage })).toBe(null);
+    expect(fetchPage).toHaveBeenCalledTimes(10);
+    await expect(
+      readDevMmPollInput({
+        postId: anchor,
+        authorId: author,
+        fetchPage: async () => page([post(anchor, "@awp-bot", { channel_id: "c".repeat(26) })]),
+      }),
+    ).rejects.toThrow("DEV_MM_POLL_RESPONSE_INVALID");
+  });
   it("starts at the present and ignores historical posts", async () => {
     const storage = store();
     expect(
