@@ -37,4 +37,11 @@ describe("migration prefix order and safety", () => {
     const runner = new OneShotMigrationRunner(fake as never, "core", 40);
     await expect(runner.assertCurrentSchema()).rejects.toThrow(/expected 40/u);
   });
+
+  it("rejects a newer schema when an older binary expects core 255", async () => {
+    const fake = { isInitialized: true, query: async () => [{ version: 260 }] };
+    const runner = new OneShotMigrationRunner(fake as never, "core", 255);
+    await expect(runner.assertCurrentSchema()).rejects.toThrow(/expected 255/u);
+    expect(coreMigrationRegistry.at(-1)).toMatchObject({ order: 260, owner: "core" });
+  });
 });
