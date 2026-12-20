@@ -352,7 +352,6 @@ async function startCorporateDevWorkerHost(
             ports,
           });
           if (!poll) return workerContributions;
-          logDevMmPollLoop("STARTED", "OK");
           return [
             ...workerContributions,
             closeDispatcherOnlyWorkerContribution("dev-mm-poll", poll),
@@ -361,6 +360,7 @@ async function startCorporateDevWorkerHost(
       },
       markStep,
     );
+    if (poll) logDevMmPollLoop("STARTED", "OK");
     console.log(
       `source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`,
     );
