@@ -5,8 +5,8 @@ import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeor
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import {
-  devMmPollingEnabled,
   devMmPollConnectionId,
+  devMmPollingEnabled,
   devMmPollProviderNamespace,
 } from "./dev-mm-poll-policy.ts";
 
