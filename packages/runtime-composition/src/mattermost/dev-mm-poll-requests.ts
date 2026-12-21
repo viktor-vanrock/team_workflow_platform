@@ -32,6 +32,7 @@ type Row = {
 const safeKey =
   /^(?:[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,15}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/iu;
 const safeStatus = /^[A-Z][A-Z0-9_ -]{0,63}$/u;
+const statusNotice = "Статус по данным AWP; может быть устаревшим.";
 const render = (row: Row) => {
   const key = row.external_key && safeKey.test(row.external_key) ? row.external_key : row.id;
   const status = row.normalized_status ?? row.state;
@@ -79,11 +80,11 @@ export async function answerDevMmPollRequest(
     return { state: "DENIED" };
   if (intent.kind === "STATUS") {
     if (rows.length !== 1) return { state: "ANSWER", text: "Запрос не найден или недоступен." };
-    return { state: "ANSWER", text: render(rows[0]!) };
+    return { state: "ANSWER", text: `${statusNotice}\n${render(rows[0]!)}` };
   }
   if (!rows.length) return { state: "ANSWER", text: "Запросы не найдены." };
   return {
     state: "ANSWER",
-    text: `${rows.slice(0, 10).map(render).join("\n")}${rows.length > 10 ? "\nПоказаны первые 10 запросов." : ""}`,
+    text: `${statusNotice}\n${rows.slice(0, 10).map(render).join("\n")}${rows.length > 10 ? "\nПоказаны первые 10 запросов." : ""}`,
   };
 }
