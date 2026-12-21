@@ -5,6 +5,32 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it.each([
+  ["", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH state=DISABLED"],
+  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6"],
+  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6 secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
+])("requires explicit opt-in and filters Jira search output", (flag, result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-search-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"exec -i worker-demo"*) printf '%s\\n' "$SEARCH_RESULT" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, AWP_DIAG_JIRA_SEARCH: flag, SEARCH_RESULT: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("uses the published deployment secret policy in the Jira search preflight", () => {
   const script = readFileSync("tools/deploy/diag-dev.sh", "utf8");
   expect(script).toContain("new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef,");
