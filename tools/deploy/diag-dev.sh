@@ -406,7 +406,7 @@ async function main() {
     stage = "SECRET_POLICY_DENIED";
     const { PublishedVaultSecretAuthorization } = await import(`${root}/security/published-vault-authorization.ts`);
     const selected = mappings[0];
-    const secret = new PublishedVaultSecretAuthorization(source, config.policyRef, [{ mapping: selected.credential.mapping, approvedMappingHash: selected.approvedMappingHash }], async (_use, signal) => await authority.authorize(entry.grant.binding, "CONNECTOR_READ", signal), 1000, options);
+    const secret = new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef, [{ mapping: selected.credential.mapping, approvedMappingHash: selected.approvedMappingHash }], async (_use, signal) => await authority.authorize(entry.grant.binding, "CONNECTOR_READ", signal), 1000, options);
     if (!(await secret.authorize(selected.credential.mapping.use, selected.credential.mapping, AbortSignal.timeout(5000)))) throw new Error();
     stage = "OK";
   } finally {

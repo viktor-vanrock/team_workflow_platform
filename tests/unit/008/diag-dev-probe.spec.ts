@@ -1,9 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { expect, it } from "vitest";
+
+it("uses the published deployment secret policy in the Jira search preflight", () => {
+  const script = readFileSync("tools/deploy/diag-dev.sh", "utf8");
+  expect(script).toContain("new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef,");
+  expect(script).not.toContain("new PublishedVaultSecretAuthorization(source, config.policyRef,");
+});
 
 it.each([
   ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
