@@ -6,6 +6,34 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 it.each([
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=OK token=private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
+  ["private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
+])("only publishes safe Jira search preflight codes", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-preflight-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_SEARCH_PREFLIGHT"*) printf '%s\\n' "$PREFLIGHT_RESULT" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, PREFLIGHT_RESULT: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1", true],
   ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1 secret=private-data", false],
   ["database error private-data", false],

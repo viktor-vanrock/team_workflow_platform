@@ -234,6 +234,7 @@ pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/(workspac
 hermes_pod=
 workspace_pod=
 qa_pod=
+worker_pod=
 for pod in $pods; do
   phase=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.status.phase}' 2>/dev/null || true)
   if [ "$phase" = Running ]; then
@@ -241,6 +242,7 @@ for pod in $pods; do
       hermes-*) [ -n "$hermes_pod" ] || hermes_pod=$pod ;;
       workspace-*) [ -n "$workspace_pod" ] || workspace_pod=$pod ;;
       qa-api-*) [ -n "$qa_pod" ] || qa_pod=$pod ;;
+      worker-*) [ -n "$worker_pod" ] || worker_pod=$pod ;;
     esac
   fi
   echo "=== $pod: $phase ==="
@@ -361,6 +363,62 @@ main().catch(() => { console.log("DEV_JIRA_RECOVERY state=UNAVAILABLE"); process
 else
   echo 'DEV_JIRA_RECOVERY state=UNAVAILABLE'
   echo 'DEV_JIRA_QUEUE state=UNAVAILABLE'
+fi
+
+echo '=== Jira search preflight ==='
+if [ -n "$worker_pod" ]; then
+  jira_preflight=$(oc -n "$namespace" exec "$worker_pod" -- node --import tsx -e '
+async function main() {
+  let stage = "ENV_DENIED";
+  const root = "/workspace/packages/runtime-composition/src";
+  const runtime = await import(`${root}/index.ts`);
+  if (!runtime.devJiraOnlyWorker({ component: "worker", env: process.env }) || process.env.AWP_DEV_WORKER_CONFIG_SOURCE !== "DB") {
+    console.log("DEV_JIRA_SEARCH_PREFLIGHT code=ENV_DENIED"); return;
+  }
+  stage = "DATABASE_UNAVAILABLE";
+  const source = runtime.createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    stage = "DEPLOYMENT_UNAVAILABLE";
+    const options = { component: "worker", env: process.env };
+    const deployment = await runtime.loadDevQaDeployment(source, { workspaceId: runtime.devQaWorkspaceId, projectId: runtime.devQaProjectId }, process.env.AWP_RUNTIME_IMAGE_DIGEST || "", process.env, "worker");
+    if (deployment.workspaceId !== runtime.devQaWorkspaceId || deployment.projectIds.length !== 1 || deployment.projectIds[0] !== runtime.devQaProjectId) throw new Error();
+    const approved = await new runtime.PublishedDeploymentReferences(source, deployment, 5000, options).load(deployment, AbortSignal.timeout(5000));
+    stage = "POLICY_DENIED";
+    const network = approved.publications.filter((item) => item.kind === "NETWORK_POLICY" && item.ref.id === deployment.networkPolicyRef.id);
+    if (network.length !== 1) throw new Error();
+    const transport = new runtime.PinnedNetworkTransport({ ...network[0].document, ref: network[0].ref });
+    const endpoint = transport.policy.endpoints.find((item) => item.origin === "https://tasks.sberdevices.ru");
+    const route = endpoint?.routes.find((item) => item.match === "EXACT" && item.path === "/rest/api/2/search" && item.methods.includes("GET") && ["jql", "fields", "maxResults", "startAt"].every((key) => item.queryKeys.includes(key)));
+    if (!route) throw new Error();
+    stage = "BINDING_DENIED";
+    const config = await runtime.generateDevCorporateVaultConfig(source, deployment, process.env, "worker");
+    const connectors = config.connectors.filter((entry) => entry.grant.binding.provider === "JIRA");
+    if (connectors.length !== 1) throw new Error();
+    const entry = connectors[0];
+    if (!entry.grant.binding.routes.some((item) => item.method === "GET" && item.path === "/rest/api/2/search" && item.match === "EXACT" && item.purpose === "CONNECTOR_READ")) throw new Error();
+    const mappings = entry.credentials.filter((item) => item.credential.mapping.use.purpose === "CONNECTOR_READ" && item.credential.mapping.field === "JIRA_TOKEN");
+    if (mappings.length !== 1) throw new Error();
+    stage = "AUTHORITY_DENIED";
+    const { TypeOrmCorporateConnectorAuthority } = await import(`${root}/pilot/connector-authority.ts`);
+    const authority = new TypeOrmCorporateConnectorAuthority(source, [entry.grant]);
+    if (!(await authority.authorize(entry.grant.binding, "CONNECTOR_READ", AbortSignal.timeout(5000)))) throw new Error();
+    stage = "SECRET_POLICY_DENIED";
+    const { PublishedVaultSecretAuthorization } = await import(`${root}/security/published-vault-authorization.ts`);
+    const selected = mappings[0];
+    const secret = new PublishedVaultSecretAuthorization(source, config.policyRef, [{ mapping: selected.credential.mapping, approvedMappingHash: selected.approvedMappingHash }], async (_use, signal) => await authority.authorize(entry.grant.binding, "CONNECTOR_READ", signal), 1000, options);
+    if (!(await secret.authorize(selected.credential.mapping.use, selected.credential.mapping, AbortSignal.timeout(5000)))) throw new Error();
+    stage = "OK";
+  } finally {
+    if (source.isInitialized) await source.destroy();
+    console.log(`DEV_JIRA_SEARCH_PREFLIGHT code=${stage}`);
+  }
+}
+main().catch(() => { if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") console.log("DEV_JIRA_SEARCH_PREFLIGHT code=ENV_DENIED"); });
+' 2>/dev/null || true)
+  printf '%s\n' "$jira_preflight" | awk '/^DEV_JIRA_SEARCH_PREFLIGHT code=(OK|ENV_DENIED|DATABASE_UNAVAILABLE|DEPLOYMENT_UNAVAILABLE|POLICY_DENIED|BINDING_DENIED|AUTHORITY_DENIED|SECRET_POLICY_DENIED)$/ { print; found=1 } END { if (!found) print "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE" }'
+else
+  echo 'DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE'
 fi
 
 for pod in "$hermes_pod" "$qa_pod"; do
