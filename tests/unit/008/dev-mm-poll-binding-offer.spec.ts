@@ -22,7 +22,14 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-reques
   answerDevMmPollRequest: mocks.answer,
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
-  DevMmPollStore: class { constructor() { return mocks.store; } },
+  DevMmPollStore: class {
+    acquire = mocks.store.acquire;
+    renew = mocks.store.renew;
+    cleanup = mocks.store.cleanup;
+    claim = mocks.store.claim;
+    pause = mocks.store.pause;
+    finish = mocks.store.finish;
+  },
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
   DevMmPollHttp: class { async verifyBot() {} },
@@ -68,7 +75,7 @@ it("creates the challenge lazily for the post author and only for a DM", async (
   const env = { AWP_DEV_HERMES_MM_BINDING_ENABLED: "true" };
   await loop(env, origin).run();
   expect(mocks.issue).not.toHaveBeenCalled();
-  const delivery = mocks.deliver.mock.calls[0]![0];
+  const delivery = mocks.deliver.mock.calls[0]![0] as { bound: boolean; text: () => Promise<string> };
   expect(delivery.bound).toBe(false);
   expect(await delivery.text()).toContain(`${origin}/dev/mm-binding#token=${"t".repeat(43)}`);
   expect(mocks.issue).toHaveBeenCalledWith(source, env, author);

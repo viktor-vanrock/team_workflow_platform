@@ -1,7 +1,7 @@
 import { Body, Controller, Header, HttpCode, Inject, NotFoundException, Post, Req } from "@nestjs/common";
 import type { DataSource } from "typeorm";
 
-import { CorporateSessionService, type CorporateSessionRequest } from "@awp/platform-runtime-nest";
+import { type CorporateSessionRequest, CorporateSessionService } from "@awp/platform-runtime-nest";
 import { consumeDevMmBindingChallenge, revokeDevMmBinding } from "@awp/runtime-composition";
 
 import { QA_DATA_SOURCE } from "../extensions/qa-api-authorization.ts";

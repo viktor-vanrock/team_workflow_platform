@@ -31,8 +31,13 @@ export function DevMmBindingPage() {
 
   useEffect(() => {
     window.history.replaceState(null, "", window.location.pathname);
-    void refresh();
-  }, []);
+    let active = true;
+    void client.session().then(
+      (next) => { if (active) setSession(next); },
+      () => { if (active) setMessage("Не удалось проверить вход. Попробуйте ещё раз."); },
+    );
+    return () => { active = false; };
+  }, [client]);
 
   const login = async () => {
     try {
