@@ -287,6 +287,35 @@ if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != 
   exit 0
 fi
 
+echo '=== Workspace schema ==='
+if [ -n "$workspace_pod" ]; then
+  schema_result=$(oc -n "$namespace" exec "$workspace_pod" -- node --import tsx -e '
+async function main() {
+  const { existsSync } = await import("node:fs");
+  const { createWorkspaceInstallationDataSource } = await import("/workspace/packages/runtime-composition/src/bootstrap/workspace-installation.ts");
+  const source = createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    const rows = await source.query("SELECT version FROM platform_schema_versions WHERE namespace = $1", ["core"]);
+    const version = rows.length === 1 ? Number(rows[0].version) : NaN;
+    const code = existsSync("/workspace/apps/api/src/workspace/dev-mm-binding.controller.ts") ? "PRESENT" : "ABSENT";
+    if (!Number.isSafeInteger(version) || version < 0 || version > 999999) throw new Error();
+    console.log(`DEV_WORKSPACE_SCHEMA core=${version} bindingCode=${code}`);
+  } finally {
+    if (source.isInitialized) await source.destroy();
+  }
+}
+main().catch(() => { console.log("DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"); process.exitCode = 1; });
+' 2>/dev/null || true)
+  case "$schema_result" in
+    'DEV_WORKSPACE_SCHEMA core='*' bindingCode=PRESENT'|'DEV_WORKSPACE_SCHEMA core='*' bindingCode=ABSENT')
+      printf '%s\n' "$schema_result" | awk '/^DEV_WORKSPACE_SCHEMA core=[0-9]+ bindingCode=(PRESENT|ABSENT)$/ { print; found=1 } END { if (!found) print "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE" }' ;;
+    *) echo 'DEV_WORKSPACE_SCHEMA state=UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKSPACE_SCHEMA state=UNAVAILABLE'
+fi
+
 for pod in "$hermes_pod" "$qa_pod"; do
   [ -n "$pod" ] || continue
   echo "=== $pod: /vault/secrets filenames ==="
