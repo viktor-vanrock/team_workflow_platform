@@ -316,6 +316,43 @@ else
   echo 'DEV_WORKSPACE_SCHEMA state=UNAVAILABLE'
 fi
 
+echo '=== Jira recovery summary ==='
+if [ -n "$workspace_pod" ]; then
+  jira_summary=$(oc -n "$namespace" exec "$workspace_pod" -- node --import tsx -e '
+async function main() {
+  if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") throw new Error();
+  const { createWorkspaceInstallationDataSource } = await import("/workspace/packages/runtime-composition/src/bootstrap/workspace-installation.ts");
+  const { devQaWorkspaceId, devQaProjectId } = await import("/workspace/packages/runtime-composition/src/pilot/dev-qa-config.ts");
+  const source = createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    const rows = await source.transaction(async (manager) => {
+      await manager.query("SET TRANSACTION READ ONLY");
+      return await manager.query(`SELECT
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3) AS dispatched,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3 AND e.id IS NULL) AS dispatched_no_effect,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3 AND e.invocation_started_at IS NOT NULL) AS dispatched_invocation_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4) AS ambiguous,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $5 AND e.invocation_started_at IS NOT NULL AND e.lease_until <= clock_timestamp()) AS manual_review,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4 AND e.external_entity_id IS NOT NULL) AS ambiguous_external_id
+        FROM connector_commands c LEFT JOIN jira_effect_reconciliations e ON e.command_id = c.id
+        WHERE c.workspace_id = $1 AND c.project_id = $2 AND c.operation = $6 AND c.capability_key = $7`,
+        [devQaWorkspaceId, devQaProjectId, "DISPATCHED", "AMBIGUOUS", "EFFECT_IN_PROGRESS", "request.create", "operational-work-item"]);
+    });
+    const keys = ["dispatched", "dispatched_no_effect", "dispatched_invocation_marked", "ambiguous", "manual_review", "ambiguous_external_id"];
+    if (rows.length !== 1 || keys.some((key) => !/^[0-9]{1,12}$/.test(String(rows[0][key])))) throw new Error();
+    console.log("DEV_JIRA_RECOVERY " + keys.map((key) => `${key}=${rows[0][key]}`).join(" "));
+  } finally {
+    if (source.isInitialized) await source.destroy();
+  }
+}
+main().catch(() => { console.log("DEV_JIRA_RECOVERY state=UNAVAILABLE"); process.exitCode = 1; });
+' 2>/dev/null || true)
+  printf '%s\n' "$jira_summary" | awk '/^DEV_JIRA_RECOVERY dispatched=[0-9]+ dispatched_no_effect=[0-9]+ dispatched_invocation_marked=[0-9]+ ambiguous=[0-9]+ manual_review=[0-9]+ ambiguous_external_id=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_RECOVERY state=UNAVAILABLE" }'
+else
+  echo 'DEV_JIRA_RECOVERY state=UNAVAILABLE'
+fi
+
 for pod in "$hermes_pod" "$qa_pod"; do
   [ -n "$pod" ] || continue
   echo "=== $pod: /vault/secrets filenames ==="

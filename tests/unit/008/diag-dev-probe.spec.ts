@@ -6,6 +6,32 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 it.each([
+  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2", true],
+  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2 secret=private-data", false],
+  ["query failed private-data", false],
+])("restricts Jira recovery diagnostics to aggregate counts", (result, valid) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-summary-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/workspace-demo ;;
+  *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_SUMMARY" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_SUMMARY: result },
+    });
+    expect(output).toContain(valid ? result : "DEV_JIRA_RECOVERY state=UNAVAILABLE");
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT", "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT"],
   ["DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT", "DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT"],
   ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT secret=private-data", "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"],
