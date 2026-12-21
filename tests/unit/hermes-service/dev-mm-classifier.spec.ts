@@ -90,7 +90,9 @@ it("requires the service credential even when the classifier is enabled", async 
     expect(invalid.status).toBe(400);
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
   }
 });
 
@@ -116,7 +118,9 @@ it("does not expose the classifier endpoint when disabled", async () => {
     expect(response.status).toBe(404);
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
   }
 });
 
