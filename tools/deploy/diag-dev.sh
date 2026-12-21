@@ -334,14 +334,22 @@ async function main() {
         COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3 AND e.invocation_started_at IS NOT NULL) AS dispatched_invocation_marked,
         COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4) AS ambiguous,
         COUNT(DISTINCT c.id) FILTER (WHERE e.state = $5 AND e.invocation_started_at IS NOT NULL AND e.lease_until <= clock_timestamp()) AS manual_review,
-        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4 AND e.external_entity_id IS NOT NULL) AS ambiguous_external_id
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4 AND e.external_entity_id IS NOT NULL) AS ambiguous_external_id,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8) AS queued,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND EXISTS (SELECT 1 FROM command_outbox o WHERE o.command_id = c.id AND o.workspace_id = c.workspace_id AND o.project_id = c.project_id AND ((o.state = $9 AND o.available_at <= clock_timestamp()) OR (o.state = $10 AND o.lease_until <= clock_timestamp()) OR (o.state = $11 AND o.next_republish_at <= clock_timestamp())))) AS queued_due,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.id IS NULL) AS queued_no_effect,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND NULLIF(c.payload #>> $12, $13) IS NOT NULL) AS queued_command_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.invocation_started_at IS NOT NULL) AS queued_jira_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.state = $4) AS queued_ambiguous
         FROM connector_commands c LEFT JOIN jira_effect_reconciliations e ON e.command_id = c.id
         WHERE c.workspace_id = $1 AND c.project_id = $2 AND c.operation = $6 AND c.capability_key = $7`,
-        [devQaWorkspaceId, devQaProjectId, "DISPATCHED", "AMBIGUOUS", "EFFECT_IN_PROGRESS", "request.create", "operational-work-item"]);
+        [devQaWorkspaceId, devQaProjectId, "DISPATCHED", "AMBIGUOUS", "EFFECT_IN_PROGRESS", "request.create", "operational-work-item", "QUEUED", "READY", "LEASED", "ENQUEUED", ["metadata", "effectInvocationStartedAt"], ""]);
     });
     const keys = ["dispatched", "dispatched_no_effect", "dispatched_invocation_marked", "ambiguous", "manual_review", "ambiguous_external_id"];
-    if (rows.length !== 1 || keys.some((key) => !/^[0-9]{1,12}$/.test(String(rows[0][key])))) throw new Error();
+    const queueKeys = ["queued", "queued_due", "queued_no_effect", "queued_command_marked", "queued_jira_marked", "queued_ambiguous"];
+    if (rows.length !== 1 || [...keys, ...queueKeys].some((key) => !/^[0-9]{1,12}$/.test(String(rows[0][key])))) throw new Error();
     console.log("DEV_JIRA_RECOVERY " + keys.map((key) => `${key}=${rows[0][key]}`).join(" "));
+    console.log("DEV_JIRA_QUEUE " + queueKeys.map((key) => `${key}=${rows[0][key]}`).join(" "));
   } finally {
     if (source.isInitialized) await source.destroy();
   }
@@ -349,8 +357,10 @@ async function main() {
 main().catch(() => { console.log("DEV_JIRA_RECOVERY state=UNAVAILABLE"); process.exitCode = 1; });
 ' 2>/dev/null || true)
   printf '%s\n' "$jira_summary" | awk '/^DEV_JIRA_RECOVERY dispatched=[0-9]+ dispatched_no_effect=[0-9]+ dispatched_invocation_marked=[0-9]+ ambiguous=[0-9]+ manual_review=[0-9]+ ambiguous_external_id=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_RECOVERY state=UNAVAILABLE" }'
+  printf '%s\n' "$jira_summary" | awk '/^DEV_JIRA_QUEUE queued=[0-9]+ queued_due=[0-9]+ queued_no_effect=[0-9]+ queued_command_marked=[0-9]+ queued_jira_marked=[0-9]+ queued_ambiguous=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_QUEUE state=UNAVAILABLE" }'
 else
   echo 'DEV_JIRA_RECOVERY state=UNAVAILABLE'
+  echo 'DEV_JIRA_QUEUE state=UNAVAILABLE'
 fi
 
 for pod in "$hermes_pod" "$qa_pod"; do

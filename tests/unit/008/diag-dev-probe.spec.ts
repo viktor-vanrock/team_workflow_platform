@@ -6,6 +6,32 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 it.each([
+  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1", true],
+  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1 secret=private-data", false],
+  ["database error private-data", false],
+])("restricts Jira queue diagnostics to aggregate counts", (result, valid) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-queue-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/workspace-demo ;;
+  *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_QUEUE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_QUEUE: result },
+    });
+    expect(output).toContain(valid ? result : "DEV_JIRA_QUEUE state=UNAVAILABLE");
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2", true],
   ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2 secret=private-data", false],
   ["query failed private-data", false],
