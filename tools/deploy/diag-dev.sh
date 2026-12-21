@@ -286,7 +286,41 @@ done
 echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
+  echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE'
   exit 0
+fi
+
+echo '=== Worker to Hermes ==='
+if [ -n "$worker_pod" ]; then
+  hermes_probe=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const dns = require("node:dns");
+const net = require("node:net");
+let finished = false;
+const timer = setTimeout(() => done("DEV_WORKER_HERMES dns=TIMEOUT tcp=NOT_CHECKED"), 5000);
+function done(result) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  console.log(result);
+  process.exit(0);
+}
+dns.lookup("hermes", (error, address) => {
+  if (error || !address) return done("DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED");
+  clearTimeout(timer);
+  const socket = net.createConnection({ host: address, port: 3020 });
+  socket.setTimeout(5000);
+  socket.once("connect", () => { socket.destroy(); done("DEV_WORKER_HERMES dns=OK tcp=OK"); });
+  socket.once("timeout", () => { socket.destroy(); done("DEV_WORKER_HERMES dns=OK tcp=TIMEOUT"); });
+  socket.once("error", () => done("DEV_WORKER_HERMES dns=OK tcp=FAILED"));
+});
+' 2>/dev/null || true)
+  case "$hermes_probe" in
+    'DEV_WORKER_HERMES dns=OK tcp=OK'|'DEV_WORKER_HERMES dns=OK tcp=FAILED'|'DEV_WORKER_HERMES dns=OK tcp=TIMEOUT'|'DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED'|'DEV_WORKER_HERMES dns=TIMEOUT tcp=NOT_CHECKED')
+      printf '%s\n' "$hermes_probe" ;;
+    *) echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKER_HERMES state=WORKER_UNAVAILABLE'
 fi
 
 echo '=== Workspace schema ==='

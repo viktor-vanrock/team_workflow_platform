@@ -40,6 +40,34 @@ it("uses the published deployment secret policy in the Jira search preflight", (
 });
 
 it.each([
+  ["DEV_WORKER_HERMES dns=OK tcp=OK", "DEV_WORKER_HERMES dns=OK tcp=OK"],
+  ["DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED", "DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED"],
+  ["DEV_WORKER_HERMES dns=OK tcp=TIMEOUT", "DEV_WORKER_HERMES dns=OK tcp=TIMEOUT"],
+  ["DEV_WORKER_HERMES dns=OK tcp=OK secret=private-data", "DEV_WORKER_HERMES state=EXEC_UNAVAILABLE"],
+  ["private-data", "DEV_WORKER_HERMES state=EXEC_UNAVAILABLE"],
+])("limits worker Hermes diagnostics to safe statuses", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"exec worker-demo -c worker -- node -e"*) printf '%s\\n' "$HERMES_PROBE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, HERMES_PROBE: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
   ["DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED"],
   ["DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED"],
