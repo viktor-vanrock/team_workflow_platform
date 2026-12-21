@@ -1,4 +1,8 @@
-import { expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { expect, it, vi } from "vitest";
 
 import { createHermesServer } from "../../../apps/hermes/src/server.ts";
 import {
@@ -22,6 +26,24 @@ it("falls back safely for unavailable, invalid, injected, or timed out model out
   expect(await classifyDevMmMessage(request, async () => { throw new Error("private-data"); })).toEqual({ intent: "UNKNOWN" });
   expect(await classifyDevMmMessage(request, async () => new Promise(() => {}), 10)).toEqual({ intent: "UNKNOWN" });
   expect(await classifyDevMmMessage(request)).toEqual({ intent: "UNKNOWN" });
+});
+
+it("does not log model failures containing private message or credential data", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(await classifyDevMmMessage({ message: "private question" }, async () => {
+      throw new Error("private credential");
+    })).toEqual({ intent: "UNKNOWN" });
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+    warn.mockRestore();
+  }
 });
 
 it("enables the endpoint only with all dev guards", () => {
@@ -60,12 +82,41 @@ it("requires the service credential even when the classifier is enabled", async 
     });
     expect(authorized.status).toBe(200);
     expect(await authorized.json()).toEqual({ intent: "UNKNOWN" });
+    const invalid = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ message: "мои запросы", principalId: "foreign" }),
+    });
+    expect(invalid.status).toBe(400);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+
+it("does not expose the classifier endpoint when disabled", async () => {
+  const server = createHermesServer({
+    token: "a".repeat(32),
+    port: 3020,
+    mode: "deterministic",
+    ready: () => true,
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("NO_ADDRESS");
+    const response = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ message: "мои запросы" }),
+    });
+    expect(response.status).toBe(404);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
 
