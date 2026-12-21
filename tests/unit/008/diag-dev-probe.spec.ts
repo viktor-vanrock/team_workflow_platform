@@ -68,6 +68,61 @@ esac
 });
 
 it.each([
+  ["DEV_WORKER_HERMES_TLS state=OK", "DEV_WORKER_HERMES_TLS state=OK"],
+  ["DEV_WORKER_HERMES_TLS state=FAILED", "DEV_WORKER_HERMES_TLS state=FAILED"],
+  ["DEV_WORKER_HERMES_TLS state=TIMEOUT", "DEV_WORKER_HERMES_TLS state=TIMEOUT"],
+  ["DEV_WORKER_HERMES_TLS state=OK private-data", "DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE"],
+  ["private-data", "DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE"],
+])("limits TLS probe output to safe statuses", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-tls-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_WORKER_HERMES_TLS"*) printf '%s\\n' "$TLS_PROBE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TLS_PROBE: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["worker istio-proxy", "KNOWN"],
+  ["worker linkerd-proxy", "KNOWN"],
+  ["worker", "NOT_SEEN"],
+  ["worker private-data", "OTHER"],
+  ["", "UNAVAILABLE"],
+])("summarizes mesh sidecar indicators without listing container names", (containers, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-mesh-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"get pod worker-demo -o jsonpath={.spec.containers[*].name}"*) printf '%s\\n' "$CONTAINERS" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, CONTAINERS: containers },
+    });
+    expect(output).toContain(`DEV_HERMES_MESH pod=WORKER sidecar=${expected}`);
+    expect(output.split("=== Mesh sidecar indicators ===")[1]?.split("=== Exec permissions ===")[0]).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=DISABLED"],
   ["true", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=ALLOWED"],
   ["true", "DEV_WORKER_HERMES_VAULT state=DENIED", "DEV_WORKER_HERMES_VAULT state=DENIED"],

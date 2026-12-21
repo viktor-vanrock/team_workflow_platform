@@ -283,10 +283,33 @@ for pod in $pods; do
   done
 done
 
+echo '=== Mesh sidecar indicators ==='
+mesh_sidecars() {
+  label=$1
+  pod=$2
+  main_container=$3
+  if [ -z "$pod" ] || ! containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null) || [ -z "$containers" ]; then
+    printf 'DEV_HERMES_MESH pod=%s sidecar=UNAVAILABLE\n' "$label"
+    return
+  fi
+  sidecar=NOT_SEEN
+  for container in $containers; do
+    case "$container" in
+      istio-proxy|linkerd-proxy) sidecar=KNOWN ;;
+      "$main_container") ;;
+      *) [ "$sidecar" = KNOWN ] || sidecar=OTHER ;;
+    esac
+  done
+  printf 'DEV_HERMES_MESH pod=%s sidecar=%s\n' "$label" "$sidecar"
+}
+mesh_sidecars WORKER "$worker_pod" worker
+mesh_sidecars HERMES "$hermes_pod" hermes
+
 echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
   echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE'
   echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE'
   exit 0
 fi
@@ -322,6 +345,35 @@ dns.lookup("hermes", (error, address) => {
   esac
 else
   echo 'DEV_WORKER_HERMES state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker to Hermes TLS ==='
+if [ -n "$worker_pod" ]; then
+  tls_probe=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const tls = require("node:tls");
+let finished = false;
+let socket;
+const timer = setTimeout(() => done("TIMEOUT"), 5000);
+function done(state) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  if (socket) socket.destroy();
+  console.log(`DEV_WORKER_HERMES_TLS state=${state}`);
+}
+try {
+  socket = tls.connect({ host: "hermes", port: 3020, servername: "hermes", rejectUnauthorized: true });
+  socket.once("secureConnect", () => done(socket.authorized ? "OK" : "FAILED"));
+  socket.once("error", () => done("FAILED"));
+} catch { done("FAILED"); }
+' 2>/dev/null || true)
+  case "$tls_probe" in
+    'DEV_WORKER_HERMES_TLS state=OK'|'DEV_WORKER_HERMES_TLS state=FAILED'|'DEV_WORKER_HERMES_TLS state=TIMEOUT')
+      printf '%s\n' "$tls_probe" ;;
+    *) echo 'DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKER_HERMES_TLS state=WORKER_UNAVAILABLE'
 fi
 
 echo '=== Worker Hermes Vault capability ==='
