@@ -68,6 +68,35 @@ esac
 });
 
 it.each([
+  ["", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=DISABLED"],
+  ["true", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=ALLOWED"],
+  ["true", "DEV_WORKER_HERMES_VAULT state=DENIED", "DEV_WORKER_HERMES_VAULT state=DENIED"],
+  ["true", "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE", "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE"],
+  ["true", "DEV_WORKER_HERMES_VAULT state=ALLOWED private-data", "DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE"],
+  ["true", "private-data", "DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE"],
+])("requires opt-in and restricts Vault capability diagnostic output", (flag, result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-vault-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"exec -i worker-demo -c worker -- node -e"*) printf '%s\\n' "$VAULT_PROBE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, AWP_DIAG_HERMES_VAULT: flag, VAULT_PROBE: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
   ["DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED"],
   ["DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED"],

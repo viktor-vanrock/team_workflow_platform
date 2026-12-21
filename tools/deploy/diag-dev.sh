@@ -287,6 +287,7 @@ echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
   echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE'
   exit 0
 fi
 
@@ -321,6 +322,62 @@ dns.lookup("hermes", (error, address) => {
   esac
 else
   echo 'DEV_WORKER_HERMES state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker Hermes Vault capability ==='
+if [ "${AWP_DIAG_HERMES_VAULT:-}" != true ]; then
+  echo 'DEV_WORKER_HERMES_VAULT state=DISABLED'
+elif [ -z "$worker_pod" ]; then
+  echo 'DEV_WORKER_HERMES_VAULT state=WORKER_UNAVAILABLE'
+else
+  worker_vault_config=$(oc -n "$namespace" get pod "$worker_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent-init")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  if [ -z "$worker_vault_config" ]; then
+    worker_vault_config=$(oc -n "$namespace" get pod "$worker_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  fi
+  vault_probe=$(printf '%s' "$worker_vault_config" | oc -n "$namespace" exec -i "$worker_pod" -c worker -- node -e '
+const fs = require("node:fs/promises");
+async function main() {
+  if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return "ENV_DENIED";
+  let encoded = "";
+  for await (const chunk of process.stdin) {
+    encoded += chunk;
+    if (encoded.length > 131072) return "CONFIG_UNAVAILABLE";
+  }
+  if (!encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return "CONFIG_UNAVAILABLE";
+  let config;
+  try { config = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); } catch { return "CONFIG_UNAVAILABLE"; }
+  const method = config?.auto_auth?.method;
+  const tokenPath = method?.config?.token_path || "/var/run/secrets/kubernetes.io/serviceaccount/token";
+  const namespace = config?.vault?.namespace;
+  if (method?.type !== "kubernetes" || method?.mount_path?.replace(/\/$/, "") !== "auth/advosd" ||
+      method?.config?.role !== "d-rndml" || config?.vault?.address?.replace(/\/$/, "") !== "https://vault.dev.sberdevices.ru" ||
+      tokenPath !== "/var/run/secrets/kubernetes.io/serviceaccount/token" ||
+      (namespace !== undefined && (typeof namespace !== "string" || !/^[A-Za-z0-9_/-]{0,256}$/.test(namespace)))) return "CONFIG_UNAVAILABLE";
+  const jwt = (await fs.readFile(tokenPath, "utf8")).trim();
+  const headers = { "content-type": "application/json", ...(namespace ? { "x-vault-namespace": namespace } : {}) };
+  const login = await fetch("https://vault.dev.sberdevices.ru/v1/auth/advosd/login", {
+    method: "POST", headers, body: JSON.stringify({ role: "d-rndml", jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  if (!login.ok) { await login.body?.cancel(); return "LOGIN_DENIED"; }
+  const auth = await login.json();
+  const token = auth?.auth?.client_token;
+  if (typeof token !== "string" || !token) return "CHECK_UNAVAILABLE";
+  const response = await fetch("https://vault.dev.sberdevices.ru/v1/sys/capabilities-self", {
+    method: "POST", headers: { ...headers, "x-vault-token": token },
+    body: JSON.stringify({ path: "rndml/data/team-workflow-platform/hermes" }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  if (!response.ok) { await response.body?.cancel(); return "CHECK_UNAVAILABLE"; }
+  const result = await response.json();
+  if (!Array.isArray(result?.capabilities) || !result.capabilities.every((item) => typeof item === "string")) return "CHECK_UNAVAILABLE";
+  return result.capabilities.includes("read") || result.capabilities.includes("root") ? "ALLOWED" : "DENIED";
+}
+main().then((state) => console.log(`DEV_WORKER_HERMES_VAULT state=${state}`), () => console.log("DEV_WORKER_HERMES_VAULT state=CHECK_UNAVAILABLE"));
+' 2>/dev/null || true)
+  case "$vault_probe" in
+    'DEV_WORKER_HERMES_VAULT state=ALLOWED'|'DEV_WORKER_HERMES_VAULT state=DENIED'|'DEV_WORKER_HERMES_VAULT state=LOGIN_DENIED'|'DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE'|'DEV_WORKER_HERMES_VAULT state=ENV_DENIED'|'DEV_WORKER_HERMES_VAULT state=CHECK_UNAVAILABLE')
+      printf '%s\n' "$vault_probe" ;;
+    *) echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE' ;;
+  esac
 fi
 
 echo '=== Workspace schema ==='
