@@ -2,8 +2,10 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import {
+  classifyDevMmMessage,
   hermesBodyLimit,
   type HermesServiceConfig,
+  parseDevMmClassifierRequest,
   parseHermesContextRequest,
   parseHermesRequest,
   runHermesContext,
@@ -55,7 +57,11 @@ export function createHermesServer(config: HermesServiceConfig) {
         }
         if (
           request.method !== "POST" ||
-          !["/v1/project-dialogue", "/v1/project-context"].includes(request.url ?? "")
+          ![
+            "/v1/project-dialogue",
+            "/v1/project-context",
+            ...(config.devMmClassifierEnabled ? ["/v1/dev/mm-classify"] : []),
+          ].includes(request.url ?? "")
         )
           return send(response, 404, { code: "HERMES_ROUTE_NOT_FOUND" });
         const auth = Buffer.from(request.headers.authorization ?? "");
@@ -66,6 +72,17 @@ export function createHermesServer(config: HermesServiceConfig) {
         if (Number(request.headers["content-length"] ?? 0) > hermesBodyLimit)
           return send(response, 413, { code: "HERMES_BODY_TOO_LARGE" });
         const diagnostics = request.headers["x-awp-hermes-diagnostics"] === "1";
+        if (request.url === "/v1/dev/mm-classify") {
+          return send(
+            response,
+            200,
+            await classifyDevMmMessage(
+              parseDevMmClassifierRequest(await body(request)),
+              config.jsonModel,
+              config.modelTimeoutMs,
+            ),
+          );
+        }
         if (request.url === "/v1/project-context") {
           const result = await runHermesContext(
             parseHermesContextRequest(await body(request)),

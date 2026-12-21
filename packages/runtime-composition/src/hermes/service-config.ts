@@ -40,10 +40,15 @@ export interface HermesServiceConfig {
   model?: ProjectModel;
   jsonModel?: HermesJsonModel;
   modelTimeoutMs?: number;
+  devMmClassifierEnabled?: boolean;
   ready: () => boolean;
 }
 export function loadHermesServiceConfig(env = process.env): HermesServiceConfig {
   try {
+    const devMmClassifierEnabled =
+      env.AWP_ENVIRONMENT === "NON_PROD" &&
+      env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true";
     const token = hermesServiceToken(env),
       port = Number(env.PORT ?? 3020);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
@@ -64,7 +69,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
     );
     if (config.mode === "deterministic") {
       if (Object.keys(config).length !== 1) throw new Error();
-      return { token, port, mode: "deterministic", ready: () => true };
+      return { token, port, mode: "deterministic", devMmClassifierEnabled, ready: () => true };
     }
     if (
       config.mode !== "openai-compatible" ||
@@ -135,6 +140,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
       model,
       jsonModel,
       modelTimeoutMs,
+      devMmClassifierEnabled,
       ready: () => Date.now() < Date.parse(network.validUntil),
     };
   } catch {
