@@ -23,9 +23,8 @@ const scope = [devQaWorkspaceId, devQaProjectId, devMmPollConnectionId, devMmPol
 const userIdPattern = /^[a-z0-9]{26}$/u;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-function authorize(env: Env, component: string, expected: string): void {
+function authorize(env: Env): void {
   if (
-    component !== expected ||
     !devMmPollingEnabled(env) ||
     env.AWP_DEV_HERMES_MM_BINDING_ENABLED !== "true"
   )
@@ -64,7 +63,8 @@ export async function issueDevMmBindingChallenge(
   env: Env,
   externalUserId: string,
 ): Promise<{ token: string; code: string } | null> {
-  authorize(env, "worker", "worker");
+  authorize(env);
+  if (env.AWP_DEV_WORKER_CONFIG_SOURCE !== "DB") throw new Error("DEV_MM_BINDING_DENIED");
   if (!userIdPattern.test(externalUserId)) return null;
   return await source.transaction("SERIALIZABLE", async (manager) => {
     await lock(manager);
@@ -81,7 +81,7 @@ export async function issueDevMmBindingChallenge(
     const credentials = createDevMmBindingCredentials();
     const verifiers = devMmBindingVerifiers(credentials.token, credentials.code)!;
     await manager.query(
-      "INSERT INTO dev_mm_binding_challenges(id,workspace_id,project_id,connection_header_id,provider_namespace,external_user_id,token_hash,code_verifier,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp(),clock_timestamp()+interval '9 minutes 59 seconds')",
+      "INSERT INTO dev_mm_binding_challenges(id,workspace_id,project_id,connection_header_id,provider_namespace,external_user_id,token_hash,code_verifier,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp(),statement_timestamp()+interval '10 minutes')",
       [randomUUID(), ...scope, externalUserId, verifiers.tokenHash, verifiers.codeVerifier],
     );
     return credentials;
@@ -95,7 +95,7 @@ export async function consumeDevMmBindingChallenge(
   token: string,
   code: string,
 ): Promise<Result> {
-  authorize(env, "api", "api");
+  authorize(env);
   const verifiers = devMmBindingVerifiers(token, code);
   if (!verifiers || !uuidPattern.test(principalId)) return "INVALID";
   return await source.transaction("SERIALIZABLE", async (manager) => {
@@ -146,7 +146,7 @@ export async function revokeDevMmBinding(
   env: Env,
   principalId: string,
 ): Promise<Result> {
-  authorize(env, "api", "api");
+  authorize(env);
   if (!uuidPattern.test(principalId)) return "INVALID";
   return await source.transaction("SERIALIZABLE", async (manager) => {
     await lock(manager);

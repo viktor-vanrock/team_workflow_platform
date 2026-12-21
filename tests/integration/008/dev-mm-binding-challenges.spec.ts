@@ -25,6 +25,7 @@ const env = {
   AWP_DEV_MATTERMOST_ENABLED: "true",
   AWP_DEV_HERMES_MM_POLLING_ENABLED: "true",
   AWP_DEV_HERMES_MM_BINDING_ENABLED: "true",
+  AWP_DEV_WORKER_CONFIG_SOURCE: "DB",
 };
 const externalUser = "ygosncfy1tgczp4fzbgtpp438y";
 

@@ -96,4 +96,20 @@ describe("dev polling at-most-once delivery", () => {
     expect(post).toHaveBeenCalledOnce();
     expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
   });
+
+  it("creates sensitive DM text only after the delivery reservation", async () => {
+    const { input, store } = fixture();
+    const text = vi.fn(async () => "private challenge");
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    await deliverDevMmPoll({ ...input, text, post });
+    expect(text).toHaveBeenCalledOnce();
+    expect(store.reserveDm.mock.invocationCallOrder[0]).toBeLessThan(text.mock.invocationCallOrder[0]!);
+    expect(post.mock.calls[1]![1]).toMatchObject({ message: "private challenge" });
+    expect(post.mock.calls[2]![1]).toMatchObject({ message: "ответил в личных сообщениях" });
+    await deliverDevMmPoll({ ...input, text, post });
+    expect(text).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledTimes(3);
+  });
 });

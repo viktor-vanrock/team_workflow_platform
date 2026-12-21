@@ -2,12 +2,14 @@ import type { DataSource } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
+import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
 import type { CorporateVaultConnectorConfiguration } from "../security/corporate-vault-connectors.ts";
 import { PublishedVaultSecretAuthorization } from "../security/published-vault-authorization.ts";
 import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vault-http-client.ts";
 import { secretAllowedUseHash, VaultSecretResolver } from "../security/vault-secret-resolver.ts";
 import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
+import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
 import { devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
@@ -19,6 +21,7 @@ export async function createDevMmPollRuntime(input: {
   vaultNetwork: PinnedNetworkTransport;
   credentials: VaultWorkloadCredentials;
   validUntil: string;
+  deployment?: DeploymentPolicy;
   ca?: string;
 }) {
   const entries = input.config.connectors.filter(
@@ -29,6 +32,11 @@ export async function createDevMmPollRuntime(input: {
   const credential = entries[0]!.credentials[0]!;
   const mapping = credential.credential.mapping;
   const authorization = new DevMmPollAuthorization(input.env, "worker", mapping);
+  if (input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true" && !input.deployment)
+    throw new Error("DEV_MM_BINDING_ORIGIN_DENIED");
+  const bindingOrigin = input.deployment && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+    ? devMmBindingBrowserOrigin(input.env, "worker", input.deployment)
+    : undefined;
   const { document, ref } = devMmPollNetworkPolicy(input.validUntil);
   const verifyPolicy = async () => {
     const published = await input.source.transaction(
@@ -114,5 +122,6 @@ export async function createDevMmPollRuntime(input: {
     authorization,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
+    ...(bindingOrigin ? { bindingOrigin } : {}),
   });
 }

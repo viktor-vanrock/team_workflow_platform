@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
+import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
+import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll } from "./dev-mm-poll-delivery.ts";
 import { logDevMmPoll, logDevMmPollLoop } from "./dev-mm-poll-diagnostics.ts";
@@ -18,8 +20,11 @@ export function createDevMmPollLoop(input: {
   authorization: DevMmPollAuthorization;
   get: (path: string) => Promise<Response>;
   post: (path: string, body: unknown) => Promise<Response>;
+  bindingOrigin?: string;
   clock?: () => number;
 }) {
+  if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
+    throw new Error("DEV_MM_BINDING_ORIGIN_DENIED");
   const store = new DevMmPollStore(input.source, input.env);
   const http = new DevMmPollHttp(input.authorization, input.get, input.clock);
   const owner = randomUUID();
@@ -81,7 +86,21 @@ export function createDevMmPollLoop(input: {
           authorization: input.authorization,
           postId: item.postId,
           authorId: item.authorId,
-          text: answer.state === "UNBOUND" ? unboundMessage : answer.text!,
+          text:
+            answer.state !== "UNBOUND"
+              ? answer.text!
+              : input.bindingOrigin && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+                ? async () => {
+                    const credentials = await issueDevMmBindingChallenge(
+                      input.source,
+                      input.env,
+                      item.authorId,
+                    );
+                    return credentials
+                      ? `Привяжите аккаунт AWP: ${input.bindingOrigin}/dev/mm-binding#token=${credentials.token}\nКод: ${credentials.code}\nСсылка и код действуют 10 минут. Никому их не передавайте.`
+                      : unboundMessage;
+                  }
+                : unboundMessage,
           bound: answer.state === "ANSWER",
           post: input.post,
           clock,

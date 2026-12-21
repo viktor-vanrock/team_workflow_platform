@@ -249,6 +249,7 @@ async function startCorporateDevWorkerHost(
           vaultNetwork: network,
           credentials: connectors.workloadCredentials,
           validUntil: network.policy.validUntil,
+          deployment: deploymentPolicy,
           ...(ca ? { ca } : {}),
         });
       } catch (error) {

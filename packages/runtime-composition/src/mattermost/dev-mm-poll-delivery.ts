@@ -21,7 +21,7 @@ export async function deliverDevMmPoll(input: {
   readonly authorization: DevMmPollAuthorization;
   readonly postId: string;
   readonly authorId: string;
-  readonly text: string;
+  readonly text: string | (() => Promise<string>);
   readonly bound: boolean;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
@@ -31,19 +31,23 @@ export async function deliverDevMmPoll(input: {
     httpStatus = 0,
     retryAfterMs = 0,
   ): DevMmPollDeliveryResult => ({ code, httpStatus, retryAfterMs });
-  const gate = input.authorization.delivery(input.postId, input.authorId, input.text);
+  let gate = typeof input.text === "string"
+    ? input.authorization.delivery(input.postId, input.authorId, input.text)
+    : undefined;
   await input.store.renew(input.lease);
   if (!(await input.store.reserveDm(input.lease, input.postId, input.bound))) {
     await input.store.defer(input.lease, input.postId);
-    gate.close();
+    gate?.close();
     return result("RATE_LIMITED", 0, 15_000);
   }
   let status = 0;
   let retry = 0;
   try {
+    const text = typeof input.text === "string" ? input.text : await input.text();
+    gate ??= input.authorization.delivery(input.postId, input.authorId, text);
     const send = async (path: string, body: unknown): Promise<Response | null> => {
       await input.store.renew(input.lease);
-      gate.claim("POST", path, body);
+      gate!.claim("POST", path, body);
       status = 0;
       const response = await input.post(path, body);
       status = response.status;
@@ -64,7 +68,7 @@ export async function deliverDevMmPoll(input: {
     gate.acceptDirectChannel(channel);
     const dm = await send("/api/v4/posts", {
       channel_id: (channel as { id: string }).id,
-      message: input.text,
+      message: text,
     });
     if (!dm) throw new Error("DEV_MM_POLL_POST_FAILED");
     await dm.body?.cancel();
@@ -101,6 +105,6 @@ export async function deliverDevMmPoll(input: {
       retry,
     );
   } finally {
-    gate.close();
+    gate?.close();
   }
 }

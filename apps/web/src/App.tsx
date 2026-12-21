@@ -3,6 +3,7 @@ import { lazy, Suspense } from "react";
 import { Box } from "@awp/platform-ui";
 
 import { CorporateAccessApp } from "./workspace/corporate-access.tsx";
+import { DevMmBindingPage } from "./workspace/dev-mm-binding.tsx";
 import { LocalWorkspaceApp } from "./workspace/local-workspace.tsx";
 
 const PilotReadinessRoute = lazy(async () => {
@@ -28,6 +29,8 @@ const composition = webEnvironment.VITE_AWP_COMPOSITION ?? "foundation";
 
 export function App() {
   const path = window.location.pathname;
+  if (webEnvironment.VITE_AWP_AUTH_MODE === "corporate" && path === "/dev/mm-binding")
+    return <DevMmBindingPage />;
   if (
     webEnvironment.VITE_AWP_AUTH_MODE === "corporate" &&
     ([
