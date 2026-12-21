@@ -1,5 +1,13 @@
 import { readFileSync } from "node:fs";
 
+export function diagnosticEnvironment(environment, read = readFileSync) {
+  if (environment.AWP_DATABASE_URL) return { ...environment };
+  if (environment.AWP_WORKSPACE_DATABASE_URL || environment.AWP_WORKSPACE_DATABASE_URL_FILE !== "/vault/secrets/database_url") throw new Error("JIRA_DIAGNOSTIC_DATABASE_DENIED");
+  const databaseUrl = read("/vault/secrets/database_url", "utf8").trim();
+  if (!databaseUrl) throw new Error("JIRA_DIAGNOSTIC_DATABASE_DENIED");
+  return { ...environment, AWP_DATABASE_URL: databaseUrl };
+}
+
 export function readOnlyJiraTransport(transport, draftId, limit = 4) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(draftId)) throw new Error("JIRA_DIAGNOSTIC_DENIED");
   const jql = `project = "RNDB2C" AND labels = "awp-${draftId}" AND labels = "awp-p-014a1180-bd9d-4904-9b77-91e917967aaa"`;
@@ -36,30 +44,41 @@ export async function summarizeLookups(items, lookup) {
   return counts;
 }
 
+let failureStage = "IMPORT";
+
 async function main() {
   const root = "/workspace/packages/runtime-composition/src";
   const runtime = await import(`${root}/index.ts`);
   const { TypeOrmCommandDeliveryStore } = await import("/workspace/packages/platform-persistence-typeorm/src/command-delivery.store.ts");
-  const options = { component: "worker", env: process.env };
-  if (!runtime.devJiraOnlyWorker(options) || process.env.AWP_DEV_WORKER_CONFIG_SOURCE !== "DB") throw new Error();
-  const prepared = runtime.prepareDevQaDatabase(process.env, "worker");
+  failureStage = "ENVIRONMENT";
+  if (!runtime.devJiraOnlyWorker({ component: "worker", env: process.env }) || process.env.AWP_DEV_WORKER_CONFIG_SOURCE !== "DB") throw new Error();
+  failureStage = "DATABASE_CONFIG";
+  const env = diagnosticEnvironment(process.env);
+  const options = { component: "worker", env };
+  const prepared = runtime.prepareDevQaDatabase(env, "worker");
   const source = prepared.source;
   try {
+    failureStage = "DATABASE_CONNECT";
     await source.initialize();
     const workspaceId = runtime.devQaWorkspaceId;
     const projectId = runtime.devQaProjectId;
-    const deployment = await runtime.loadDevQaDeployment(source, { workspaceId, projectId }, process.env.AWP_RUNTIME_IMAGE_DIGEST || "", process.env, "worker");
+    failureStage = "DEPLOYMENT";
+    const deployment = await runtime.loadDevQaDeployment(source, { workspaceId, projectId }, env.AWP_RUNTIME_IMAGE_DIGEST || "", env, "worker");
     if (deployment.workspaceId !== workspaceId || deployment.projectIds.length !== 1 || deployment.projectIds[0] !== projectId) throw new Error();
+    failureStage = "PUBLICATIONS";
     const approved = await new runtime.PublishedDeploymentReferences(source, deployment, 5000, options).load(deployment, AbortSignal.timeout(5000));
     const identity = approved.publications.find((item) => item.kind === "IDENTITY_POLICY")?.document.tokens;
     if (typeof identity?.issuer !== "string" || typeof identity?.audience !== "string") throw new Error();
-    const environment = runtime.loadEnvironment({ ...process.env, AWP_IDENTITY_ISSUER: identity.issuer, AWP_IDENTITY_AUDIENCE: identity.audience, AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment) }, { component: "worker" });
-    prepared.assertUnchanged(process.env);
+    failureStage = "RUNTIME_CONFIG";
+    const environment = runtime.loadEnvironment({ ...env, AWP_IDENTITY_ISSUER: identity.issuer, AWP_IDENTITY_AUDIENCE: identity.audience, AWP_DEPLOYMENT_CONFIG: JSON.stringify(deployment) }, { component: "worker" });
+    prepared.assertUnchanged(env);
+    failureStage = "NETWORK_CONFIG";
     const publication = approved.publications.find((item) => item.kind === "NETWORK_POLICY" && item.ref.id === deployment.networkPolicyRef.id);
     if (!publication) throw new Error();
-    const ca = process.env.AWP_CORPORATE_CA_PATH ? readFileSync(process.env.AWP_CORPORATE_CA_PATH, "utf8") : undefined;
+    const ca = env.AWP_CORPORATE_CA_PATH ? readFileSync(env.AWP_CORPORATE_CA_PATH, "utf8") : undefined;
     const network = new runtime.PinnedNetworkTransport({ ...publication.document, ref: publication.ref }, ca ? { tls: { ca } } : {});
-    const config = runtime.parseCorporateVaultConfig(await runtime.generateDevCorporateVaultConfig(source, deployment, process.env, "worker"), environment, approved.publications, options);
+    failureStage = "CONNECTOR_CONFIG";
+    const config = runtime.parseCorporateVaultConfig(await runtime.generateDevCorporateVaultConfig(source, deployment, env, "worker"), environment, approved.publications, options);
     const connectors = config.connectors.filter((entry) => entry.grant.binding.provider === "JIRA");
     if (connectors.length !== 1) throw new Error();
     const binding = connectors[0].grant.binding;
@@ -69,7 +88,9 @@ async function main() {
       await manager.query("SET TRANSACTION READ ONLY");
       return await manager.query(`SELECT c.id, e.effect_id, e.marker, e.target_hash, e.payload_hash, e.connection_ref, e.profile_ref FROM connector_commands c JOIN jira_effect_reconciliations e ON e.command_id = c.id WHERE c.workspace_id = $1 AND c.project_id = $2 AND c.operation = $3 AND c.capability_key = $4 AND c.state = $5 AND e.state = $6 AND e.external_entity_id IS NULL AND ($7::uuid IS NULL OR c.id = $7::uuid) ORDER BY c.id LIMIT 21`, [workspaceId, projectId, "request.create", "operational-work-item", "QUEUED", "AMBIGUOUS", commandId]);
     });
+    failureStage = "QUEUE_READ";
     const rows = await query(null);
+    failureStage = "LOOKUP";
     const counts = await summarizeLookups(rows, async (row) => {
       const current = await query(row.id);
       const command = await delivery.load({ workspaceId, projectId, commandId: row.id });
@@ -85,4 +106,4 @@ async function main() {
   }
 }
 
-if (process.argv[2] === "--run") main().catch(() => console.log("DEV_JIRA_SEARCH state=UNAVAILABLE"));
+if (process.argv[2] === "--run") main().catch(() => console.log(`DEV_JIRA_SEARCH state=UNAVAILABLE stage=${failureStage}`));

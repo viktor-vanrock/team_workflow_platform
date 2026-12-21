@@ -424,7 +424,7 @@ fi
 echo '=== Jira read-only search ==='
 if [ "${AWP_DIAG_JIRA_SEARCH:-}" = true ] && [ -n "$worker_pod" ]; then
   jira_search=$(oc -n "$namespace" exec -i "$worker_pod" -- node --import tsx --input-type=module - --run < tools/deploy/diag-jira-search.mjs 2>/dev/null || true)
-  printf '%s\n' "$jira_search" | awk '/^DEV_JIRA_SEARCH found=[0-9]+ multiple=[0-9]+ unconfirmed=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_SEARCH state=UNAVAILABLE" }'
+  printf '%s\n' "$jira_search" | awk '/^DEV_JIRA_SEARCH found=[0-9]+ multiple=[0-9]+ unconfirmed=[0-9]+$/ || /^DEV_JIRA_SEARCH state=UNAVAILABLE stage=(IMPORT|ENVIRONMENT|DATABASE_CONFIG|DATABASE_CONNECT|DEPLOYMENT|PUBLICATIONS|RUNTIME_CONFIG|NETWORK_CONFIG|CONNECTOR_CONFIG|QUEUE_READ|LOOKUP)$/ { print; found=1 } END { if (!found) print "DEV_JIRA_SEARCH state=UNAVAILABLE" }'
 else
   echo 'DEV_JIRA_SEARCH state=DISABLED'
 fi

@@ -1,12 +1,23 @@
 import { expect, it, vi } from "vitest";
 
 type Helpers = {
+  diagnosticEnvironment: (environment: Record<string, string>, read?: (path: string, encoding: string) => string) => Record<string, string>;
   readOnlyJiraTransport: (transport: typeof fetch, draftId: string, limit?: number) => typeof fetch;
   summarizeLookups: (items: unknown[], lookup: (item: unknown) => Promise<unknown>) => Promise<unknown>;
 };
 
 const path: string = "../../../tools/deploy/diag-jira-search.mjs";
 const helpers = (await import(path)) as Helpers;
+
+it("reproduces the worker database environment without exposing credentials", () => {
+  const read = vi.fn(() => "postgres://private\n");
+  const env = { AWP_WORKSPACE_DATABASE_URL_FILE: "/vault/secrets/database_url" };
+  expect(helpers.diagnosticEnvironment(env, read).AWP_DATABASE_URL).toBe("postgres://private");
+  expect(read).toHaveBeenCalledWith("/vault/secrets/database_url", "utf8");
+  expect(env).not.toHaveProperty("AWP_DATABASE_URL");
+  expect(() => helpers.diagnosticEnvironment({ AWP_WORKSPACE_DATABASE_URL_FILE: "/other" }, read)).toThrow("JIRA_DIAGNOSTIC_DATABASE_DENIED");
+  expect(helpers.diagnosticEnvironment({ AWP_DATABASE_URL: "configured" }, read).AWP_DATABASE_URL).toBe("configured");
+});
 
 it("allows only bounded Jira GET requests on the fixed endpoints", async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response());

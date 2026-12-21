@@ -8,6 +8,8 @@ import { expect, it } from "vitest";
 it.each([
   ["", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH state=DISABLED"],
   ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6"],
+  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG"],
+  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
   ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6 secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
 ])("requires explicit opt-in and filters Jira search output", (flag, result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-search-"));
