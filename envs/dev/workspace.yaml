@@ -86,6 +86,9 @@ configMap:
     AWP_ENVIRONMENT: NON_PROD
     AWP_AUTH_CALLBACK_DIAGNOSTICS: dev
     AWP_SUPERADMIN_ENVIRONMENT: dev
+    AWP_DEV_MATTERMOST_ENABLED: "true"
+    AWP_DEV_HERMES_MM_POLLING_ENABLED: "true"
+    AWP_DEV_HERMES_MM_BINDING_ENABLED: "true"
     AWP_STEPUP_RELAXED_DEV: "true"
     TSX_TSCONFIG_PATH: /workspace/tsconfig.base.json
     npm_config_verify_deps_before_run: "false"

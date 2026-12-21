@@ -71,7 +71,21 @@ describe("dev worker deployment configuration", () => {
       '{{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED) "true" }}',
     );
     expect(template).toContain("- name: AWP_DEV_HERMES_MM_POLLING_ENABLED");
-    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml"])
-      expect(readFileSync(path, "utf8")).not.toContain("AWP_DEV_HERMES_MM_POLLING_ENABLED");
+    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED).toBe("true");
+    }
+  });
+  it("enables dev self-binding in both workspace and worker", () => {
+    for (const path of ["envs/dev/workspace.yaml", "envs/dev/worker.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config).toMatchObject({
+        AWP_ENVIRONMENT: "NON_PROD",
+        AWP_SUPERADMIN_ENVIRONMENT: "dev",
+        AWP_DEV_MATTERMOST_ENABLED: "true",
+        AWP_DEV_HERMES_MM_POLLING_ENABLED: "true",
+        AWP_DEV_HERMES_MM_BINDING_ENABLED: "true",
+      });
+    }
   });
 });
