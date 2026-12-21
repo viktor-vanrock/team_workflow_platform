@@ -66,7 +66,7 @@ describe.runIf(runPostgresMatrix)("Feature 008 PostgreSQL 17/18 migration matrix
             "SELECT namespace,version FROM platform_schema_versions WHERE namespace IN('core','pack:qa') ORDER BY namespace",
           ),
         ).toEqual([
-          { namespace: "core", version: 260 },
+          { namespace: "core", version: 265 },
           { namespace: "pack:qa", version: 2115 },
         ]);
         await fresh.destroy();
@@ -187,7 +187,7 @@ describe.runIf(runPostgresMatrix)("Feature 008 PostgreSQL 17/18 migration matrix
             "SELECT namespace,version FROM platform_schema_versions WHERE namespace IN('core','pack:qa') ORDER BY namespace",
           ),
         ).toEqual([
-          { namespace: "core", version: 260 },
+          { namespace: "core", version: 265 },
           { namespace: "pack:qa", version: 2115 },
         ]);
         await recovered.destroy();
