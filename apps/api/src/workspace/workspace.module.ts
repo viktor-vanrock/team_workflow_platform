@@ -31,6 +31,7 @@ import {
 } from "@awp/runtime-composition";
 
 import { CorporateAccessModule } from "../access/access.module.ts";
+import { DevMmBindingController } from "./dev-mm-binding.controller.ts";
 import { CorporateQaHttpIdentity } from "../extensions/corporate-qa-http-identity.ts";
 import { HermesMattermostController } from "../extensions/hermes/mattermost.controller.ts";
 import {
@@ -253,6 +254,7 @@ export class WorkspaceInstallationModule {
         WorkspaceProjectsController,
         ProjectDialogueController,
         HermesMattermostController,
+        DevMmBindingController,
         WorkspaceHealthController,
       ],
       providers: [
