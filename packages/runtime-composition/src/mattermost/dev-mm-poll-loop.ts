@@ -1,0 +1,152 @@
+import { randomUUID } from "node:crypto";
+
+import type { DataSource } from "typeorm";
+
+import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
+import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
+import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
+import { deliverDevMmPoll } from "./dev-mm-poll-delivery.ts";
+import { logDevMmPoll, logDevMmPollLoop } from "./dev-mm-poll-diagnostics.ts";
+import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
+import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
+import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
+import { DevMmPollStore } from "./dev-mm-poll-store.ts";
+
+const unboundMessage = "Привязка вашего аккаунта не настроена. Обратитесь к администратору AWP.";
+
+export function createDevMmPollLoop(input: {
+  source: DataSource;
+  env: Readonly<Record<string, string | undefined>>;
+  authorization: DevMmPollAuthorization;
+  get: (path: string) => Promise<Response>;
+  post: (path: string, body: unknown) => Promise<Response>;
+  bindingOrigin?: string;
+  clock?: () => number;
+}) {
+  if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
+    throw new Error("DEV_MM_BINDING_ORIGIN_DENIED");
+  const store = new DevMmPollStore(input.source, input.env);
+  const http = new DevMmPollHttp(input.authorization, input.get, input.clock);
+  const owner = randomUUID();
+  const clock = input.clock ?? Date.now;
+  let nextAt = 0;
+  let stopped = false;
+  let running = false;
+  return {
+    async run(): Promise<void> {
+      if (stopped || running || clock() < nextAt) return;
+      running = true;
+      nextAt = clock() + 15_000;
+      let lease: Awaited<ReturnType<typeof store.acquire>> = null;
+      let anchorMissing = false;
+      let pauseMs = 0;
+      try {
+        lease = await store.acquire(owner);
+        if (!lease) return;
+        const fetchPage = async (page: number, perPage: number) => {
+          await store.renew(lease!);
+          return await http.page(page, perPage);
+        };
+        await store.renew(lease);
+        await http.verifyBot();
+        const page = await readDevMmPollPage({ lease, store, fetchPage });
+        if (page === "ANCHOR_MISSING") {
+          anchorMissing = true;
+          stopped = true;
+          logDevMmPoll("STOPPED", "ANCHOR_MISSING", 0);
+          logDevMmPollLoop("STOPPED", "ANCHOR_MISSING");
+          return;
+        }
+        await store.cleanup(lease);
+        const item = await store.claim(lease);
+        if (!item) return;
+        logDevMmPoll("PICKED", "OK", 0);
+        if (item.dmState !== "NOT_STARTED") {
+          await store.finish(lease, item.postId, "AMBIGUOUS");
+          logDevMmPoll("SKIPPED", "OTHER", 0);
+          return;
+        }
+        const message = await readDevMmPollInput({ ...item, fetchPage });
+        if (message === null) {
+          await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
+          logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
+          return;
+        }
+        const answer = await input.source.transaction((manager) =>
+          answerDevMmPollRequest(manager, input.env, item.authorId, message),
+        );
+        if (answer.state === "DENIED") {
+          await store.finish(lease, item.postId, "DENIED");
+          logDevMmPoll("SKIPPED", "AUTH_DENIED", 0);
+          return;
+        }
+        const delivered = await deliverDevMmPoll({
+          store,
+          lease,
+          authorization: input.authorization,
+          postId: item.postId,
+          authorId: item.authorId,
+          text:
+            answer.state !== "UNBOUND"
+              ? answer.text!
+              : input.bindingOrigin && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+                ? async () => {
+                    const credentials = await issueDevMmBindingChallenge(
+                      input.source,
+                      input.env,
+                      item.authorId,
+                    );
+                    return credentials
+                      ? `Привяжите аккаунт AWP: ${input.bindingOrigin}/dev/mm-binding#token=${credentials.token}\nКод: ${credentials.code}\nСсылка и код действуют 10 минут. Никому их не передавайте.`
+                      : unboundMessage;
+                  }
+                : unboundMessage,
+          bound: answer.state === "ANSWER",
+          post: input.post,
+          clock,
+        });
+        if (delivered.retryAfterMs) {
+          nextAt = clock() + delivered.retryAfterMs;
+          if (delivered.httpStatus === 429) pauseMs = delivered.retryAfterMs;
+        }
+        const code =
+          delivered.code === "DELIVERED"
+            ? "OK"
+            : delivered.code === "AMBIGUOUS"
+              ? "OTHER"
+              : delivered.code;
+        logDevMmPoll(
+          delivered.code === "DELIVERED" ? "DELIVERED" : "FAILED",
+          code,
+          delivered.httpStatus,
+        );
+      } catch (error) {
+        const code =
+          error instanceof DevMmPollHttpError
+            ? error.code
+            : error instanceof Error && error.message === "DEV_MM_POLL_LEASE_LOST"
+              ? "LEASE_LOST"
+              : error instanceof Error &&
+                  (error.name === "TimeoutError" ||
+                    error.name === "AbortError" ||
+                    ("category" in error && error.category === "TIMEOUT"))
+                ? "TIMEOUT"
+                : "OTHER";
+        if (error instanceof DevMmPollHttpError && error.retryAfterMs) {
+          nextAt = clock() + error.retryAfterMs;
+          pauseMs = error.retryAfterMs;
+        }
+        logDevMmPoll("FAILED", code, error instanceof DevMmPollHttpError ? error.httpStatus : 0);
+      } finally {
+        if (lease && !anchorMissing) {
+          try {
+            await store.pause(lease, Math.max(15_000, pauseMs));
+          } catch {
+            logDevMmPoll("FAILED", "LEASE_LOST", 0);
+          }
+        }
+        running = false;
+      }
+    },
+  };
+}

@@ -9,6 +9,7 @@ import {
 import type { RuntimeCompositionKey, RuntimeEnvironment } from "../config/environment.ts";
 import { qaJiraGitLabLocalComposition } from "../gitlab/composition.ts";
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
+import { devMmPollingEnabled } from "../mattermost/dev-mm-poll-policy.ts";
 import { qaJiraGitLabMattermostLocalComposition } from "../mattermost/gitlab-composition.ts";
 import { localMigrationRegistry } from "../migrations/composition.ts";
 import { localEntities } from "../persistence/entity-composition.ts";
@@ -113,6 +114,14 @@ export const devJiraMattermostWorkerKeys = Object.freeze([
   "mattermost",
   "project-onboarding-probes",
 ]);
+
+export function devWorkerLoopKeys(
+  mattermost: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] {
+  const keys = mattermost ? devJiraMattermostWorkerKeys : devJiraWorkerKeys;
+  return mattermost && devMmPollingEnabled(env) ? Object.freeze([...keys, "dev-mm-poll"]) : keys;
+}
 
 export interface PilotNonLocalCompositionOptions {
   readonly component: "api" | "worker";
@@ -223,9 +232,7 @@ export function createPilotNonLocalComposition(
     mode: "CORPORATE" as const,
     ...runtimePersistence(environment.composition),
     workerKeys: devWorker
-      ? devMattermost
-        ? devJiraMattermostWorkerKeys
-        : devJiraWorkerKeys
+      ? devWorkerLoopKeys(devMattermost, options.startup.policyValidation?.env ?? {})
       : pilotNonLocalWorkerKeys,
     externalAdapters: Object.freeze({
       identity: "corporate-oidc",

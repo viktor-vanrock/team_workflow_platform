@@ -94,6 +94,12 @@ export class DurableWorkerLoops implements OnModuleInit, OnApplicationShutdown {
         });
     }, 1_000);
     this.#timer.unref();
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      this.contributions.some((contribution) => contribution.key === "mattermost")
+    )
+      console.log("DEV_MM_NOTIFY_LOOP state=STARTED code=OK");
   }
   async tick(): Promise<void> {
     if (this.#running) return;

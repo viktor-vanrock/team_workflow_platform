@@ -48,4 +48,44 @@ describe("dev worker deployment configuration", () => {
     expect(template).toContain(".Values.qaApiBootstrapVaultCidrs");
     expect(Object.keys(values.qaApiBootstrapPodAnnotations).join(" ")).not.toContain("sso_cidrs");
   });
+  it("passes the Mattermost flag independently of the DM probe", () => {
+    const values = parse(readFileSync("envs/dev/qa-api.yaml", "utf8")) as {
+      configMap: { config: Record<string, string> };
+    };
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    const mattermost = template.indexOf("- name: AWP_DEV_MATTERMOST_ENABLED");
+    const probeCondition = template.indexOf(
+      '{{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED) "true" }}',
+    );
+    expect(values.configMap.config.AWP_DEV_MATTERMOST_ENABLED).toBe("true");
+    expect(mattermost).toBeGreaterThanOrEqual(0);
+    expect(probeCondition).toBeGreaterThan(mattermost);
+    expect(template.slice(mattermost, probeCondition)).toContain(
+      ".Values.configMap.config.AWP_DEV_MATTERMOST_ENABLED | quote",
+    );
+    expect(ci).toContain("VALUES_PATH: envs/dev/qa-api.yaml");
+  });
+  it("passes the polling flag to the hook only when explicitly enabled", () => {
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    expect(template).toContain(
+      '{{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED) "true" }}',
+    );
+    expect(template).toContain("- name: AWP_DEV_HERMES_MM_POLLING_ENABLED");
+    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED).toBe("true");
+    }
+  });
+  it("enables dev self-binding in both workspace and worker", () => {
+    for (const path of ["envs/dev/workspace.yaml", "envs/dev/worker.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config).toMatchObject({
+        AWP_ENVIRONMENT: "NON_PROD",
+        AWP_SUPERADMIN_ENVIRONMENT: "dev",
+        AWP_DEV_MATTERMOST_ENABLED: "true",
+        AWP_DEV_HERMES_MM_POLLING_ENABLED: "true",
+        AWP_DEV_HERMES_MM_BINDING_ENABLED: "true",
+      });
+    }
+  });
 });

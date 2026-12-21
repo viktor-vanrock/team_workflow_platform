@@ -10,6 +10,7 @@ import {
   freezePilotValue,
 } from "@awp/platform-core";
 
+import { recordDevMattermostSend } from "../mattermost/dev-notification-diagnostic.ts";
 import {
   recordJiraDeny,
   recordJiraHttpBytes,
@@ -412,7 +413,10 @@ export class PinnedNetworkTransport {
                 });
               },
             );
-            request.once("finish", () => recordJiraPostSent(method, url.pathname));
+            request.once("finish", () => {
+              recordJiraPostSent(method, url.pathname);
+              recordDevMattermostSend(method, url.pathname);
+            });
             request.once("error", (error: NodeJS.ErrnoException) => {
               if (
                 error.code &&

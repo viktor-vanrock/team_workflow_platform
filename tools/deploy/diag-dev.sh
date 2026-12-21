@@ -88,7 +88,7 @@ worker_logs() {
       reason = field("reason")
       if (reason != "") reasonCounts[reason in reasons ? reason : "OTHER"]++
       code = field("code")
-      if (code != "") codeCounts[code in codes ? code : "OTHER"]++
+      if (code != "" && $0 !~ /DEV_MM_NOTIFY|DEV_MM_POLL/) codeCounts[code in codes ? code : "OTHER"]++
       startupMessage = ""
       if (match($0, /CORPORATE_WORKER_DEV_[A-Z_]+|DEV_PILOT_FENCE_[A-Z_]+/)) {
         value = substr($0, RSTART, RLENGTH)
@@ -131,6 +131,18 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_NOTIFY_LOOP state=(STARTED|DISABLED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|MM_BINDING_MISSING)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /code=MATTERMOST_DELIVERY_AMBIGUOUS([^[:alnum:]_]|$)/)) {
+        print "code=MATTERMOST_DELIVERY_AMBIGUOUS"
+      } else if (match($0, /DEV_MM_NOTIFY stage=(INTENT_CREATED|INTENT_SKIPPED|PICKED|POST_SENT|POST_FAILED|DELIVERED) code=(OK|STARTED|EXPIRED|EVENT_INVALID|HTTP_401|HTTP_403|HTTP_429|HTTP_OTHER|TIMEOUT|NETWORK_ERROR|RATE_LIMITED|GUARD_DENIED|AUTH_DENIED|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9]) draftSuffix=([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]|--------)([^[:alnum:]_-]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_-]$/, "", value); print value
+      } else if (match($0, /DEV_MM_DM_PROBE code=(SUCCESS|HTTP_DENIED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|FAILED) httpStatus=(0|[1-5][0-9][0-9])([^0-9a-zA-Z_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", value); print value
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)([^A-Z0-9_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^A-Z0-9_]$/, "", value); print value
       } else if (match($0, "DEV_JIRA_HTTP step=(CREATE|SEARCH|READ) " httpFields "([^0-9a-zA-Z_]|$)")) {
@@ -174,6 +186,10 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
+      } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_RUNTIME_BOOTSTRAP_STEP step=(JIRA_NETWORK|JIRA_CONFIGURATION|JIRA_BINDING|MATTERMOST_EVIDENCE|MATTERMOST_CONFIGURATION|GITLAB_CONFIGURATION|JIRA_NETWORK_DEADLINE|DEPLOYMENT_POLICY_REFS|QA_POLICIES|RUNTIME_BUNDLE|PINS_CONFIGURATION|VAULT_CONFIGURATION) code=(NETWORK_DEADLINE_(GENERATOR|VALIDITY_INVALID|VALIDITY_TOO_SOON|IDENTITY|HEAD_MISMATCH|PREV_MISSING|PREV_REF|PREV_HASH|PREV_PUBLISHER|PREV_VALIDITY|SCOPE|CURRENT_HASH|CURRENT_PUBLISHER|CURRENT_VALIDITY|VALIDATOR|REPOSITORY|REPOSITORY_ROW_VERSION|ROW_VERSION_INVALID|DATABASE)|DEV_JIRA_NETWORK_POLICY_CONFLICT|DEV_JIRA_NETWORK_POLICY_INVALID|DEV_JIRA_NETWORK_IDENTITY_CONFLICT|DEV_JIRA_VAULT_CIDR_INVALID|DEV_JIRA_BINDING_(CONFLICT|ENVIRONMENT_DENIED|IDENTITY_REQUIRED|NETWORK_REQUIRED|PROJECT_REQUIRED|REFERENCE_CONFLICT)|DEV_JIRA_PUBLICATION_(CONFLICT|ENVIRONMENT_DENIED|IDENTITY_REQUIRED|NETWORK_REQUIRED|NOT_READY|PROJECT_REQUIRED)|DEV_MATTERMOST_MEMBERSHIP_(CONFLICT|IDENTITY_REQUIRED|PROJECT_REQUIRED|SCOPE_DENIED)|DEV_MATTERMOST_PUBLICATION_(ALIAS_INVALID|CONFLICT|EVIDENCE_INVALID|IDENTITY_REQUIRED|NETWORK_INVALID|PROJECT_REQUIRED|SCOPE_DENIED)|DEV_GITLAB_PUBLICATION_(CONFLICT|IDENTITY_REQUIRED|PROJECT_REQUIRED)|DEV_QA_POLICY_ENVIRONMENT_DENIED|DEV_QA_POLICY_IDENTITY_REQUIRED|DEV_QA_POLICY_PROJECT_REQUIRED|DEV_QA_POLICY_NETWORK_REQUIRED|DEV_QA_POLICY_CONFLICT|DEV_RUNTIME_BOOTSTRAP_CONFLICT|DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_CONFLICT|DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH|DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID|DEV_RUNTIME_BOOTSTRAP_INVALID|DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED|DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT|RUNTIME_CONFIGURATION_CONFLICT|PILOT_VERSION_CONFLICT|PILOT_IMMUTABLE_CONFLICT|23505|23503|40001|40P01|OTHER) errorClass=(Error|TypeError|RangeError|SyntaxError|OTHER)([^[:alnum:]_]|$)/)) {
         line = substr($0, RSTART, RLENGTH)
         sub(/[^[:alnum:]_]$/, "", line)
@@ -183,6 +199,10 @@ safe_logs() {
         correlation = line
         sub(/^.*correlationId=/, "", correlation)
         if (length(correlation) >= 16 && length(correlation) <= 64) print line
+      } else if (match($0, /DEV_MM_DM_PROBE code=(SUCCESS|HTTP_DENIED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|FAILED) httpStatus=(0|[1-5][0-9][0-9])([^0-9a-zA-Z_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^0-9a-zA-Z_]$/, "", line); print line
+      } else if (match($0, /providers: mattermost=(CONFIGURED|NOT_CONFIGURED)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_JIRA_MAINTENANCE code=(REPORT_INVALID|BINDING_INVALID|CONFIGURATION_INVALID|CONFIGURATION_CHANGED|PROVIDER_UNAVAILABLE|FAILED)/)) {
         print substr($0, RSTART, RLENGTH)
       } else if (match($0, /DEV_JIRA_CREATE code=(JIRA_CREATED|POST_ID_RECEIVED|POST_ID_RECORDED|RECORD_CREATED_FAILED|READ_BACK_STARTED|READ_BACK_SUCCEEDED|READ_BACK_FAILED|MATERIALIZATION_STARTED|MATERIALIZATION_SUCCEEDED|MATERIALIZATION_FAILED|LEASE_EXPIRED|FENCE_REJECTED) draftSuffix=[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]( post_sent=(true|false))?/)) {
@@ -214,6 +234,7 @@ pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/(workspac
 hermes_pod=
 workspace_pod=
 qa_pod=
+worker_pod=
 for pod in $pods; do
   phase=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.status.phase}' 2>/dev/null || true)
   if [ "$phase" = Running ]; then
@@ -221,6 +242,7 @@ for pod in $pods; do
       hermes-*) [ -n "$hermes_pod" ] || hermes_pod=$pod ;;
       workspace-*) [ -n "$workspace_pod" ] || workspace_pod=$pod ;;
       qa-api-*) [ -n "$qa_pod" ] || qa_pod=$pod ;;
+      worker-*) [ -n "$worker_pod" ] || worker_pod=$pod ;;
     esac
   fi
   echo "=== $pod: $phase ==="
@@ -255,7 +277,7 @@ for pod in $pods; do
       [ "$log_kind" = previous ] && previous=--previous
       oc -n "$namespace" logs "$pod" -c "$container" $previous --tail=200 --timestamps=true 2>&1 \
         | safe_logs \
-        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_JIRA_PROBE|DEV_JIRA_CREATE|DEV_JIRA_HTTP|DEV_JIRA_MAINTENANCE|DEV_RUNTIME_BOOTSTRAP_STEP|QA_CONFIRM_REJECTED|framework\.error' \
+        | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|providers: mattermost=|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_MM_POLL|DEV_MM_DM_PROBE|DEV_JIRA_PROBE|DEV_JIRA_CREATE|DEV_JIRA_HTTP|DEV_JIRA_MAINTENANCE|DEV_RUNTIME_BOOTSTRAP_STEP|QA_CONFIRM_REJECTED|framework\.error' \
         | tail -n 50 || true
     done
   done
@@ -265,6 +287,146 @@ echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
   exit 0
+fi
+
+echo '=== Workspace schema ==='
+if [ -n "$workspace_pod" ]; then
+  schema_result=$(oc -n "$namespace" exec "$workspace_pod" -- node --import tsx -e '
+async function main() {
+  const { existsSync } = await import("node:fs");
+  const { createWorkspaceInstallationDataSource } = await import("/workspace/packages/runtime-composition/src/bootstrap/workspace-installation.ts");
+  const source = createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    const rows = await source.query("SELECT version FROM platform_schema_versions WHERE namespace = $1", ["core"]);
+    const version = rows.length === 1 ? Number(rows[0].version) : NaN;
+    const code = existsSync("/workspace/apps/api/src/workspace/dev-mm-binding.controller.ts") ? "PRESENT" : "ABSENT";
+    if (!Number.isSafeInteger(version) || version < 0 || version > 999999) throw new Error();
+    console.log(`DEV_WORKSPACE_SCHEMA core=${version} bindingCode=${code}`);
+  } finally {
+    if (source.isInitialized) await source.destroy();
+  }
+}
+main().catch(() => { console.log("DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"); process.exitCode = 1; });
+' 2>/dev/null || true)
+  case "$schema_result" in
+    'DEV_WORKSPACE_SCHEMA core='*' bindingCode=PRESENT'|'DEV_WORKSPACE_SCHEMA core='*' bindingCode=ABSENT')
+      printf '%s\n' "$schema_result" | awk '/^DEV_WORKSPACE_SCHEMA core=[0-9]+ bindingCode=(PRESENT|ABSENT)$/ { print; found=1 } END { if (!found) print "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE" }' ;;
+    *) echo 'DEV_WORKSPACE_SCHEMA state=UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKSPACE_SCHEMA state=UNAVAILABLE'
+fi
+
+echo '=== Jira recovery summary ==='
+if [ -n "$workspace_pod" ]; then
+  jira_summary=$(oc -n "$namespace" exec "$workspace_pod" -- node --import tsx -e '
+async function main() {
+  if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") throw new Error();
+  const { createWorkspaceInstallationDataSource } = await import("/workspace/packages/runtime-composition/src/bootstrap/workspace-installation.ts");
+  const { devQaWorkspaceId, devQaProjectId } = await import("/workspace/packages/runtime-composition/src/pilot/dev-qa-config.ts");
+  const source = createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    const rows = await source.transaction(async (manager) => {
+      await manager.query("SET TRANSACTION READ ONLY");
+      return await manager.query(`SELECT
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3) AS dispatched,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3 AND e.id IS NULL) AS dispatched_no_effect,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $3 AND e.invocation_started_at IS NOT NULL) AS dispatched_invocation_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4) AS ambiguous,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $5 AND e.invocation_started_at IS NOT NULL AND e.lease_until <= clock_timestamp()) AS manual_review,
+        COUNT(DISTINCT c.id) FILTER (WHERE e.state = $4 AND e.external_entity_id IS NOT NULL) AS ambiguous_external_id,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8) AS queued,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND EXISTS (SELECT 1 FROM command_outbox o WHERE o.command_id = c.id AND o.workspace_id = c.workspace_id AND o.project_id = c.project_id AND ((o.state = $9 AND o.available_at <= clock_timestamp()) OR (o.state = $10 AND o.lease_until <= clock_timestamp()) OR (o.state = $11 AND o.next_republish_at <= clock_timestamp())))) AS queued_due,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.id IS NULL) AS queued_no_effect,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND NULLIF(c.payload #>> $12, $13) IS NOT NULL) AS queued_command_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.invocation_started_at IS NOT NULL) AS queued_jira_marked,
+        COUNT(DISTINCT c.id) FILTER (WHERE c.state = $8 AND e.state = $4) AS queued_ambiguous
+        FROM connector_commands c LEFT JOIN jira_effect_reconciliations e ON e.command_id = c.id
+        WHERE c.workspace_id = $1 AND c.project_id = $2 AND c.operation = $6 AND c.capability_key = $7`,
+        [devQaWorkspaceId, devQaProjectId, "DISPATCHED", "AMBIGUOUS", "EFFECT_IN_PROGRESS", "request.create", "operational-work-item", "QUEUED", "READY", "LEASED", "ENQUEUED", ["metadata", "effectInvocationStartedAt"], ""]);
+    });
+    const keys = ["dispatched", "dispatched_no_effect", "dispatched_invocation_marked", "ambiguous", "manual_review", "ambiguous_external_id"];
+    const queueKeys = ["queued", "queued_due", "queued_no_effect", "queued_command_marked", "queued_jira_marked", "queued_ambiguous"];
+    if (rows.length !== 1 || [...keys, ...queueKeys].some((key) => !/^[0-9]{1,12}$/.test(String(rows[0][key])))) throw new Error();
+    console.log("DEV_JIRA_RECOVERY " + keys.map((key) => `${key}=${rows[0][key]}`).join(" "));
+    console.log("DEV_JIRA_QUEUE " + queueKeys.map((key) => `${key}=${rows[0][key]}`).join(" "));
+  } finally {
+    if (source.isInitialized) await source.destroy();
+  }
+}
+main().catch(() => { console.log("DEV_JIRA_RECOVERY state=UNAVAILABLE"); process.exitCode = 1; });
+' 2>/dev/null || true)
+  printf '%s\n' "$jira_summary" | awk '/^DEV_JIRA_RECOVERY dispatched=[0-9]+ dispatched_no_effect=[0-9]+ dispatched_invocation_marked=[0-9]+ ambiguous=[0-9]+ manual_review=[0-9]+ ambiguous_external_id=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_RECOVERY state=UNAVAILABLE" }'
+  printf '%s\n' "$jira_summary" | awk '/^DEV_JIRA_QUEUE queued=[0-9]+ queued_due=[0-9]+ queued_no_effect=[0-9]+ queued_command_marked=[0-9]+ queued_jira_marked=[0-9]+ queued_ambiguous=[0-9]+$/ { print; found=1 } END { if (!found) print "DEV_JIRA_QUEUE state=UNAVAILABLE" }'
+else
+  echo 'DEV_JIRA_RECOVERY state=UNAVAILABLE'
+  echo 'DEV_JIRA_QUEUE state=UNAVAILABLE'
+fi
+
+echo '=== Jira search preflight ==='
+if [ -n "$worker_pod" ]; then
+  jira_preflight=$(oc -n "$namespace" exec "$worker_pod" -- node --import tsx -e '
+async function main() {
+  let stage = "ENV_DENIED";
+  const root = "/workspace/packages/runtime-composition/src";
+  const runtime = await import(`${root}/index.ts`);
+  if (!runtime.devJiraOnlyWorker({ component: "worker", env: process.env }) || process.env.AWP_DEV_WORKER_CONFIG_SOURCE !== "DB") {
+    console.log("DEV_JIRA_SEARCH_PREFLIGHT code=ENV_DENIED"); return;
+  }
+  stage = "DATABASE_UNAVAILABLE";
+  const source = runtime.createWorkspaceInstallationDataSource(process.env, 5000);
+  try {
+    await source.initialize();
+    stage = "DEPLOYMENT_UNAVAILABLE";
+    const options = { component: "worker", env: process.env };
+    const deployment = await runtime.loadDevQaDeployment(source, { workspaceId: runtime.devQaWorkspaceId, projectId: runtime.devQaProjectId }, process.env.AWP_RUNTIME_IMAGE_DIGEST || "", process.env, "worker");
+    if (deployment.workspaceId !== runtime.devQaWorkspaceId || deployment.projectIds.length !== 1 || deployment.projectIds[0] !== runtime.devQaProjectId) throw new Error();
+    const approved = await new runtime.PublishedDeploymentReferences(source, deployment, 5000, options).load(deployment, AbortSignal.timeout(5000));
+    stage = "POLICY_DENIED";
+    const network = approved.publications.filter((item) => item.kind === "NETWORK_POLICY" && item.ref.id === deployment.networkPolicyRef.id);
+    if (network.length !== 1) throw new Error();
+    const transport = new runtime.PinnedNetworkTransport({ ...network[0].document, ref: network[0].ref });
+    const endpoint = transport.policy.endpoints.find((item) => item.origin === "https://tasks.sberdevices.ru");
+    const route = endpoint?.routes.find((item) => item.match === "EXACT" && item.path === "/rest/api/2/search" && item.methods.includes("GET") && ["jql", "fields", "maxResults", "startAt"].every((key) => item.queryKeys.includes(key)));
+    if (!route) throw new Error();
+    stage = "BINDING_DENIED";
+    const config = await runtime.generateDevCorporateVaultConfig(source, deployment, process.env, "worker");
+    const connectors = config.connectors.filter((entry) => entry.grant.binding.provider === "JIRA");
+    if (connectors.length !== 1) throw new Error();
+    const entry = connectors[0];
+    if (!entry.grant.binding.routes.some((item) => item.method === "GET" && item.path === "/rest/api/2/search" && item.match === "EXACT" && item.purpose === "CONNECTOR_READ")) throw new Error();
+    const mappings = entry.credentials.filter((item) => item.credential.mapping.use.purpose === "CONNECTOR_READ" && item.credential.mapping.field === "JIRA_TOKEN");
+    if (mappings.length !== 1) throw new Error();
+    stage = "AUTHORITY_DENIED";
+    const { TypeOrmCorporateConnectorAuthority } = await import(`${root}/pilot/connector-authority.ts`);
+    const authority = new TypeOrmCorporateConnectorAuthority(source, [entry.grant]);
+    if (!(await authority.authorize(entry.grant.binding, "CONNECTOR_READ", AbortSignal.timeout(5000)))) throw new Error();
+    stage = "SECRET_POLICY_DENIED";
+    const { PublishedVaultSecretAuthorization } = await import(`${root}/security/published-vault-authorization.ts`);
+    const selected = mappings[0];
+    const secret = new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef, [{ mapping: selected.credential.mapping, approvedMappingHash: selected.approvedMappingHash }], async (_use, signal) => await authority.authorize(entry.grant.binding, "CONNECTOR_READ", signal), 1000, options);
+    if (!(await secret.authorize(selected.credential.mapping.use, selected.credential.mapping, AbortSignal.timeout(5000)))) throw new Error();
+    stage = "OK";
+  } finally {
+    if (source.isInitialized) await source.destroy();
+    console.log(`DEV_JIRA_SEARCH_PREFLIGHT code=${stage}`);
+  }
+}
+main().catch(() => { if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") console.log("DEV_JIRA_SEARCH_PREFLIGHT code=ENV_DENIED"); });
+' 2>/dev/null || true)
+  printf '%s\n' "$jira_preflight" | awk '/^DEV_JIRA_SEARCH_PREFLIGHT code=(OK|ENV_DENIED|DATABASE_UNAVAILABLE|DEPLOYMENT_UNAVAILABLE|POLICY_DENIED|BINDING_DENIED|AUTHORITY_DENIED|SECRET_POLICY_DENIED)$/ { print; found=1 } END { if (!found) print "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE" }'
+else
+  echo 'DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE'
+fi
+
+echo '=== Jira read-only search ==='
+if [ "${AWP_DIAG_JIRA_SEARCH:-}" = true ] && [ -n "$worker_pod" ]; then
+  jira_search=$(oc -n "$namespace" exec -i "$worker_pod" -- node --import tsx --input-type=module - --run < tools/deploy/diag-jira-search.mjs 2>/dev/null || true)
+  printf '%s\n' "$jira_search" | awk '/^DEV_JIRA_SEARCH found=[0-9]+ multiple=[0-9]+ unconfirmed=[0-9]+$/ || /^DEV_JIRA_SEARCH state=UNAVAILABLE stage=(IMPORT|ENVIRONMENT|DATABASE_CONFIG|DATABASE_CONNECT|DEPLOYMENT|PUBLICATIONS|RUNTIME_CONFIG|NETWORK_CONFIG|CONNECTOR_CONFIG|QUEUE_READ|LOOKUP)$/ { print; found=1 } END { if (!found) print "DEV_JIRA_SEARCH state=UNAVAILABLE" }'
+else
+  echo 'DEV_JIRA_SEARCH state=DISABLED'
 fi
 
 for pod in "$hermes_pod" "$qa_pod"; do

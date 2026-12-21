@@ -162,7 +162,12 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
       process.env.AWP_ENVIRONMENT === "NON_PROD" &&
       process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
     )
-      await assertDevJiraBinding(source, environment.deployment, approved.publications, process.env);
+      await assertDevJiraBinding(
+        source,
+        environment.deployment,
+        approved.publications,
+        process.env,
+      );
     const networkPublication = approved.publications.find(
       (value) => value.kind === "NETWORK_POLICY",
     );
@@ -396,10 +401,17 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
         ? parseCorporateQaHostConfig(generatedConfigs.qaConfig, environment, policyValidation)
         : loadCorporateQaHostConfig(environment, process.env, policyValidation),
       agentConfig,
-      ...(connectorFactories && devGitLabEnabled(process.env, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId }) &&
-        environment.deployment.connectorBindings.some((entry) => entry.provider === "gitlab") ? {
-          devGitLabSearch: createDevGitLabClient(process.env, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId }, connectorFactories),
-        } : {}),
+      ...(connectorFactories &&
+      devGitLabEnabled(process.env, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId }) &&
+      environment.deployment.connectorBindings.some((entry) => entry.provider === "gitlab")
+        ? {
+            devGitLabSearch: createDevGitLabClient(
+              process.env,
+              { workspaceId: devQaWorkspaceId, projectId: devQaProjectId },
+              connectorFactories,
+            ),
+          }
+        : {}),
     };
     const qaSource = source;
     const providers = Object.fromEntries(
@@ -457,6 +469,13 @@ export async function startCorporateQaHost(): Promise<NestExpressApplication> {
     )
       console.log(
         `AWP_QA_WITHOUT_PROVIDERS_DEV active, providers: jira=${providers.jira}, mattermost=${providers.mattermost}, gitlab=${providers.gitlab}, signing=${signing}`,
+      );
+    if (
+      process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev"
+    )
+      console.log(
+        `providers: mattermost=${providers.mattermost === "NOT_CONFIGURED" ? "NOT_CONFIGURED" : "CONFIGURED"}`,
       );
     if (telemetryDisabled) console.log("telemetry=DISABLED_DEV");
     if (devDatabase)

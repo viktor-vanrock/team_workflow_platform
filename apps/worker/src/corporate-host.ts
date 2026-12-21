@@ -7,19 +7,23 @@ import {
 } from "@awp/platform-runtime-nest";
 import {
   assertDevJiraBinding,
+  closeDispatcherOnlyWorkerContribution,
   CorporateWorkerCommandContext,
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
+  createDevMmPollRuntime,
   createStoredPilotCommandEffectGuard,
   createWorkspaceInstallationDataSource,
   devJiraOnlyWorker,
+  devMmPollingEnabled,
   devQaProjectId,
   devQaWorkspaceId,
   generateDevCorporateVaultConfig,
   loadCorporateVaultConfig,
   loadDevQaDeployment,
   loadEnvironment,
+  logDevMmPollLoop,
   type OutboundNetworkPolicy,
   parseCorporateVaultConfig,
   PilotCommandEffectGuard,
@@ -29,6 +33,7 @@ import {
   prepareDevQaDatabase,
   PublishedDeploymentReferences,
   PublishedPilotFence,
+  runDevMmDmProbe,
   samePilotRef,
   TypeOrmProjectEffectGuard,
 } from "@awp/runtime-composition";
@@ -216,6 +221,51 @@ async function startCorporateDevWorkerHost(
       commands,
       policyValidation,
     );
+    if (process.env.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED === "true")
+      await runDevMmDmProbe({
+        source,
+        env: process.env,
+        config: vaultConfig,
+        vaultNetwork: network,
+        credentials: connectors.workloadCredentials,
+        validUntil: network.policy.validUntil,
+        ...(ca ? { ca } : {}),
+      });
+    let poll: Awaited<ReturnType<typeof createDevMmPollRuntime>> | undefined;
+    if (devMmPollingEnabled(process.env)) {
+      if (
+        deploymentPolicy.workspaceId !== devQaWorkspaceId ||
+        deploymentPolicy.projectIds.length !== 1 ||
+        deploymentPolicy.projectIds[0] !== devQaProjectId
+      ) {
+        logDevMmPollLoop("STOPPED", "SCOPE_DENIED");
+        throw new Error("DEV_MM_POLL_SCOPE_DENIED");
+      }
+      try {
+        poll = await createDevMmPollRuntime({
+          source,
+          env: process.env,
+          config: vaultConfig,
+          vaultNetwork: network,
+          credentials: connectors.workloadCredentials,
+          validUntil: network.policy.validUntil,
+          deployment: deploymentPolicy,
+          ...(ca ? { ca } : {}),
+        });
+      } catch (error) {
+        logDevMmPollLoop(
+          "STOPPED",
+          error instanceof Error && error.message === "DEV_MM_POLL_POLICY_MISSING"
+            ? "POLICY_MISSING"
+            : error instanceof Error && error.message === "DEV_MM_POLL_MAPPING_MISSING"
+              ? "MAPPING_MISSING"
+              : "STARTUP_FAILED",
+        );
+        throw error;
+      }
+    } else {
+      logDevMmPollLoop("DISABLED", "FLAG_DISABLED");
+    }
     const composition = createCorporateStartupComposition({
       environment,
       network,
@@ -290,7 +340,7 @@ async function startCorporateDevWorkerHost(
             deployment,
           );
           liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
-          return createCorporateWorkerContributions({
+          const workerContributions = createCorporateWorkerContributions({
             source,
             environment,
             grants: vaultConfig.connectors.map(({ grant }) => grant),
@@ -302,10 +352,16 @@ async function startCorporateDevWorkerHost(
             allowValidatedIncomplete: process.env.AWP_GITLAB_VALIDATED_INCOMPLETE === "true",
             ports,
           });
+          if (!poll) return workerContributions;
+          return [
+            ...workerContributions,
+            closeDispatcherOnlyWorkerContribution("dev-mm-poll", poll),
+          ];
         },
       },
       markStep,
     );
+    if (poll) logDevMmPollLoop("STARTED", "OK");
     console.log(
       `source=DB digest=${deploymentPolicy.imageDigest} deploymentId=${deploymentPolicy.deploymentId}`,
     );

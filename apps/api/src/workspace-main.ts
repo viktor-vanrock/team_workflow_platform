@@ -75,6 +75,21 @@ export async function bootstrapWorkspaceApplication(env = process.env) {
         .get(path, (_request: unknown, response: { sendFile(path: string): void }) =>
           response.sendFile(resolve(webRoot, "index.html")),
         );
+    if (
+      env.AWP_ENVIRONMENT === "NON_PROD" &&
+      env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      env.AWP_DEV_MATTERMOST_ENABLED === "true" &&
+      env.AWP_DEV_HERMES_MM_POLLING_ENABLED === "true" &&
+      env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+    )
+      app.getHttpAdapter().get(
+        "/dev/mm-binding",
+        (_request: unknown, response: { setHeader(name: string, value: string): void; sendFile(path: string): void }) => {
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("Referrer-Policy", "no-referrer");
+          response.sendFile(resolve(webRoot, "index.html"));
+        },
+      );
     const port = Number(env.PORT ?? 3000);
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       throw new Error("WORKSPACE_PORT_INVALID");

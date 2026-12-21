@@ -1,9 +1,150 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { expect, it } from "vitest";
+
+it.each([
+  ["", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH state=DISABLED"],
+  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6"],
+  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG"],
+  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
+  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6 secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
+])("requires explicit opt-in and filters Jira search output", (flag, result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-search-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"exec -i worker-demo"*) printf '%s\\n' "$SEARCH_RESULT" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, AWP_DIAG_JIRA_SEARCH: flag, SEARCH_RESULT: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("uses the published deployment secret policy in the Jira search preflight", () => {
+  const script = readFileSync("tools/deploy/diag-dev.sh", "utf8");
+  expect(script).toContain("new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef,");
+  expect(script).not.toContain("new PublishedVaultSecretAuthorization(source, config.policyRef,");
+});
+
+it.each([
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED"],
+  ["DEV_JIRA_SEARCH_PREFLIGHT code=OK token=private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
+  ["private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
+])("only publishes safe Jira search preflight codes", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-preflight-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_SEARCH_PREFLIGHT"*) printf '%s\\n' "$PREFLIGHT_RESULT" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, PREFLIGHT_RESULT: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1", true],
+  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1 secret=private-data", false],
+  ["database error private-data", false],
+])("restricts Jira queue diagnostics to aggregate counts", (result, valid) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-queue-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/workspace-demo ;;
+  *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_QUEUE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_QUEUE: result },
+    });
+    expect(output).toContain(valid ? result : "DEV_JIRA_QUEUE state=UNAVAILABLE");
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2", true],
+  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2 secret=private-data", false],
+  ["query failed private-data", false],
+])("restricts Jira recovery diagnostics to aggregate counts", (result, valid) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-summary-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/workspace-demo ;;
+  *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_SUMMARY" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_SUMMARY: result },
+    });
+    expect(output).toContain(valid ? result : "DEV_JIRA_RECOVERY state=UNAVAILABLE");
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT", "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT"],
+  ["DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT", "DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT"],
+  ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT secret=private-data", "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"],
+  ["connection failed private-data", "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"],
+])("prints only safe schema diagnostics for %s", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-schema-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/workspace-demo ;;
+  *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"exec workspace-demo -- node --import tsx -e"*) printf '%s\\n' "$SCHEMA_RESULT" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, SCHEMA_RESULT: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("shows safe probe results in current and previous diagnostics", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-probe-"));
@@ -58,6 +199,15 @@ case "$*" in
     done
     echo 'DEV_JIRA_HTTP step=PRIVATE responseReceived=true httpStatus=201 bodyBytes=42 reauthAfterResponse=denied parsed=fail hasId=false detail=DENY_GUARD_FENCE'
     echo 'DEV_JIRA_MAINTENANCE code=REPORT_INVALID extra=private-data'
+    echo 'DEV_MM_NOTIFY stage=POST_FAILED code=HTTP_403 httpStatus=403 draftSuffix=deadbeef extra=private-data'
+    echo 'DEV_MM_NOTIFY stage=INTENT_SKIPPED code=EVENT_INVALID httpStatus=0 draftSuffix=--------'
+    echo 'DEV_MM_NOTIFY stage=POST_FAILED code=PRIVATE httpStatus=403 draftSuffix=deadbeef'
+    echo 'DEV_MM_NOTIFY_LOOP state=DISABLED code=MM_BINDING_MISSING'
+    echo 'DEV_MM_POLL state=FAILED code=TIMEOUT httpStatus=0 extra=private-data'
+    echo 'DEV_MM_POLL_LOOP state=STOPPED code=ANCHOR_MISSING extra=private-data'
+    echo 'DEV_MM_POLL state=FAILED code=PRIVATE_CODE httpStatus=0'
+    echo 'DEV_MM_POLL_LOOP state=STOPPED code=PRIVATE_CODE'
+    echo 'code=MATTERMOST_DELIVERY_AMBIGUOUS extra=private-data'
     echo 'DEV_JIRA_CREATE code=UNTRUSTED draftSuffix=deadbeef'
     echo 'DEV_JIRA_PROBE operation=request.read status=AVAILABLE token=private-value'
     echo 'DEV_JIRA_PROBE_REJECTED code=REPORT_INVALID extra=private-data'
@@ -81,6 +231,26 @@ esac
     expect(output).toContain("[redacted 3 sensitive lines]");
     expect(output).not.toContain("private-value");
     expect(output).not.toContain("private-data");
+    expect(output).toContain(
+      "DEV_MM_NOTIFY stage=POST_FAILED code=HTTP_403 httpStatus=403 draftSuffix=deadbeef",
+    );
+    expect(output).toContain(
+      "DEV_MM_NOTIFY stage=INTENT_SKIPPED code=EVENT_INVALID httpStatus=0 draftSuffix=--------",
+    );
+    expect(output).toContain("DEV_MM_NOTIFY_LOOP state=DISABLED code=MM_BINDING_MISSING");
+    expect(output.match(/DEV_MM_POLL state=FAILED code=TIMEOUT httpStatus=0/g)).toHaveLength(2);
+    expect(output.match(/DEV_MM_POLL_LOOP state=STOPPED code=ANCHOR_MISSING/g)).toHaveLength(2);
+    expect(output).not.toContain("PRIVATE_CODE");
+    expect(output).toContain("code=MATTERMOST_DELIVERY_AMBIGUOUS");
+    expect(
+      output.match(
+        /DEV_MM_NOTIFY stage=POST_FAILED code=HTTP_403 httpStatus=403 draftSuffix=deadbeef/g,
+      ),
+    ).toHaveLength(2);
+    expect(output.match(/DEV_MM_NOTIFY_LOOP state=DISABLED code=MM_BINDING_MISSING/g)).toHaveLength(
+      2,
+    );
+    expect(output).not.toContain("DEV_MM_NOTIFY stage=POST_FAILED code=PRIVATE");
     expect(output.match(/DEV_JIRA_CREATE code=LEASE_EXPIRED draftSuffix=deadbeef/g)).toHaveLength(
       2,
     );
@@ -183,7 +353,7 @@ esac
     expect(output).toContain("reasonCode DEFERRED count=1");
     expect(output).toContain("reasonCode UNEXPECTED_FAILURE count=1");
     expect(output).toContain("reasonCode OTHER count=1");
-    expect(output).toContain("code OTHER count=2");
+    expect(output).toContain("code OTHER count=3");
     expect(output).toContain("code=JIRA_EFFECT_MANUAL_REVIEW_REQUIRED");
     expect(output).toContain("code=JIRA_EFFECT_AMBIGUOUS draftSuffix=deadbeef");
     expect(output).not.toContain("reasonCode=PILOT_PIN_CONFLICT");
@@ -207,12 +377,16 @@ esac
 it("passes only closed bootstrap diagnostics through the pod log filter", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-bootstrap-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/qa-api-bootstrap ;;
   *"get pod qa-api-bootstrap -o jsonpath={.status.phase}"*) echo Failed ;;
   *"get pod qa-api-bootstrap -o jsonpath={.spec.containers[*].name}"*) echo qa-runtime-bootstrap ;;
   *"logs qa-api-bootstrap"*)
+    echo 'providers: mattermost=CONFIGURED extra=private-data'
+    echo 'providers: mattermost=PRIVATE'
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error private-text'
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=PRIVATE_CODE errorClass=Error'
     echo 'DEV_RUNTIME_BOOTSTRAP_STEP step=PRIVATE_STEP code=OTHER errorClass=Error'
@@ -222,15 +396,29 @@ case "$*" in
     ;;
   *"auth can-i"*) echo no ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
-      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
-    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error");
-    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError");
-    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error");
-    expect(output).toContain("DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error");
-    for (const secret of ["private-text", "private-data", "PRIVATE_CODE", "PRIVATE_STEP"]) expect(output).not.toContain(secret);
+    expect(output).toContain("providers: mattermost=CONFIGURED");
+    expect(output).not.toContain("providers: mattermost=PRIVATE");
+    expect(output).toContain(
+      "DEV_RUNTIME_BOOTSTRAP_STEP step=QA_POLICIES code=DEV_QA_POLICY_CONFLICT errorClass=Error",
+    );
+    expect(output).toContain(
+      "DEV_RUNTIME_BOOTSTRAP_STEP step=RUNTIME_BUNDLE code=OTHER errorClass=TypeError",
+    );
+    expect(output).toContain(
+      "DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_REPOSITORY_ROW_VERSION errorClass=Error",
+    );
+    expect(output).toContain(
+      "DEV_RUNTIME_BOOTSTRAP_STEP step=JIRA_NETWORK_DEADLINE code=NETWORK_DEADLINE_ROW_VERSION_INVALID errorClass=Error",
+    );
+    for (const secret of ["private-text", "private-data", "PRIVATE_CODE", "PRIVATE_STEP"])
+      expect(output).not.toContain(secret);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

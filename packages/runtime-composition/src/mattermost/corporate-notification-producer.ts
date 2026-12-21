@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
@@ -59,7 +59,8 @@ export function createCorporateQaNotificationProducer(
     throw new Error("CORPORATE_NOTIFICATION_PRODUCER_REQUIRED");
   return {
     async run() {
-      return await input.source.transaction("SERIALIZABLE", async (manager) => {
+      const diagnostic: { line?: string } = {};
+      const count = await input.source.transaction("SERIALIZABLE", async (manager) => {
         const events = (await manager.query(
           `SELECT e.id,e.workspace_id,e.project_id,e.envelope,e.envelope_hash,e.created_at
         FROM event_outbox e LEFT JOIN consumer_inbox i ON i.consumer_key='corporate-qa-confirmation-notify' AND i.message_id=e.id::text
@@ -68,17 +69,70 @@ export function createCorporateQaNotificationProducer(
           [deployment.workspaceId, deployment.projectIds],
         )) as readonly Record<string, unknown>[];
         if (!events.length) return 0;
-        const event = events[0]!,
-          envelope = object(event.envelope),
+        const event = events[0]!;
+        const devDemo = devMattermostEnabled(input.env ?? {}, {
+          workspaceId: String(event.workspace_id),
+          projectId: String(event.project_id),
+        });
+        const skip = async (code: "EXPIRED" | "EVENT_INVALID") => {
+          const identities = (await manager.query(
+            "SELECT id FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-mattermost-connector' AND kind='SERVICE'",
+          )) as readonly { id: string }[];
+          if (identities.length !== 1) throw new Error("DEV_MATTERMOST_IDENTITY_REQUIRED");
+          const auditId = randomUUID();
+          await manager.query(
+            "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'dev.mattermost.notification.skip','SUCCEEDED',$5,$6,$6,NULL,'INTERNAL',$7)",
+            [
+              auditId,
+              event.workspace_id,
+              event.project_id,
+              {
+                kind: "SERVICE",
+                principalId: identities[0]!.id,
+                serviceKey: "dev-mattermost-connector",
+              },
+              code,
+              auditId,
+              { status: "SKIPPED", code, eventId: String(event.id) },
+            ],
+          );
+          await manager.query(
+            "INSERT INTO consumer_inbox(consumer_key,message_id,message_hash,processed_at) VALUES('corporate-qa-confirmation-notify',$1,$2,clock_timestamp()) ON CONFLICT DO NOTHING",
+            [event.id, event.envelope_hash],
+          );
+          diagnostic.line = `DEV_MM_NOTIFY stage=INTENT_SKIPPED code=${code} httpStatus=0 draftSuffix=--------`;
+          return 1;
+        };
+        const eventTime = new Date(String(event.created_at)).getTime();
+        if (
+          devDemo &&
+          Number.isFinite(eventTime) &&
+          eventTime + devMattermostNotificationLimits.messageExpirySeconds * 1000 <= Date.now()
+        )
+          return await skip("EXPIRED");
+        let envelope: Record<string, unknown>;
+        let payload: Record<string, unknown>;
+        try {
+          envelope = object(event.envelope);
           payload = object(envelope.payload);
+        } catch (error) {
+          if (devDemo) return await skip("EVENT_INVALID");
+          throw error;
+        }
         if (
           sha256(envelope as JsonValue) !== event.envelope_hash ||
           envelope.workspaceId !== event.workspace_id ||
           envelope.projectId !== event.project_id ||
           envelope.eventType !== "qa.request.accepted" ||
-          typeof payload.workItemId !== "string"
-        )
+          typeof payload.workItemId !== "string" ||
+          (devDemo &&
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+              payload.workItemId,
+            ))
+        ) {
+          if (devDemo) return await skip("EVENT_INVALID");
           throw new Error("CORPORATE_NOTIFICATION_EVENT_INVALID");
+        }
         const facts = (await manager.query(
           `SELECT w.source_draft_id,w.created_by,w.title,w.classification_key,c.id AS command_id
         FROM work_items w JOIN intake_drafts d ON d.workspace_id=w.workspace_id AND d.project_id=w.project_id AND d.id=w.source_draft_id AND d.state='SUBMITTED'
@@ -165,7 +219,6 @@ export function createCorporateQaNotificationProducer(
         const profile = config.value ? object(config.value) : config;
         if (profile.reconciliationMode !== "NONE_AMBIGUOUS")
           throw new Error("MATTERMOST_CORPORATE_RECONCILIATION_NOT_IMPLEMENTED");
-        const devDemo = devMattermostEnabled(input.env ?? {}, { workspaceId, projectId });
         let issue: { external_entity_id: string; initial_external_display_key: string } | undefined;
         if (devDemo) {
           const jiraGrants = input.grants.filter(
@@ -339,8 +392,19 @@ export function createCorporateQaNotificationProducer(
           "INSERT INTO consumer_inbox(consumer_key,message_id,message_hash,processed_at) VALUES('corporate-qa-confirmation-notify',$1,$2,clock_timestamp()) ON CONFLICT DO NOTHING",
           [event.id, event.envelope_hash],
         );
+        if (devDemo && !result.replayed) {
+          const draft = parent.source.intakeDraftId;
+          const suffix = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+            draft,
+          )
+            ? draft.slice(-8).toLowerCase()
+            : "--------";
+          diagnostic.line = `DEV_MM_NOTIFY stage=INTENT_CREATED code=OK httpStatus=0 draftSuffix=${suffix}`;
+        }
         return 1;
       });
+      if (diagnostic.line) console.log(diagnostic.line);
+      return count;
     },
   };
 }

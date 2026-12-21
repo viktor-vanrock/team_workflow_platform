@@ -54,6 +54,7 @@ import {
   QaSessionGuard,
   type QaSessionRequest,
 } from "../extensions/qa-api-authorization.ts";
+import { DevMmBindingController } from "./dev-mm-binding.controller.ts";
 
 const WORKSPACE_SESSIONS = "WORKSPACE_SESSIONS";
 async function authority(
@@ -253,6 +254,7 @@ export class WorkspaceInstallationModule {
         WorkspaceProjectsController,
         ProjectDialogueController,
         HermesMattermostController,
+        DevMmBindingController,
         WorkspaceHealthController,
       ],
       providers: [
