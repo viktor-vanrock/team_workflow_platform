@@ -2,21 +2,21 @@ import type { DataSource } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
-import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
-import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import { readHermesJson } from "../hermes/service-client.ts";
 import { hermesServiceToken } from "../hermes/service-config.ts";
+import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
+import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
 import type { CorporateVaultConnectorConfiguration } from "../security/corporate-vault-connectors.ts";
 import { PublishedVaultSecretAuthorization } from "../security/published-vault-authorization.ts";
 import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vault-http-client.ts";
 import { secretAllowedUseHash, VaultSecretResolver } from "../security/vault-secret-resolver.ts";
 import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
+import { devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
 import { devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
-import { devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 
 export async function createDevMmPollRuntime(input: {
   source: DataSource;

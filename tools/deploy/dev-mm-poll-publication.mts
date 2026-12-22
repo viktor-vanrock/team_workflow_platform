@@ -4,6 +4,7 @@ import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import {
   devMmPollingEnabled,
   devMmPollNetworkPolicy,
@@ -12,7 +13,6 @@ import {
   devMmPollProviderNamespace,
 } from "../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
 import { integrationConfigurationHash } from "../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
-import { devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { devMattermostConnectionId } from "./dev-mattermost-configuration.mts";
