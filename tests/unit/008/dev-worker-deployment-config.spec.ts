@@ -76,6 +76,25 @@ describe("dev worker deployment configuration", () => {
       expect(values.configMap.config.AWP_DEV_HERMES_MM_POLLING_ENABLED).toBe("true");
     }
   });
+  it("keeps Hermes classifier opt-in across all three dev releases and bootstrap", () => {
+    const flag = "AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED";
+    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml", "envs/dev/hermes.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config[flag]).toBeUndefined();
+    }
+    for (const [section, end, expected] of [
+      ["deploy_dev_hermes:", "deploy_dev_workspace:", "envs/dev/hermes-mm-classifier.yaml"],
+      ["deploy_dev_worker:", "deploy_dev_qa_api:", "envs/dev/worker-hermes-classifier.yaml"],
+      ["deploy_dev_qa_api:", "deploy_prod_hermes:", `configMap.config.${flag}=true`],
+    ]) {
+      const body = ci.split(section!)[1]?.split(end!)[0];
+      expect(body).toContain(`\${${flag}:-false}`);
+      expect(body).toContain(expected);
+    }
+    const template = readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8");
+    expect(template).toContain(`{{- if eq (default "" .Values.configMap.config.${flag}) "true" }}`);
+    expect(template).toContain(`- name: ${flag}`);
+  });
   it("enables dev self-binding in both workspace and worker", () => {
     for (const path of ["envs/dev/workspace.yaml", "envs/dev/worker.yaml"]) {
       const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
