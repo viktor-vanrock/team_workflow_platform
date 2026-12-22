@@ -100,6 +100,24 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.deliver).not.toHaveBeenCalled();
   });
 
+  it("does not deliver chat when the user binding changes during the model call", async () => {
+    vi.mocked(currentDevMmPollReadAuthority)
+      .mockResolvedValueOnce(allowed)
+      .mockResolvedValue({ state: "ALLOWED", principalId: "different" });
+    const chat = vi.fn().mockResolvedValue({ answer: "ответ" });
+    await setup(vi.fn().mockResolvedValue("GENERAL"), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
+    expect(chat).toHaveBeenCalledOnce();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
+  });
+
+  it("does not call chat without its independent flag", async () => {
+    const chat = vi.fn();
+    await setup(vi.fn().mockResolvedValue("GENERAL"), enabled, chat).worker.run();
+    expect(chat).not.toHaveBeenCalled();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Доступно:");
+  });
+
   it.each(["UNKNOWN", "MINE", { intent: "GENERAL" }])("does not chat for classification %s", async (classification) => {
     const chat = vi.fn();
     await setup(vi.fn().mockResolvedValue(classification), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();

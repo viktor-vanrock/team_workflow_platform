@@ -121,3 +121,26 @@ it("checks a separate published policy before calling the chat route", async () 
   await expect(chat("question")).rejects.toThrow("DEV_MM_HERMES_POLICY_MISSING");
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
+
+it.each([
+  { projectIds: ["project", "other"], validUntil },
+  { projectIds: ["project"], validUntil: "2098-01-01T00:00:00.000Z" },
+])("rejects invalid chat publication scope and expiry", async (publication) => {
+  await classifier();
+  const chat = mocks.createLoop.mock.calls[0]![0].chat as (message: string) => Promise<unknown>;
+  mocks.current.mockResolvedValue(publication);
+  await expect(chat("question")).rejects.toThrow("DEV_MM_HERMES_POLICY_MISSING");
+  expect(mocks.token).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  Response.json({ answer: "ok", extra: "private" }),
+  Response.json({ answer: "x".repeat(1501) }),
+  new Response(null, { status: 503 }),
+])("rejects malformed or unavailable chat responses", async (response) => {
+  await classifier();
+  const chat = mocks.createLoop.mock.calls[0]![0].chat as (message: string) => Promise<unknown>;
+  mocks.fetch.mockResolvedValue(response);
+  await expect(chat("question")).rejects.toThrow();
+});

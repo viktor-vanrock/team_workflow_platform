@@ -230,6 +230,23 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const pollRef = await publishDevMmPoll(fixture.source, pollEnv);
           expect(devMmPollConnectionId).toBe(devMattermostConnectionId);
           expect(pollRef).toMatchObject({ id: "dev-mm-poll-network", version: 1 });
+          const hermesPolicies = async () => await fixture.source.query(
+            "SELECT configuration_id,current_version,state FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id IN ('dev-mm-hermes-network','dev-mm-hermes-chat-network') ORDER BY configuration_id",
+            [workspaceId],
+          );
+          expect(await hermesPolicies()).toEqual([]);
+          const chatEnv = { ...pollEnv, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" };
+          expect(await publishDevMmPoll(fixture.source, chatEnv)).toEqual(pollRef);
+          expect(await hermesPolicies()).toEqual([
+            expect.objectContaining({ configuration_id: "dev-mm-hermes-chat-network", current_version: 1, state: "PUBLISHED" }),
+          ]);
+          const bothEnv = { ...chatEnv, AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true" };
+          expect(await publishDevMmPoll(fixture.source, bothEnv)).toEqual(pollRef);
+          expect(await publishDevMmPoll(fixture.source, bothEnv)).toEqual(pollRef);
+          expect(await hermesPolicies()).toEqual([
+            expect.objectContaining({ configuration_id: "dev-mm-hermes-chat-network", current_version: 1, state: "PUBLISHED" }),
+            expect.objectContaining({ configuration_id: "dev-mm-hermes-network", current_version: 1, state: "PUBLISHED" }),
+          ]);
           const pollBinding = await fixture.source.query(
             "SELECT id,external_principal_id,principal_id,state,provider_namespace,verified_at,revoked_at FROM external_principal_bindings WHERE workspace_id=$1 AND provider_namespace=$2",
             [workspaceId, devMmPollProviderNamespace],
