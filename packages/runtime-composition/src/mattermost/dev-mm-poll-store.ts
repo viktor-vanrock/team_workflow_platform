@@ -2,7 +2,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
-import { devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
+import { devMmPollBoundRateSeconds, devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
 
 const scope = [devQaWorkspaceId, devQaProjectId, devMattermostChannelId] as const;
 const mmId = /^[a-z0-9]{26}$/u;
@@ -247,7 +247,7 @@ export class DevMmPollStore {
                  AND (prior.dm_attempted_at>clock_timestamp()-($6::integer * interval '1 second')
                    OR (prior.dm_state='SKIPPED' AND prior.thread_state IN ('IN_FLIGHT','SENT','UNKNOWN') AND prior.updated_at>clock_timestamp()-($6::integer * interval '1 second')))
              ) RETURNING 1`,
-          [...scope, postId, lease.fence, bound ? 60 : 600],
+          [...scope, postId, lease.fence, bound ? devMmPollBoundRateSeconds : 600],
         ),
       );
       return rows.length === 1;
@@ -266,9 +266,9 @@ export class DevMmPollStore {
            AND NOT EXISTS (SELECT 1 FROM dev_mm_poll_inbox AS prior
              WHERE prior.workspace_id=target.workspace_id AND prior.project_id=target.project_id AND prior.channel_id=target.channel_id
                AND prior.author_mm_user_id=target.author_mm_user_id AND
-               (prior.dm_attempted_at>clock_timestamp()-interval '60 seconds' OR
-                (prior.dm_state='SKIPPED' AND prior.thread_state IN ('IN_FLIGHT','SENT','UNKNOWN') AND prior.updated_at>clock_timestamp()-interval '60 seconds'))) RETURNING 1`,
-          [...scope, postId, lease.fence],
+               (prior.dm_attempted_at>clock_timestamp()-($6::integer * interval '1 second') OR
+                (prior.dm_state='SKIPPED' AND prior.thread_state IN ('IN_FLIGHT','SENT','UNKNOWN') AND prior.updated_at>clock_timestamp()-($6::integer * interval '1 second')))) RETURNING 1`,
+          [...scope, postId, lease.fence, devMmPollBoundRateSeconds],
         ),
       );
       return rows.length === 1;

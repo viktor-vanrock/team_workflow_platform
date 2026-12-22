@@ -15,6 +15,7 @@ import {
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
+import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
   answerDevMmPollRequest,
@@ -51,7 +52,7 @@ export function createDevMmPollLoop(input: {
     async run(): Promise<void> {
       if (stopped || running || clock() < nextAt) return;
       running = true;
-      nextAt = clock() + 15_000;
+      nextAt = clock() + devMmPollIntervalMs;
       let lease: Awaited<ReturnType<typeof store.acquire>> = null;
       let anchorMissing = false;
       let pauseMs = 0;
@@ -229,7 +230,7 @@ export function createDevMmPollLoop(input: {
       } finally {
         if (lease && !anchorMissing) {
           try {
-            await store.pause(lease, Math.max(15_000, pauseMs));
+            await store.pause(lease, Math.max(devMmPollIntervalMs, pauseMs));
           } catch {
             logDevMmPoll("FAILED", "LEASE_LOST", 0);
           }

@@ -4,6 +4,7 @@ import {
   devMmPollThreadMessage,
 } from "./dev-mm-poll-authorization.ts";
 import { devMmPollRetryAfter } from "./dev-mm-poll-http.ts";
+import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import type { DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 
 export type DevMmPollDeliveryResult = Readonly<{
@@ -29,7 +30,7 @@ export async function deliverDevMmPublic(input: {
   if (!(await input.store.reservePublic(input.lease, input.postId))) {
     gate.close();
     await input.store.defer(input.lease, input.postId);
-    return { code: "RATE_LIMITED", httpStatus: 0, retryAfterMs: 15_000 };
+    return { code: "RATE_LIMITED", httpStatus: 0, retryAfterMs: devMmPollIntervalMs };
   }
   let status = 0;
   let retryAfterMs = 0;
@@ -100,7 +101,7 @@ export async function deliverDevMmPoll(input: {
   if (!(await input.store.reserveDm(input.lease, input.postId, input.bound))) {
     await input.store.defer(input.lease, input.postId);
     gate?.close();
-    return result("RATE_LIMITED", 0, 15_000);
+    return result("RATE_LIMITED", 0, devMmPollIntervalMs);
   }
   let status = 0;
   let retry = 0;

@@ -8,6 +8,7 @@ const fixtures = vi.hoisted(() => ({
   finish: vi.fn(),
   deliver: vi.fn(),
   publicDeliver: vi.fn(),
+  pause: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
@@ -19,7 +20,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
       .fn()
       .mockResolvedValue({ postId: "post", authorId: "author", dmState: "NOT_STARTED" });
     finish = fixtures.finish;
-    pause = vi.fn().mockResolvedValue(undefined);
+    pause = fixtures.pause;
   },
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
@@ -68,6 +69,7 @@ describe("worker Hermes intent handling", () => {
     classify: (message: string) => Promise<unknown>,
     env: Readonly<Record<string, string | undefined>> = enabled,
     chat?: (message: string) => Promise<unknown>,
+    clock?: () => number,
   ) {
     let transactionActive = false;
     const manager = { query: vi.fn().mockResolvedValue([]) };
@@ -87,6 +89,7 @@ describe("worker Hermes intent handling", () => {
       authorization: {} as never,
       get: vi.fn(),
       post: vi.fn(),
+      ...(clock ? { clock } : {}),
       classify: async (message) => {
         expect(transactionActive).toBe(false);
         return await classify(message);
@@ -102,6 +105,31 @@ describe("worker Hermes intent handling", () => {
     });
     return { worker, manager };
   }
+
+  it("polls at most every five seconds and pauses the lease accordingly", async () => {
+    let now = 1_000;
+    const classify = vi.fn().mockResolvedValue("UNKNOWN");
+    const { worker } = setup(classify, enabled, undefined, () => now);
+    await worker.run();
+    expect(fixtures.pause).toHaveBeenLastCalledWith(expect.anything(), 5_000);
+    now += 4_999;
+    await worker.run();
+    expect(classify).toHaveBeenCalledTimes(1);
+    now += 1;
+    await worker.run();
+    expect(classify).toHaveBeenCalledTimes(2);
+  });
+
+  it("honours a longer Mattermost 429 pause", async () => {
+    fixtures.deliver.mockResolvedValue({
+      code: "RATE_LIMITED",
+      httpStatus: 429,
+      retryAfterMs: 60_000,
+    });
+    const { worker } = setup(vi.fn().mockResolvedValue("UNKNOWN"));
+    await worker.run();
+    expect(fixtures.pause).toHaveBeenCalledWith(expect.anything(), 60_000);
+  });
 
   it("answers explicitly general messages only after checking and rechecking authority", async () => {
     fixtures.message = "@awp-bot сколько сантиметров в метре?";

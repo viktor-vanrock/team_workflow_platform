@@ -5,6 +5,34 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it("includes safe classifier model diagnostics from Hermes logs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-model-"));
+  try {
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/hermes-demo ;;
+  *"get pod hermes-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"get pod hermes-demo -o jsonpath={.spec.containers"*) echo hermes ;;
+  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0",
+    );
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("includes only the safe Hermes outcome from worker logs", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-hermes-"));
   try {

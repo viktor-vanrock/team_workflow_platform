@@ -84,7 +84,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("polling with two
         await store.claim(restarted);
         expect(await store.reservePublic(restarted, nextPost)).toBe(false);
         await source.query(
-          "UPDATE dev_mm_poll_inbox SET updated_at=clock_timestamp()-interval '61 seconds' WHERE post_id=$1",
+          "UPDATE dev_mm_poll_inbox SET updated_at=clock_timestamp()-interval '16 seconds' WHERE post_id=$1",
           [postId],
         );
         expect(await store.reservePublic(restarted, nextPost)).toBe(true);

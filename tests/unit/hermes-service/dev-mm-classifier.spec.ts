@@ -75,10 +75,35 @@ it("does not log model failures containing private message or credential data", 
     ).toEqual({ intent: "UNKNOWN" });
     expect(log).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_NETWORK_ERROR httpStatus=0",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
   } finally {
     log.mockRestore();
     error.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it("distinguishes invalid output, unknown and timeout without logging user text", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const request = { message: "secret-message-marker" };
+    await classifyDevMmMessage(request, async () => ({ intent: "MINE", extra: "secret" }));
+    await classifyDevMmMessage(request, async () => ({ intent: "UNKNOWN" }));
+    await classifyDevMmMessage(request, async () => new Promise(() => {}), 5);
+    expect(warn).toHaveBeenCalledWith(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_FORMAT_ERROR httpStatus=0",
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_UNKNOWN httpStatus=0",
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
+  } finally {
     warn.mockRestore();
   }
 });

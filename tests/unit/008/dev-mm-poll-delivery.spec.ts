@@ -81,7 +81,7 @@ describe("dev polling at-most-once delivery", () => {
     expect(await deliverDevMmPoll({ ...input, post })).toEqual({
       code: "RATE_LIMITED",
       httpStatus: 0,
-      retryAfterMs: 15_000,
+      retryAfterMs: 5_000,
     });
     expect(post).toHaveBeenCalledTimes(timeoutIndex + 1);
   });

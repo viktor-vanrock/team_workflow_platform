@@ -1,3 +1,4 @@
+import { modelFailure } from "./failure.ts";
 import type { HermesJsonModel } from "./project-model.ts";
 import { hermesObject } from "./service-contract.ts";
 
@@ -68,10 +69,13 @@ export async function classifyDevMmMessage(
   generalEnabled = false,
 ): Promise<DevMmClassification> {
   const input = parseDevMmClassifierRequest(request);
-  if (!model || !Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 20000)
+  if (!model || !Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 20000) {
+    console.warn("DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_UNAVAILABLE httpStatus=0");
     return { intent: "UNKNOWN" };
+  }
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const result = await Promise.race([
       Promise.resolve().then(() =>
@@ -83,14 +87,29 @@ export async function classifyDevMmMessage(
       ),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           controller.abort();
           reject(new Error("TIMEOUT"));
         }, deadlineMs);
       }),
     ]);
-    const parsed = parseDevMmClassifierResponse(result);
+    let parsed: DevMmClassification;
+    try {
+      parsed = parseDevMmClassifierResponse(result);
+    } catch {
+      console.warn("DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_FORMAT_ERROR httpStatus=0");
+      return { intent: "UNKNOWN" };
+    }
+    if (parsed.intent === "UNKNOWN")
+      console.warn("DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_UNKNOWN httpStatus=0");
+    if (parsed.intent === "GENERAL" && !generalEnabled)
+      console.warn("DEV_MM_HERMES_MODEL stage=CLASSIFIER code=CHAT_DISABLED httpStatus=0");
     return parsed.intent === "GENERAL" && !generalEnabled ? { intent: "UNKNOWN" } : parsed;
-  } catch {
+  } catch (error) {
+    const failure = modelFailure(error, timedOut);
+    console.warn(
+      `DEV_MM_HERMES_MODEL stage=CLASSIFIER code=${failure.reasonCode} httpStatus=${failure.httpStatus ?? 0}`,
+    );
     return { intent: "UNKNOWN" };
   } finally {
     clearTimeout(timer);

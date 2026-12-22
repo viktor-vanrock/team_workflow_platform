@@ -11,6 +11,8 @@ export const devMmPollProviderNamespace = "mattermost.dev.hermes-poll";
 export const devMmPollConnectionId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149201";
 export const devMmPollOperatorPrincipalId = "816449ad-e01d-44da-a2db-2df4622fd45a";
 export const devMmPollOperatorUserId = "ygosncfy1tgczp4fzbgtpp438y";
+export const devMmPollIntervalMs = 5_000;
+export const devMmPollBoundRateSeconds = 15;
 
 export function devMmPollingEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
   return (
