@@ -2,9 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import {
+  answerDevMmChat,
   classifyDevMmMessage,
   hermesBodyLimit,
   type HermesServiceConfig,
+  parseDevMmChatRequest,
   parseDevMmClassifierRequest,
   parseHermesContextRequest,
   parseHermesRequest,
@@ -61,6 +63,7 @@ export function createHermesServer(config: HermesServiceConfig) {
             "/v1/project-dialogue",
             "/v1/project-context",
             ...(config.devMmClassifierEnabled ? ["/v1/dev/mm-classify"] : []),
+            ...(config.devMmChatEnabled ? ["/v1/dev/mm-chat"] : []),
           ].includes(request.url ?? "")
         )
           return send(response, 404, { code: "HERMES_ROUTE_NOT_FOUND" });
@@ -72,6 +75,16 @@ export function createHermesServer(config: HermesServiceConfig) {
         if (Number(request.headers["content-length"] ?? 0) > hermesBodyLimit)
           return send(response, 413, { code: "HERMES_BODY_TOO_LARGE" });
         const diagnostics = request.headers["x-awp-hermes-diagnostics"] === "1";
+        if (request.url === "/v1/dev/mm-chat") {
+          const result = await answerDevMmChat(
+            parseDevMmChatRequest(await body(request)),
+            config.jsonModel,
+            config.modelTimeoutMs,
+          );
+          return result
+            ? send(response, 200, result)
+            : send(response, 503, { code: "HERMES_CHAT_UNAVAILABLE" });
+        }
         if (request.url === "/v1/dev/mm-classify") {
           return send(
             response,

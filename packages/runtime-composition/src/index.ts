@@ -51,6 +51,7 @@ export * from "./gitlab/suite-validation.ts";
 export * from "./gitlab/suite-validation-worker.ts";
 export * from "./hermes/agent-run-worker.ts";
 export * from "./hermes/composition.ts";
+export * from "./hermes/dev-mm-chat.ts";
 export * from "./hermes/dev-mm-classifier.ts";
 export * from "./hermes/evaluation.ts";
 export * from "./hermes/evaluation-policy.ts";
