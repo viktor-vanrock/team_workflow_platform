@@ -1,0 +1,162 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
+import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+
+const fixtures = vi.hoisted(() => ({
+  message: "@awp-bot покажи мои обращения",
+  finish: vi.fn(),
+  deliver: vi.fn(),
+}));
+
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
+  DevMmPollStore: class {
+    acquire = vi.fn().mockResolvedValue({ owner: "owner", fence: "1" });
+    renew = vi.fn().mockResolvedValue(undefined);
+    cleanup = vi.fn().mockResolvedValue(undefined);
+    claim = vi.fn().mockResolvedValue({ postId: "post", authorId: "author", dmState: "NOT_STARTED" });
+    finish = fixtures.finish;
+    pause = vi.fn().mockResolvedValue(undefined);
+  },
+}));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
+  DevMmPollHttp: class {
+    verifyBot = vi.fn().mockResolvedValue(undefined);
+    page = vi.fn();
+  },
+  DevMmPollHttpError: class extends Error {},
+}));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts", () => ({
+  readDevMmPollInput: async () => fixtures.message,
+  readDevMmPollPage: async () => "ACCEPTED",
+}));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts", () => ({
+  deliverDevMmPoll: fixtures.deliver,
+}));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({
+  currentDevMmPollReadAuthority: vi.fn(),
+}));
+
+const enabled = {
+  AWP_ENVIRONMENT: "NON_PROD",
+  AWP_SUPERADMIN_ENVIRONMENT: "dev",
+  AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true",
+};
+const allowed = { state: "ALLOWED" as const, principalId: "principal" };
+
+describe("worker Hermes intent handling", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fixtures.message = "@awp-bot покажи мои обращения";
+    fixtures.deliver.mockResolvedValue({ code: "DELIVERED", httpStatus: 201, retryAfterMs: 0 });
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue(allowed);
+  });
+
+  function setup(classify: (message: string) => Promise<unknown>, env = enabled) {
+    let transactionActive = false;
+    const manager = { query: vi.fn().mockResolvedValue([]) };
+    const source = {
+      transaction: async (callback: (entityManager: typeof manager) => Promise<unknown>) => {
+        transactionActive = true;
+        try {
+          return await callback(manager);
+        } finally {
+          transactionActive = false;
+        }
+      },
+    };
+    const worker = createDevMmPollLoop({
+      source: source as never,
+      env,
+      authorization: {} as never,
+      get: vi.fn(),
+      post: vi.fn(),
+      classify: async (message) => {
+        expect(transactionActive).toBe(false);
+        return await classify(message);
+      },
+    });
+    return { worker, manager };
+  }
+
+  it("classifies after authorization and rechecks rights before reading data", async () => {
+    const classify = vi.fn().mockResolvedValue("MINE");
+    const { worker, manager } = setup(classify);
+    await worker.run();
+    expect(classify).toHaveBeenCalledOnce();
+    expect(currentDevMmPollReadAuthority).toHaveBeenCalledTimes(3);
+    expect(manager.query).toHaveBeenCalledOnce();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toBe("Запросы не найдены.");
+  });
+
+  it.each(["AWP_ENVIRONMENT", "AWP_SUPERADMIN_ENVIRONMENT", "AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED"])(
+    "does not send text when %s is missing", async (flag) => {
+      const classify = vi.fn();
+      const { worker } = setup(classify, { ...enabled, [flag]: "" });
+      await worker.run();
+      expect(classify).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not send existing commands to the model", async () => {
+    fixtures.message = "@awp-bot мои запросы";
+    const classify = vi.fn();
+    await setup(classify).worker.run();
+    expect(classify).not.toHaveBeenCalled();
+  });
+
+  it.each(["UNBOUND", "DENIED"] as const)("does not classify if access is %s", async (state) => {
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state });
+    const classify = vi.fn();
+    await setup(classify).worker.run();
+    expect(classify).not.toHaveBeenCalled();
+  });
+
+  it.each([new Error("offline"), new DOMException("timeout", "TimeoutError")])(
+    "falls back if Hermes fails", async (error) => {
+      const { worker, manager } = setup(vi.fn().mockRejectedValue(error));
+      await worker.run();
+      expect(manager.query).not.toHaveBeenCalled();
+      expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Доступно:");
+    },
+  );
+
+  it("falls back on invalid model output", async () => {
+    const { worker, manager } = setup(vi.fn().mockResolvedValue({ intent: "MINE", extra: true }));
+    await worker.run();
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Доступно:");
+  });
+
+  it("does not read or deliver when rights are revoked during classification", async () => {
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValueOnce(allowed).mockResolvedValue({ state: "DENIED" });
+    const { worker, manager } = setup(vi.fn().mockResolvedValue("MINE"));
+    await worker.run();
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
+  });
+
+  it("does not read or deliver when the binding changes during classification", async () => {
+    vi.mocked(currentDevMmPollReadAuthority)
+      .mockResolvedValueOnce(allowed)
+      .mockResolvedValue({ state: "ALLOWED", principalId: "different" });
+    const { worker, manager } = setup(vi.fn().mockResolvedValue("MINE"));
+    await worker.run();
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
+  });
+
+  it("does not log the message or error contents when classification fails", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      fixtures.message = "@awp-bot secret-message-marker";
+      await setup(vi.fn().mockRejectedValue(new Error("secret-error-marker"))).worker.run();
+      expect(JSON.stringify(log.mock.calls)).not.toContain("secret-message-marker");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("secret-error-marker");
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
