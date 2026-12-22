@@ -15,6 +15,9 @@
     CHART_REF: master
     CHART_REPO: https://gitlab-ci-token:$CI_JOB_TOKEN@git.sberdevices.ru/rndml/devops/helm-template.git
     HELM_TIMEOUT: "15m0s"
+    AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true"
+    AWP_DEV_HERMES_MM_CHAT_ENABLED: "true"
+    AWP_DEV_JIRA_STATUS_REFRESH_ENABLED: "true"
 
 .deploy_prod:
   extends: .kube_deploy

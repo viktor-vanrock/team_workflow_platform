@@ -39,9 +39,10 @@ export async function createDevMmPollRuntime(input: {
   const authorization = new DevMmPollAuthorization(input.env, "worker", mapping);
   if (input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true" && !input.deployment)
     throw new Error("DEV_MM_BINDING_ORIGIN_DENIED");
-  const bindingOrigin = input.deployment && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
-    ? devMmBindingBrowserOrigin(input.env, "worker", input.deployment)
-    : undefined;
+  const bindingOrigin =
+    input.deployment && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+      ? devMmBindingBrowserOrigin(input.env, "worker", input.deployment)
+      : undefined;
   const { document, ref } = devMmPollNetworkPolicy(input.validUntil);
   const verifyPolicy = async () => {
     const published = await input.source.transaction(
@@ -123,31 +124,58 @@ export async function createDevMmPollRuntime(input: {
   };
   const classify = async (message: string) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
-    const publication = await input.source.transaction("REPEATABLE READ", async (manager) =>
-      await new RuntimeConfigurationRepository().current(manager, mapping.use, ref, "NETWORK_POLICY"),
+    const publication = await input.source.transaction(
+      "REPEATABLE READ",
+      async (manager) =>
+        await new RuntimeConfigurationRepository().current(
+          manager,
+          mapping.use,
+          ref,
+          "NETWORK_POLICY",
+        ),
     );
-    if (publication.projectIds.length !== 1 || publication.projectIds[0] !== mapping.use.projectId ||
-        publication.validUntil !== input.validUntil) throw new Error("DEV_MM_HERMES_POLICY_MISSING");
+    if (
+      publication.projectIds.length !== 1 ||
+      publication.projectIds[0] !== mapping.use.projectId ||
+      publication.validUntil !== input.validUntil
+    )
+      throw new Error("DEV_MM_HERMES_POLICY_MISSING");
     const transport = new PinnedNetworkTransport({ ...document, ref }, { devHermesEnv: input.env });
     const token = hermesServiceToken(input.env);
     const response = await transport.fetch("http://hermes:3020/v1/dev/mm-classify", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(23000),
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ message }),
     });
-    return parseDevMmClassifierResponse(await readHermesJson(response)).intent;
+    const classification = parseDevMmClassifierResponse(await readHermesJson(response));
+    return classification.intent === "SEARCH_TASKS" ? classification : classification.intent;
   };
   const chat = async (message: string) => {
     const { document, ref } = devMmHermesChatNetworkPolicy(input.validUntil);
-    const publication = await input.source.transaction("REPEATABLE READ", async (manager) =>
-      await new RuntimeConfigurationRepository().current(manager, mapping.use, ref, "NETWORK_POLICY"),
+    const publication = await input.source.transaction(
+      "REPEATABLE READ",
+      async (manager) =>
+        await new RuntimeConfigurationRepository().current(
+          manager,
+          mapping.use,
+          ref,
+          "NETWORK_POLICY",
+        ),
     );
-    if (publication.projectIds.length !== 1 || publication.projectIds[0] !== mapping.use.projectId ||
-        publication.validUntil !== input.validUntil) throw new Error("DEV_MM_HERMES_POLICY_MISSING");
+    if (
+      publication.projectIds.length !== 1 ||
+      publication.projectIds[0] !== mapping.use.projectId ||
+      publication.validUntil !== input.validUntil
+    )
+      throw new Error("DEV_MM_HERMES_POLICY_MISSING");
     const transport = new PinnedNetworkTransport({ ...document, ref }, { devHermesEnv: input.env });
     const token = hermesServiceToken(input.env);
     const response = await transport.fetch("http://hermes:3020/v1/dev/mm-chat", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(23000),
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ message }),
     });

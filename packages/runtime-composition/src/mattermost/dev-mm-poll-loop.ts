@@ -7,7 +7,12 @@ import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
-import { logDevMmPoll, logDevMmPollLoop } from "./dev-mm-poll-diagnostics.ts";
+import {
+  devMmHermesFailure,
+  logDevMmHermes,
+  logDevMmPoll,
+  logDevMmPollLoop,
+} from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
@@ -101,6 +106,14 @@ export function createDevMmPollLoop(input: {
             expectedPrincipalId = authority.principalId;
             try {
               const classification = await input.classify(message);
+              logDevMmHermes(
+                "CLASSIFIER",
+                classification === "GENERAL"
+                  ? "GENERAL"
+                  : classification === "UNKNOWN"
+                    ? "UNKNOWN"
+                    : "OTHER_INTENT",
+              );
               intent = devMmClassifiedIntent(message, classification);
               if (
                 classification === "GENERAL" &&
@@ -109,14 +122,24 @@ export function createDevMmPollLoop(input: {
               ) {
                 try {
                   chatAnswer = `Ответ Hermes без доступа к Jira и данным задач:\n${parseDevMmChatResponse(await input.chat(message)).answer}`;
-                } catch {
+                  logDevMmHermes("CHAT", "OK");
+                } catch (error) {
+                  logDevMmHermes("CHAT", devMmHermesFailure(error));
                   chatAnswer = undefined;
                 }
+              } else if (classification === "GENERAL") {
+                logDevMmHermes("CHAT", "DISABLED");
               }
-            } catch {
+            } catch (error) {
+              logDevMmHermes("CLASSIFIER", devMmHermesFailure(error));
               intent = { kind: "UNKNOWN" };
             }
           }
+        } else if (
+          intent.kind === "UNKNOWN" &&
+          (input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" || !input.classify)
+        ) {
+          logDevMmHermes("CLASSIFIER", "DISABLED");
         }
         const answer = await input.source.transaction((manager) =>
           answerDevMmPollRequest(

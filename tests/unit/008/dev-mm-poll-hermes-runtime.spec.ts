@@ -11,14 +11,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../packages/runtime-composition/src/pilot/network-policy.ts", () => ({
-  PinnedNetworkTransport: class { fetch = mocks.fetch; },
+  PinnedNetworkTransport: class {
+    fetch = mocks.fetch;
+  },
 }));
 vi.mock("../../../packages/runtime-composition/src/hermes/service-config.ts", () => ({
   hermesServiceToken: mocks.token,
 }));
-vi.mock("../../../packages/runtime-composition/src/security/published-vault-authorization.ts", () => ({
-  PublishedVaultSecretAuthorization: class {},
-}));
+vi.mock(
+  "../../../packages/runtime-composition/src/security/published-vault-authorization.ts",
+  () => ({
+    PublishedVaultSecretAuthorization: class {},
+  }),
+);
 vi.mock("../../../packages/runtime-composition/src/security/vault-http-client.ts", () => ({
   VaultHttpClient: class {},
 }));
@@ -26,9 +31,12 @@ vi.mock("../../../packages/runtime-composition/src/security/vault-secret-resolve
   VaultSecretResolver: class {},
   secretAllowedUseHash: vi.fn(),
 }));
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-authorization.ts", () => ({
-  DevMmPollAuthorization: class {},
-}));
+vi.mock(
+  "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-authorization.ts",
+  () => ({
+    DevMmPollAuthorization: class {},
+  }),
+);
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts", () => ({
   createDevMmPollLoop: mocks.createLoop,
 }));
@@ -50,13 +58,18 @@ beforeEach(() => {
 
 async function classifier() {
   await createDevMmPollRuntime({
-    source: { transaction: async (...args: unknown[]) => await (args.at(-1) as (manager: object) => Promise<unknown>)({}) } as never,
+    source: {
+      transaction: async (...args: unknown[]) =>
+        await (args.at(-1) as (manager: object) => Promise<unknown>)({}),
+    } as never,
     env,
     config: {
-      connectors: [{
-        grant: { binding: { provider: "MATTERMOST" } },
-        credentials: [{ credential: { mapping: { use: { projectId: "project" } } } }],
-      }],
+      connectors: [
+        {
+          grant: { binding: { provider: "MATTERMOST" } },
+          credentials: [{ credential: { mapping: { use: { projectId: "project" } } } }],
+        },
+      ],
       vault: {},
     } as never,
     vaultNetwork: {} as never,
@@ -71,11 +84,26 @@ it("uses the published policy and sends only the message to the exact classifier
   const classify = await classifier();
   expect(await classify("мои обращения")).toBe("MINE");
   expect(mocks.current).toHaveBeenCalledTimes(2);
-  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
-    method: "POST", redirect: "error", body: JSON.stringify({ message: "мои обращения" }),
-    headers: { authorization: "Bearer test-token-not-a-real-secret", "content-type": "application/json" },
-    signal: expect.any(AbortSignal),
-  }));
+  expect(mocks.fetch).toHaveBeenCalledWith(
+    "http://hermes:3020/v1/dev/mm-classify",
+    expect.objectContaining({
+      method: "POST",
+      redirect: "error",
+      body: JSON.stringify({ message: "мои обращения" }),
+      headers: {
+        authorization: "Bearer test-token-not-a-real-secret",
+        "content-type": "application/json",
+      },
+      signal: expect.any(AbortSignal),
+    }),
+  );
+});
+
+it("preserves the validated task search action", async () => {
+  const action = { intent: "SEARCH_TASKS", scope: "PROJECT", statuses: ["NEW", "IN_PROGRESS"] };
+  mocks.fetch.mockResolvedValue(Response.json(action));
+  const classify = await classifier();
+  expect(await classify("покажи новые задачи")).toEqual(action);
 });
 
 it.each([
@@ -112,10 +140,17 @@ it("checks a separate published policy before calling the chat route", async () 
   mocks.fetch.mockResolvedValue(Response.json({ answer: "100 сантиметров" }));
   const chat = mocks.createLoop.mock.calls[0]![0].chat as (message: string) => Promise<unknown>;
   expect(await chat("сколько сантиметров?")).toEqual({ answer: "100 сантиметров" });
-  expect(mocks.current.mock.calls[1]![2]).toMatchObject({ id: "dev-mm-hermes-chat-network", version: 1 });
-  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-chat", expect.objectContaining({
-    method: "POST", body: JSON.stringify({ message: "сколько сантиметров?" }),
-  }));
+  expect(mocks.current.mock.calls[1]![2]).toMatchObject({
+    id: "dev-mm-hermes-chat-network",
+    version: 1,
+  });
+  expect(mocks.fetch).toHaveBeenCalledWith(
+    "http://hermes:3020/v1/dev/mm-chat",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ message: "сколько сантиметров?" }),
+    }),
+  );
   mocks.current.mockResolvedValue({ projectIds: ["other"], validUntil });
   mocks.fetch.mockClear();
   await expect(chat("question")).rejects.toThrow("DEV_MM_HERMES_POLICY_MISSING");

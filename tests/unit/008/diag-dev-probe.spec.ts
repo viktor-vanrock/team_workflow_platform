@@ -5,26 +5,77 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it("includes only the safe Hermes outcome from worker logs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-hermes-"));
+  try {
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"get pod worker-demo -o jsonpath={.spec.containers"*) echo worker ;;
+  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN");
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.each([
   ["", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH state=DISABLED"],
-  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6"],
-  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG"],
-  ["true", "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
-  ["true", "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6 secret=private-data", "DEV_JIRA_SEARCH state=UNAVAILABLE"],
+  [
+    "true",
+    "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6",
+    "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6",
+  ],
+  [
+    "true",
+    "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG",
+    "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG",
+  ],
+  [
+    "true",
+    "DEV_JIRA_SEARCH state=UNAVAILABLE stage=DATABASE_CONFIG secret=private-data",
+    "DEV_JIRA_SEARCH state=UNAVAILABLE",
+  ],
+  [
+    "true",
+    "DEV_JIRA_SEARCH found=1 multiple=0 unconfirmed=6 secret=private-data",
+    "DEV_JIRA_SEARCH state=UNAVAILABLE",
+  ],
 ])("requires explicit opt-in and filters Jira search output", (flag, result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-search-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"exec -i worker-demo"*) printf '%s\\n' "$SEARCH_RESULT" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, AWP_DIAG_JIRA_SEARCH: flag, SEARCH_RESULT: result },
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        AWP_DIAG_JIRA_SEARCH: flag,
+        SEARCH_RESULT: result,
+      },
     });
     expect(output).toContain(expected);
     expect(output).not.toContain("private-data");
@@ -35,7 +86,9 @@ esac
 
 it("uses the published deployment secret policy in the Jira search preflight", () => {
   const script = readFileSync("tools/deploy/diag-dev.sh", "utf8");
-  expect(script).toContain("new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef,");
+  expect(script).toContain(
+    "new PublishedVaultSecretAuthorization(source, deployment.secretResolverPolicyRef,",
+  );
   expect(script).not.toContain("new PublishedVaultSecretAuthorization(source, config.policyRef,");
 });
 
@@ -43,19 +96,26 @@ it.each([
   ["DEV_WORKER_HERMES dns=OK tcp=OK", "DEV_WORKER_HERMES dns=OK tcp=OK"],
   ["DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED", "DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED"],
   ["DEV_WORKER_HERMES dns=OK tcp=TIMEOUT", "DEV_WORKER_HERMES dns=OK tcp=TIMEOUT"],
-  ["DEV_WORKER_HERMES dns=OK tcp=OK secret=private-data", "DEV_WORKER_HERMES state=EXEC_UNAVAILABLE"],
+  [
+    "DEV_WORKER_HERMES dns=OK tcp=OK secret=private-data",
+    "DEV_WORKER_HERMES state=EXEC_UNAVAILABLE",
+  ],
   ["private-data", "DEV_WORKER_HERMES state=EXEC_UNAVAILABLE"],
 ])("limits worker Hermes diagnostics to safe statuses", (result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"exec worker-demo -c worker -- node -e"*) printf '%s\\n' "$HERMES_PROBE" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, HERMES_PROBE: result },
@@ -68,22 +128,41 @@ esac
 });
 
 it.each([
-  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4", "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4"],
-  ["DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT", "DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT"],
-  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.999", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
-  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3 secret=private-data", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
-  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3\nprivate-data", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
+  [
+    "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4",
+    "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4",
+  ],
+  [
+    "DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT",
+    "DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT",
+  ],
+  [
+    "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.999",
+    "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE",
+  ],
+  [
+    "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3 secret=private-data",
+    "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE",
+  ],
+  [
+    "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3\nprivate-data",
+    "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE",
+  ],
 ])("filters Hermes DNS addresses and rejects extra output", (result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-addresses-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"DEV_WORKER_HERMES_ADDRESSES"*) printf '%s\\n' "$ADDRESS_PROBE" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, ADDRESS_PROBE: result },
@@ -104,14 +183,18 @@ it.each([
 ])("limits TLS probe output to safe statuses", (result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-tls-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"DEV_WORKER_HERMES_TLS"*) printf '%s\\n' "$TLS_PROBE" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TLS_PROBE: result },
@@ -132,19 +215,25 @@ it.each([
 ])("summarizes mesh sidecar indicators without listing container names", (containers, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-mesh-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers[*].name}"*) printf '%s\\n' "$CONTAINERS" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, CONTAINERS: containers },
     });
     expect(output).toContain(`DEV_HERMES_MESH pod=WORKER sidecar=${expected}`);
-    expect(output.split("=== Mesh sidecar indicators ===")[1]?.split("=== Exec permissions ===")[0]).not.toContain("private-data");
+    expect(
+      output.split("=== Mesh sidecar indicators ===")[1]?.split("=== Exec permissions ===")[0],
+    ).not.toContain("private-data");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -154,23 +243,40 @@ it.each([
   ["", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=DISABLED"],
   ["true", "DEV_WORKER_HERMES_VAULT state=ALLOWED", "DEV_WORKER_HERMES_VAULT state=ALLOWED"],
   ["true", "DEV_WORKER_HERMES_VAULT state=DENIED", "DEV_WORKER_HERMES_VAULT state=DENIED"],
-  ["true", "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE", "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE"],
-  ["true", "DEV_WORKER_HERMES_VAULT state=ALLOWED private-data", "DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE"],
+  [
+    "true",
+    "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE",
+    "DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE",
+  ],
+  [
+    "true",
+    "DEV_WORKER_HERMES_VAULT state=ALLOWED private-data",
+    "DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE",
+  ],
   ["true", "private-data", "DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE"],
 ])("requires opt-in and restricts Vault capability diagnostic output", (flag, result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-vault-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"exec -i worker-demo -c worker -- node -e"*) printf '%s\\n' "$VAULT_PROBE" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, AWP_DIAG_HERMES_VAULT: flag, VAULT_PROBE: result },
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        AWP_DIAG_HERMES_VAULT: flag,
+        VAULT_PROBE: result,
+      },
     });
     expect(output).toContain(expected);
     expect(output).not.toContain("private-data");
@@ -182,20 +288,30 @@ esac
 it.each([
   ["DEV_JIRA_SEARCH_PREFLIGHT code=OK", "DEV_JIRA_SEARCH_PREFLIGHT code=OK"],
   ["DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=POLICY_DENIED"],
-  ["DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED", "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED"],
-  ["DEV_JIRA_SEARCH_PREFLIGHT code=OK token=private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
+  [
+    "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED",
+    "DEV_JIRA_SEARCH_PREFLIGHT code=SECRET_POLICY_DENIED",
+  ],
+  [
+    "DEV_JIRA_SEARCH_PREFLIGHT code=OK token=private-data",
+    "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE",
+  ],
   ["private-data", "DEV_JIRA_SEARCH_PREFLIGHT code=UNAVAILABLE"],
 ])("only publishes safe Jira search preflight codes", (result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-preflight-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"DEV_JIRA_SEARCH_PREFLIGHT"*) printf '%s\\n' "$PREFLIGHT_RESULT" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, PREFLIGHT_RESULT: result },
@@ -208,20 +324,30 @@ esac
 });
 
 it.each([
-  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1", true],
-  ["DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1 secret=private-data", false],
+  [
+    "DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1",
+    true,
+  ],
+  [
+    "DEV_JIRA_QUEUE queued=8 queued_due=3 queued_no_effect=4 queued_command_marked=1 queued_jira_marked=2 queued_ambiguous=1 secret=private-data",
+    false,
+  ],
   ["database error private-data", false],
 ])("restricts Jira queue diagnostics to aggregate counts", (result, valid) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-queue-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/workspace-demo ;;
   *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_QUEUE" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_QUEUE: result },
@@ -234,20 +360,30 @@ esac
 });
 
 it.each([
-  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2", true],
-  ["DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2 secret=private-data", false],
+  [
+    "DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2",
+    true,
+  ],
+  [
+    "DEV_JIRA_RECOVERY dispatched=4 dispatched_no_effect=2 dispatched_invocation_marked=1 ambiguous=7 manual_review=1 ambiguous_external_id=2 secret=private-data",
+    false,
+  ],
   ["query failed private-data", false],
 ])("restricts Jira recovery diagnostics to aggregate counts", (result, valid) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-jira-summary-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/workspace-demo ;;
   *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"DEV_JIRA_RECOVERY"*) printf '%s\\n' "$JIRA_SUMMARY" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, JIRA_SUMMARY: result },
@@ -260,21 +396,34 @@ esac
 });
 
 it.each([
-  ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT", "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT"],
-  ["DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT", "DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT"],
-  ["DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT secret=private-data", "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"],
+  [
+    "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT",
+    "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT",
+  ],
+  [
+    "DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT",
+    "DEV_WORKSPACE_SCHEMA core=260 bindingCode=ABSENT",
+  ],
+  [
+    "DEV_WORKSPACE_SCHEMA core=265 bindingCode=PRESENT secret=private-data",
+    "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE",
+  ],
   ["connection failed private-data", "DEV_WORKSPACE_SCHEMA state=UNAVAILABLE"],
 ])("prints only safe schema diagnostics for %s", (result, expected) => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-schema-"));
   try {
-    writeFileSync(join(directory, "oc"), `#!/bin/sh
+    writeFileSync(
+      join(directory, "oc"),
+      `#!/bin/sh
 case "$*" in
   *"get pods -o name"*) echo pod/workspace-demo ;;
   *"get pod workspace-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"auth can-i"*) echo yes ;;
   *"exec workspace-demo -- node --import tsx -e"*) printf '%s\\n' "$SCHEMA_RESULT" ;;
 esac
-`, { mode: 0o755 });
+`,
+      { mode: 0o755 },
+    );
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, SCHEMA_RESULT: result },

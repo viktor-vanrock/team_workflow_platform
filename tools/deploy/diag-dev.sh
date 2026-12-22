@@ -131,6 +131,8 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {

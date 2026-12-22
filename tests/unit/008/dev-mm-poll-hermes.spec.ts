@@ -201,6 +201,22 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.deliver.mock.calls[0]![0].text).toBe("Запросы не найдены.");
   });
 
+  it("executes a selected task search privately", async () => {
+    fixtures.message = "@awp-bot покажи список задач которые в работе или новые";
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue({
+        intent: "SEARCH_TASKS",
+        scope: "PROJECT",
+        statuses: ["NEW", "IN_PROGRESS"],
+      }),
+    );
+    await worker.run();
+    expect(manager.query).toHaveBeenCalledOnce();
+    expect(manager.query.mock.calls[0]![0]).toContain("ANY($3::text[])");
+    expect(fixtures.deliver).toHaveBeenCalledOnce();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
   it.each([
     "AWP_ENVIRONMENT",
     "AWP_SUPERADMIN_ENVIRONMENT",
@@ -272,6 +288,25 @@ describe("worker Hermes intent handling", () => {
       await setup(vi.fn().mockRejectedValue(new Error("secret-error-marker"))).worker.run();
       expect(JSON.stringify(log.mock.calls)).not.toContain("secret-message-marker");
       expect(JSON.stringify(log.mock.calls)).not.toContain("secret-error-marker");
+      expect(log).toHaveBeenCalledWith("DEV_MM_HERMES stage=CLASSIFIER code=FAILED");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("logs safe classifier and chat outcomes without exposing failures", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      fixtures.message = "@awp-bot сколько сантиметров в метре?";
+      await setup(
+        vi.fn().mockResolvedValue("GENERAL"),
+        { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+        vi.fn().mockRejectedValue(new Error("secret-chat-error")),
+      ).worker.run();
+      expect(log).toHaveBeenCalledWith("DEV_MM_HERMES stage=CLASSIFIER code=GENERAL");
+      expect(log).toHaveBeenCalledWith("DEV_MM_HERMES stage=CHAT code=FAILED");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("secret-chat-error");
+      expect(JSON.stringify(log.mock.calls)).not.toContain(fixtures.message);
     } finally {
       log.mockRestore();
     }

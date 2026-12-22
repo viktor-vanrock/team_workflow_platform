@@ -29,3 +29,37 @@ export function logDevMmPoll(state: DevMmPollState, code: DevMmPollCode, status:
 export function logDevMmPollLoop(state: DevMmPollLoopState, code: DevMmPollLoopCode): void {
   console.log(`DEV_MM_POLL_LOOP state=${state} code=${code}`);
 }
+
+export function logDevMmHermes(
+  stage: "CLASSIFIER" | "CHAT",
+  code:
+    | "DISABLED"
+    | "GENERAL"
+    | "UNKNOWN"
+    | "OTHER_INTENT"
+    | "OK"
+    | "TIMEOUT"
+    | "POLICY_MISSING"
+    | "RESPONSE_INVALID"
+    | "FAILED",
+): void {
+  console.log(`DEV_MM_HERMES stage=${stage} code=${code}`);
+}
+
+export function devMmHermesFailure(
+  error: unknown,
+): "TIMEOUT" | "POLICY_MISSING" | "RESPONSE_INVALID" | "FAILED" {
+  if (!(error instanceof Error)) return "FAILED";
+  if (error.name === "TimeoutError" || error.name === "AbortError") return "TIMEOUT";
+  if (error.message === "DEV_MM_HERMES_POLICY_MISSING") return "POLICY_MISSING";
+  if (
+    [
+      "HERMES_RESPONSE_INVALID",
+      "HERMES_CONTRACT_INVALID",
+      "DEV_MM_CLASSIFIER_INVALID",
+      "DEV_MM_CHAT_INVALID",
+    ].includes(error.message)
+  )
+    return "RESPONSE_INVALID";
+  return "FAILED";
+}

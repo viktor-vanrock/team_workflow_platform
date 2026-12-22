@@ -1,5 +1,9 @@
 import type { EntityManager } from "typeorm";
 
+import {
+  type DevMmSearchStatus,
+  parseDevMmClassifierResponse,
+} from "../hermes/dev-mm-classifier.ts";
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 
@@ -7,6 +11,11 @@ export type DevMmPollIntent =
   | { readonly kind: "MINE" }
   | { readonly kind: "STATUS"; readonly key: string }
   | { readonly kind: "ASSIGNEE" }
+  | {
+      readonly kind: "SEARCH_TASKS";
+      readonly scope: "MINE" | "PROJECT";
+      readonly statuses: readonly DevMmSearchStatus[];
+    }
   | { readonly kind: "UNKNOWN" };
 
 export function parseDevMmPollRequest(message: string): DevMmPollIntent {
@@ -23,14 +32,27 @@ export function parseDevMmPollRequest(message: string): DevMmPollIntent {
 }
 
 export function devMmClassifiedIntent(message: string, value: unknown): DevMmPollIntent {
+  if (value && typeof value === "object") {
+    try {
+      const action = parseDevMmClassifierResponse(value);
+      if (action.intent === "SEARCH_TASKS") {
+        if (
+          /назначен|исполнител|assigned|assignee/iu.test(message) ||
+          (action.scope === "PROJECT" && /\b(?:my|mine)\b|мо[ийеяихю]/iu.test(message))
+        )
+          return { kind: "UNKNOWN" };
+        return { kind: "SEARCH_TASKS", scope: action.scope, statuses: action.statuses };
+      }
+    } catch {
+      return { kind: "UNKNOWN" };
+    }
+  }
   if (value === "MINE" || value === "ASSIGNEE") return { kind: value };
   if (value !== "STATUS") return { kind: "UNKNOWN" };
   const keys = message.match(
     /(?<![a-z0-9_])(?:[a-z][a-z0-9_]{0,31}-[1-9][0-9]{0,15}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?![a-z0-9_-])/giu,
   );
-  return keys?.length === 1
-    ? { kind: "STATUS", key: keys[0]!.toUpperCase() }
-    : { kind: "UNKNOWN" };
+  return keys?.length === 1 ? { kind: "STATUS", key: keys[0]!.toUpperCase() } : { kind: "UNKNOWN" };
 }
 
 type Row = {
@@ -78,12 +100,19 @@ export async function answerDevMmPollRequest(
   const values = [
     devQaWorkspaceId,
     devQaProjectId,
-    intent.kind === "MINE" ? authority.principalId : intent.key,
+    intent.kind === "SEARCH_TASKS"
+      ? intent.statuses
+      : intent.kind === "MINE"
+        ? authority.principalId
+        : intent.key,
+    ...(intent.kind === "SEARCH_TASKS" && intent.scope === "MINE" ? [authority.principalId] : []),
   ];
   const filter =
-    intent.kind === "MINE"
-      ? "w.created_by=$3"
-      : "(w.id::text=lower($3) OR upper(b.current_external_display_key)=upper($3))";
+    intent.kind === "SEARCH_TASKS"
+      ? `COALESCE(w.normalized_status,w.state)=ANY($3::text[])${intent.scope === "MINE" ? " AND w.created_by=$4" : ""}`
+      : intent.kind === "MINE"
+        ? "w.created_by=$3"
+        : "(w.id::text=lower($3) OR upper(b.current_external_display_key)=upper($3))";
   const rows = (await manager.query(
     `SELECT w.id::text,b.current_external_display_key AS external_key,w.title,w.normalized_status,w.state,w.classification_key
      FROM work_items w LEFT JOIN operational_bindings b ON (b.workspace_id,b.project_id,b.work_item_id)=(w.workspace_id,w.project_id,w.id)

@@ -7,6 +7,18 @@ const worker = readFileSync("envs/dev/worker.yaml", "utf8");
 const ci = readFileSync(".deploy.yml", "utf8");
 
 describe("dev worker deployment configuration", () => {
+  it("defaults all three capabilities on only for dev deployment jobs", () => {
+    const devDefaults = ci.split(".deploy_dev:")[1]?.split(".deploy_prod:")[0];
+    const prodDefaults = ci.split(".deploy_prod:")[1]?.split("diag_dev:")[0];
+    for (const flag of [
+      "AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED",
+      "AWP_DEV_HERMES_MM_CHAT_ENABLED",
+      "AWP_DEV_JIRA_STATUS_REFRESH_ENABLED",
+    ]) {
+      expect(devDefaults).toContain(`${flag}: "true"`);
+      expect(prodDefaults).not.toContain(flag);
+    }
+  });
   it("keeps Jira status refresh opt-in and confined to the dev worker", () => {
     const flag = "AWP_DEV_JIRA_STATUS_REFRESH_ENABLED";
     const values = parse(worker) as { configMap: { config: Record<string, string> } };
