@@ -123,13 +123,16 @@ export class PinnedNetworkTransport {
         (policy.mode === "DEV_HERMES" &&
           (options.devHermesEnv?.AWP_ENVIRONMENT !== "NON_PROD" ||
             options.devHermesEnv?.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
-            options.devHermesEnv?.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" ||
+            (policy.endpoints[0]?.routes[0]?.path === "/v1/dev/mm-classify"
+              ? options.devHermesEnv?.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true"
+              : policy.endpoints[0]?.routes[0]?.path === "/v1/dev/mm-chat"
+                ? options.devHermesEnv?.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true"
+                : true) ||
             policy.endpoints.length !== 1 ||
             policy.endpoints[0]?.origin !== "http://hermes:3020" ||
             policy.endpoints[0]?.addressRanges.length !== 1 ||
             policy.endpoints[0]?.addressRanges[0] !== "10.203.158.199/32" ||
             policy.endpoints[0]?.routes.length !== 1 ||
-            policy.endpoints[0]?.routes[0]?.path !== "/v1/dev/mm-classify" ||
             policy.endpoints[0]?.routes[0]?.match !== "EXACT" ||
             policy.endpoints[0]?.routes[0]?.methods.length !== 1 ||
             policy.endpoints[0]?.routes[0]?.methods[0] !== "POST" ||

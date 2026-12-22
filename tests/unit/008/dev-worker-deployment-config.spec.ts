@@ -7,6 +7,21 @@ const worker = readFileSync("envs/dev/worker.yaml", "utf8");
 const ci = readFileSync(".deploy.yml", "utf8");
 
 describe("dev worker deployment configuration", () => {
+  it("keeps general chat opt-in across the dev releases and bootstrap", () => {
+    const flag = "AWP_DEV_HERMES_MM_CHAT_ENABLED";
+    for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml", "envs/dev/hermes.yaml"]) {
+      const values = parse(readFileSync(path, "utf8")) as { configMap: { config: Record<string, string> } };
+      expect(values.configMap.config[flag]).toBeUndefined();
+    }
+    for (const [section, end] of [
+      ["deploy_dev_hermes:", "deploy_dev_workspace:"],
+      ["deploy_dev_worker:", "deploy_dev_qa_api:"],
+      ["deploy_dev_qa_api:", "deploy_prod_hermes:"],
+    ]) {
+      expect(ci.split(section!)[1]?.split(end!)[0]).toContain(`configMap.config.${flag}=true`);
+    }
+    expect(readFileSync("tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", "utf8")).toContain(`- name: ${flag}`);
+  });
   it("injects only the database value and enables DB config under the dev flags", () => {
     const values = parse(worker) as {
       replicaCount: number;

@@ -93,6 +93,7 @@ export function createHermesServer(config: HermesServiceConfig) {
               parseDevMmClassifierRequest(await body(request)),
               config.jsonModel,
               config.modelTimeoutMs,
+              config.devMmChatEnabled,
             ),
           );
         }

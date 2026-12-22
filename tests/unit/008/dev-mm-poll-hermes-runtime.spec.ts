@@ -106,3 +106,18 @@ it("propagates a transport timeout for the worker fallback", async () => {
   const classify = await classifier();
   await expect(classify("message")).rejects.toMatchObject({ name: "TimeoutError" });
 });
+
+it("checks a separate published policy before calling the chat route", async () => {
+  await classifier();
+  mocks.fetch.mockResolvedValue(Response.json({ answer: "100 сантиметров" }));
+  const chat = mocks.createLoop.mock.calls[0]![0].chat as (message: string) => Promise<unknown>;
+  expect(await chat("сколько сантиметров?")).toEqual({ answer: "100 сантиметров" });
+  expect(mocks.current.mock.calls[1]![2]).toMatchObject({ id: "dev-mm-hermes-chat-network", version: 1 });
+  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-chat", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ message: "сколько сантиметров?" }),
+  }));
+  mocks.current.mockResolvedValue({ projectIds: ["other"], validUntil });
+  mocks.fetch.mockClear();
+  await expect(chat("question")).rejects.toThrow("DEV_MM_HERMES_POLICY_MISSING");
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});

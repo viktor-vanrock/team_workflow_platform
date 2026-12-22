@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
+import { parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
@@ -27,6 +28,7 @@ export function createDevMmPollLoop(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
   classify?: (message: string) => Promise<unknown>;
+  chat?: (message: string) => Promise<unknown>;
   clock?: () => number;
 }) {
   if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
@@ -80,6 +82,7 @@ export function createDevMmPollLoop(input: {
         }
         let intent = parseDevMmPollRequest(message);
         let expectedPrincipalId: string | undefined;
+        let chatAnswer: string | undefined;
         if (
           intent.kind === "UNKNOWN" &&
           message.length <= 2000 &&
@@ -95,7 +98,19 @@ export function createDevMmPollLoop(input: {
           if (authority.state === "ALLOWED") {
             expectedPrincipalId = authority.principalId;
             try {
-              intent = devMmClassifiedIntent(message, await input.classify(message));
+              const classification = await input.classify(message);
+              intent = devMmClassifiedIntent(message, classification);
+              if (
+                classification === "GENERAL" &&
+                input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
+                input.chat
+              ) {
+                try {
+                  chatAnswer = `Ответ Hermes без доступа к Jira и данным задач:\n${parseDevMmChatResponse(await input.chat(message)).answer}`;
+                } catch {
+                  chatAnswer = undefined;
+                }
+              }
             } catch {
               intent = { kind: "UNKNOWN" };
             }
@@ -117,7 +132,7 @@ export function createDevMmPollLoop(input: {
           authorId: item.authorId,
           text:
             answer.state !== "UNBOUND"
-              ? answer.text!
+              ? chatAnswer ?? answer.text!
               : input.bindingOrigin && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
                 ? async () => {
                     const credentials = await issueDevMmBindingChallenge(

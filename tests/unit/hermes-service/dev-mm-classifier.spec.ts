@@ -28,6 +28,12 @@ it("falls back safely for unavailable, invalid, injected, or timed out model out
   expect(await classifyDevMmMessage(request)).toEqual({ intent: "UNKNOWN" });
 });
 
+it("only enables general classification with the separate chat capability", async () => {
+  const model = async () => ({ intent: "GENERAL" });
+  expect(await classifyDevMmMessage({ message: "Сколько сантиметров в метре?" }, model)).toEqual({ intent: "UNKNOWN" });
+  expect(await classifyDevMmMessage({ message: "Сколько сантиметров в метре?" }, model, 2000, true)).toEqual({ intent: "GENERAL" });
+});
+
 it("does not log model failures containing private message or credential data", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const error = vi.spyOn(console, "error").mockImplementation(() => {});

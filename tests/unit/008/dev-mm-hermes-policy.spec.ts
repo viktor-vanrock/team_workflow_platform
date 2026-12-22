@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { devMmHermesNetworkPolicy } from "../../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
+import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "../../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 
 const enabled = {
@@ -33,4 +33,16 @@ describe("dev Hermes network policy", () => {
     expect(() => new PinnedNetworkTransport({ ...altered, ref }, { devHermesEnv: enabled }))
       .toThrow("NETWORK_POLICY_INVALID");
   });
+});
+
+it("requires the independent chat flag and permits only its exact route", async () => {
+  const { document, ref } = devMmHermesChatNetworkPolicy(new Date(Date.now() + 60_000).toISOString());
+  expect(() => new PinnedNetworkTransport({ ...document, ref }, { devHermesEnv: enabled })).toThrow();
+  const transport = new PinnedNetworkTransport({ ...document, ref }, {
+    devHermesEnv: { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+    resolve: async () => ["10.203.158.199"],
+  });
+  expect(await transport.authorizeEndpoint("http://hermes:3020/v1/dev/mm-chat", "POST")).toBe(true);
+  expect(await transport.authorizeEndpoint("http://hermes:3020/v1/dev/mm-classify", "POST")).toBe(false);
+  expect(await transport.authorizeEndpoint("http://hermes:3020/v1/dev/mm-chat?other=1", "POST")).toBe(false);
 });

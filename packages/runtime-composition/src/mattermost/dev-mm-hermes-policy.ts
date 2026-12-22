@@ -15,3 +15,15 @@ export function devMmHermesNetworkPolicy(validUntil: string) {
   };
   return { document, ref: { id: "dev-mm-hermes-network", version: 1, contentHash: pilotContentHash(document) as `sha256:${string}` } };
 }
+
+export function devMmHermesChatNetworkPolicy(validUntil: string) {
+  const classifier = devMmHermesNetworkPolicy(validUntil).document;
+  const document = {
+    ...classifier,
+    endpoints: [{
+      ...classifier.endpoints[0]!,
+      routes: [{ path: "/v1/dev/mm-chat", match: "EXACT" as const, methods: ["POST"], queryKeys: [] }],
+    }],
+  };
+  return { document, ref: { id: "dev-mm-hermes-chat-network", version: 1, contentHash: pilotContentHash(document) as `sha256:${string}` } };
+}

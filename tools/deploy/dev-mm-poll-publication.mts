@@ -4,7 +4,7 @@ import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
-import { devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
+import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import {
   devMmPollingEnabled,
   devMmPollNetworkPolicy,
@@ -56,8 +56,10 @@ export async function publishDevMmPoll(source: DataSource, env: NodeJS.ProcessEn
     )) as { current_version: number; current_hash: `sha256:${string}` }[];
     if (bindingHeads.length !== 1) throw new Error("DEV_MM_POLL_CONNECTION_REQUIRED");
     const repository = new RuntimeConfigurationRepository();
-    if (env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") {
-      const hermes = devMmHermesNetworkPolicy(validUntil);
+    for (const hermes of [
+      ...(env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" ? [devMmHermesNetworkPolicy(validUntil)] : []),
+      ...(env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" ? [devMmHermesChatNetworkPolicy(validUntil)] : []),
+    ]) {
       const existing = (await manager.query(
         "SELECT current_version,current_hash,state,kind FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
         [scope.workspaceId, hermes.ref.id],
