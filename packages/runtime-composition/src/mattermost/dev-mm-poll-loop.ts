@@ -9,7 +9,12 @@ import { deliverDevMmPoll } from "./dev-mm-poll-delivery.ts";
 import { logDevMmPoll, logDevMmPollLoop } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
-import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
+import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import {
+  answerDevMmPollRequest,
+  devMmClassifiedIntent,
+  parseDevMmPollRequest,
+} from "./dev-mm-poll-requests.ts";
 import { DevMmPollStore } from "./dev-mm-poll-store.ts";
 
 const unboundMessage = "Привязка вашего аккаунта не настроена. Обратитесь к администратору AWP.";
@@ -21,6 +26,7 @@ export function createDevMmPollLoop(input: {
   get: (path: string) => Promise<Response>;
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
+  classify?: (message: string) => Promise<unknown>;
   clock?: () => number;
 }) {
   if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
@@ -72,8 +78,31 @@ export function createDevMmPollLoop(input: {
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
           return;
         }
+        let intent = parseDevMmPollRequest(message);
+        let expectedPrincipalId: string | undefined;
+        if (
+          intent.kind === "UNKNOWN" &&
+          message.length <= 2000 &&
+          message.trim() &&
+          input.env.AWP_ENVIRONMENT === "NON_PROD" &&
+          input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" &&
+          input.classify
+        ) {
+          const authority = await input.source.transaction((manager) =>
+            currentDevMmPollReadAuthority(manager, input.env, item.authorId),
+          );
+          if (authority.state === "ALLOWED") {
+            expectedPrincipalId = authority.principalId;
+            try {
+              intent = devMmClassifiedIntent(message, await input.classify(message));
+            } catch {
+              intent = { kind: "UNKNOWN" };
+            }
+          }
+        }
         const answer = await input.source.transaction((manager) =>
-          answerDevMmPollRequest(manager, input.env, item.authorId, message),
+          answerDevMmPollRequest(manager, input.env, item.authorId, message, intent, expectedPrincipalId),
         );
         if (answer.state === "DENIED") {
           await store.finish(lease, item.postId, "DENIED");

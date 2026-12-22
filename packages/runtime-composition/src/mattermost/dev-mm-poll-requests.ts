@@ -3,13 +3,13 @@ import type { EntityManager } from "typeorm";
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 
-type Intent =
+export type DevMmPollIntent =
   | { readonly kind: "MINE" }
   | { readonly kind: "STATUS"; readonly key: string }
   | { readonly kind: "ASSIGNEE" }
   | { readonly kind: "UNKNOWN" };
 
-export function parseDevMmPollRequest(message: string): Intent {
+export function parseDevMmPollRequest(message: string): DevMmPollIntent {
   if (message.length > 65_536) return { kind: "UNKNOWN" };
   const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
   if (/^мои\s+запросы[?.!]*$/iu.test(text)) return { kind: "MINE" };
@@ -20,6 +20,17 @@ export function parseDevMmPollRequest(message: string): Intent {
   if (status) return { kind: "STATUS", key: status[1]!.toUpperCase() };
   if (/сколько/iu.test(text) && /задач/iu.test(text)) return { kind: "ASSIGNEE" };
   return { kind: "UNKNOWN" };
+}
+
+export function devMmClassifiedIntent(message: string, value: unknown): DevMmPollIntent {
+  if (value === "MINE" || value === "ASSIGNEE") return { kind: value };
+  if (value !== "STATUS") return { kind: "UNKNOWN" };
+  const keys = message.match(
+    /(?<![a-z0-9_])(?:[a-z][a-z0-9_]{0,31}-[1-9][0-9]{0,15}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?![a-z0-9_-])/giu,
+  );
+  return keys?.length === 1
+    ? { kind: "STATUS", key: keys[0]!.toUpperCase() }
+    : { kind: "UNKNOWN" };
 }
 
 type Row = {
@@ -44,10 +55,14 @@ export async function answerDevMmPollRequest(
   env: Readonly<Record<string, string | undefined>>,
   externalUserId: string,
   message: string,
+  classifiedIntent?: DevMmPollIntent,
+  expectedPrincipalId?: string,
 ): Promise<{ readonly state: "UNBOUND" | "DENIED" | "ANSWER"; readonly text?: string }> {
   const authority = await currentDevMmPollReadAuthority(manager, env, externalUserId);
   if (authority.state !== "ALLOWED") return { state: authority.state };
-  const intent = parseDevMmPollRequest(message);
+  if (expectedPrincipalId && authority.principalId !== expectedPrincipalId)
+    return { state: "DENIED" };
+  const intent = classifiedIntent ?? parseDevMmPollRequest(message);
   if (intent.kind === "ASSIGNEE") return { state: "ANSWER", text: "данных об исполнителе нет" };
   if (intent.kind === "UNKNOWN")
     return {

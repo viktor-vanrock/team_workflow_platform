@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 import {
   answerDevMmPollRequest,
+  devMmClassifiedIntent,
   parseDevMmPollRequest,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 
@@ -23,6 +24,30 @@ it("recognizes bounded read-only requests without extracting an assignee", () =>
   expect(parseDevMmPollRequest("@awp-bot создать задачу")).toEqual({ kind: "UNKNOWN" });
   expect(parseDevMmPollRequest("статус QA-1; DROP TABLE work_items")).toEqual({ kind: "UNKNOWN" });
   expect(parseDevMmPollRequest("x".repeat(65_537))).toEqual({ kind: "UNKNOWN" });
+});
+
+it("accepts only bounded model intents and extracts an unambiguous status key locally", () => {
+  expect(devMmClassifiedIntent("покажи мои обращения", "MINE")).toEqual({ kind: "MINE" });
+  expect(devMmClassifiedIntent("какой статус QA-123?", "STATUS")).toEqual({
+    kind: "STATUS",
+    key: "QA-123",
+  });
+  expect(devMmClassifiedIntent("QA-123 или QA-124", "STATUS")).toEqual({ kind: "UNKNOWN" });
+  expect(devMmClassifiedIntent("статус неизвестен", "STATUS")).toEqual({ kind: "UNKNOWN" });
+  expect(devMmClassifiedIntent("покажи", { intent: "MINE", extra: true })).toEqual({
+    kind: "UNKNOWN",
+  });
+});
+
+it("denies a changed binding after classification", async () => {
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValue({ state: "ALLOWED", principalId: "different" });
+  const manager = { query: vi.fn() };
+  expect(
+    await answerDevMmPollRequest(manager as never, {}, "user", "мои запросы", { kind: "MINE" }, "original"),
+  ).toEqual({ state: "DENIED" });
+  expect(manager.query).not.toHaveBeenCalled();
 });
 
 it.each(["@awp-bot мои запросы", "@awp-bot статус QA-123"])(
