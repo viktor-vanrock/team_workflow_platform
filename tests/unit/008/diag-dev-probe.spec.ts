@@ -68,6 +68,34 @@ esac
 });
 
 it.each([
+  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4", "DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3,10.1.2.4"],
+  ["DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT", "DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT"],
+  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.999", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
+  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3 secret=private-data", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
+  ["DEV_WORKER_HERMES_ADDRESSES ipv4=10.1.2.3\nprivate-data", "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"],
+])("filters Hermes DNS addresses and rejects extra output", (result, expected) => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-addresses-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"auth can-i"*) echo yes ;;
+  *"DEV_WORKER_HERMES_ADDRESSES"*) printf '%s\\n' "$ADDRESS_PROBE" ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, ADDRESS_PROBE: result },
+    });
+    expect(output).toContain(expected);
+    expect(output).not.toContain("private-data");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.each([
   ["DEV_WORKER_HERMES_TLS state=OK", "DEV_WORKER_HERMES_TLS state=OK"],
   ["DEV_WORKER_HERMES_TLS state=FAILED", "DEV_WORKER_HERMES_TLS state=FAILED"],
   ["DEV_WORKER_HERMES_TLS state=TIMEOUT", "DEV_WORKER_HERMES_TLS state=TIMEOUT"],

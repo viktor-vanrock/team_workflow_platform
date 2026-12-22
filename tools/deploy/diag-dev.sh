@@ -309,6 +309,7 @@ echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
   echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE'
   echo 'DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE'
   echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE'
   exit 0
@@ -345,6 +346,37 @@ dns.lookup("hermes", (error, address) => {
   esac
 else
   echo 'DEV_WORKER_HERMES state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker Hermes DNS addresses ==='
+if [ -n "$worker_pod" ]; then
+  hermes_addresses=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const dns = require("node:dns");
+const net = require("node:net");
+const timer = setTimeout(() => { console.log("DEV_WORKER_HERMES_ADDRESSES state=TIMEOUT"); process.exit(0); }, 5000);
+dns.lookup("hermes", { all: true, verbatim: true }, (error, answers) => {
+  clearTimeout(timer);
+  if (error || !answers || !answers.length || answers.length > 16) return console.log("DEV_WORKER_HERMES_ADDRESSES state=FAILED");
+  if (answers.some(({ address }) => net.isIP(address) !== 4)) return console.log("DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT");
+  console.log(`DEV_WORKER_HERMES_ADDRESSES ipv4=${[...new Set(answers.map(({ address }) => address))].join(",")}`);
+});
+' 2>/dev/null || true)
+  printf '%s\n' "$hermes_addresses" | awk '
+    /^DEV_WORKER_HERMES_ADDRESSES state=(FAILED|TIMEOUT|IPV6_PRESENT)$/ { print; valid=1; next }
+    /^DEV_WORKER_HERMES_ADDRESSES ipv4=[0-9.,]+$/ {
+      count=split(substr($0, 34), addresses, ","); ok=(count >= 1 && count <= 16)
+      for (i=1; i<=count; i++) {
+        if (split(addresses[i], octets, ".") != 4) ok=0
+        for (j=1; j<=4; j++) if (octets[j] !~ /^[0-9]+$/ || length(octets[j]) > 3 || octets[j]+0 > 255) ok=0
+      }
+      if (ok) { result=$0; valid=1 }
+      next
+    }
+    { invalid=1 }
+    END { if (invalid || !valid || NR != 1) print "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"; else if (result) print result }
+  '
+else
+  echo 'DEV_WORKER_HERMES_ADDRESSES state=WORKER_UNAVAILABLE'
 fi
 
 echo '=== Worker to Hermes TLS ==='
