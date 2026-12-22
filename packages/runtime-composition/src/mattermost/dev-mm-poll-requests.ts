@@ -36,6 +36,7 @@ export function devMmClassifiedIntent(message: string, value: unknown): DevMmPol
 type Row = {
   id: string;
   external_key: string | null;
+  title: string | null;
   normalized_status: string | null;
   state: string;
   classification_key: string;
@@ -47,7 +48,12 @@ const statusNotice = "Статус по данным AWP; может быть у
 const render = (row: Row) => {
   const key = row.external_key && safeKey.test(row.external_key) ? row.external_key : row.id;
   const status = row.normalized_status ?? row.state;
-  return `${key}: ${safeStatus.test(status) ? status : "неизвестен"}`;
+  const title = (row.title ?? "")
+    .replace(/[\p{C}\p{Z}\s]+/gu, " ")
+    .replace(/[@`*_~\[\]\\<>!#|]/gu, "")
+    .trim()
+    .slice(0, 120);
+  return `${key}${title ? ` — ${title}` : ""}: ${safeStatus.test(status) ? status : "неизвестен"}`;
 };
 
 export async function answerDevMmPollRequest(
@@ -79,7 +85,7 @@ export async function answerDevMmPollRequest(
       ? "w.created_by=$3"
       : "(w.id::text=lower($3) OR upper(b.current_external_display_key)=upper($3))";
   const rows = (await manager.query(
-    `SELECT w.id::text,b.current_external_display_key AS external_key,w.normalized_status,w.state,w.classification_key
+    `SELECT w.id::text,b.current_external_display_key AS external_key,w.title,w.normalized_status,w.state,w.classification_key
      FROM work_items w LEFT JOIN operational_bindings b ON (b.workspace_id,b.project_id,b.work_item_id)=(w.workspace_id,w.project_id,w.id)
      WHERE w.workspace_id=$1 AND w.project_id=$2 AND ${filter} AND w.classification_key IN ('PUBLIC','INTERNAL')
      ORDER BY w.created_at DESC,w.id DESC LIMIT 11`,

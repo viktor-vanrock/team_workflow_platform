@@ -286,11 +286,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             );
           expect(await answer(devMmPollOperatorUserId, "@awp-bot мои запросы")).toEqual({
             state: "ANSWER",
-            text: `Статус по данным AWP; может быть устаревшим.\n${itemId}: NEW`,
+            text: `Статус по данным AWP; может быть устаревшим.\n${itemId} — private title: NEW`,
           });
           expect(await answer(devMmPollOperatorUserId, `@awp-bot статус ${itemId}`)).toEqual({
             state: "ANSWER",
-            text: `Статус по данным AWP; может быть устаревшим.\n${itemId}: NEW`,
+            text: `Статус по данным AWP; может быть устаревшим.\n${itemId} — private title: NEW`,
           });
           expect(await answer(devMmPollOperatorUserId, "@awp-bot сколько задач на Y?")).toEqual({
             state: "ANSWER",

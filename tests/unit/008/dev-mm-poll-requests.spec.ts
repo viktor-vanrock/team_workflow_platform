@@ -86,3 +86,26 @@ it("does not return data if access is revoked before the answer", async () => {
     await answerDevMmPollRequest(manager as never, {}, "user", "@awp-bot мои запросы"),
   ).toEqual({ state: "DENIED" });
 });
+
+it("includes bounded plain-text titles without mentions or formatting", async () => {
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi.fn().mockResolvedValue([
+      {
+        id: "id",
+        external_key: "QA-123",
+        title: "Задача\n@all **важно** <https://example.com> " + "x".repeat(200),
+        normalized_status: "NEW",
+        state: "NEW",
+        classification_key: "INTERNAL",
+      },
+    ]),
+  };
+  const result = await answerDevMmPollRequest(manager as never, {}, "user", "мои запросы");
+  expect(result.text).toBe(
+    `Статус по данным AWP; может быть устаревшим.\nQA-123 — ${("Задача all важно https://example.com " + "x".repeat(200)).slice(0, 120)}: NEW`,
+  );
+  expect(manager.query.mock.calls[0]![0]).toContain("w.title");
+});
