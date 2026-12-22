@@ -50,7 +50,7 @@ const render = (row: Row) => {
   const status = row.normalized_status ?? row.state;
   const title = (row.title ?? "")
     .replace(/[\p{C}\p{Z}\s]+/gu, " ")
-    .replace(/[@`*_~\[\]\\<>!#|]/gu, "")
+    .replace(/[@`*_~[\]\\<>!#|]/gu, "")
     .trim()
     .slice(0, 120);
   return `${key}${title ? ` — ${title}` : ""}: ${safeStatus.test(status) ? status : "неизвестен"}`;

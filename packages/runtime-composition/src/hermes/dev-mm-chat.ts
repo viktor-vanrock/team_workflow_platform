@@ -12,7 +12,7 @@ export function parseDevMmChatResponse(value: unknown): { answer: string } {
   const response = hermesObject(value, ["answer"]);
   if (typeof response.answer !== "string" || !response.answer.trim() || response.answer.length > 1500)
     throw new Error("DEV_MM_CHAT_INVALID");
-  const answer = response.answer.replace(/[\p{C}\p{Z}\s]+/gu, " ").replace(/[@`*_~\[\]\\<>!#|]/gu, "").trim();
+  const answer = response.answer.replace(/[\p{C}\p{Z}\s]+/gu, " ").replace(/[@`*_~[\]\\<>!#|]/gu, "").trim();
   if (!answer) throw new Error("DEV_MM_CHAT_INVALID");
   return { answer };
 }

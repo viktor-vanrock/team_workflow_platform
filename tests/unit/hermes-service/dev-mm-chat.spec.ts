@@ -84,6 +84,8 @@ it.each([false, true])("exposes the chat endpoint only when enabled: %s", async 
     if (enabled) expect(await authorized.json()).toEqual({ answer: "100 сантиметров." });
   } finally {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
   }
 });

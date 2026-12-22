@@ -199,7 +199,7 @@ describe("corporate Jira read authority", () => {
         factories: { jira: () => ({ request }) },
       } as never);
       const apply = await handler.read({ id: "event", workspaceId: "workspace", projectId, envelope: { kind: "BOUND_POLL", connectionId: "connection", externalEntityId: "10" } } as never);
-      const writes = vi.fn(async (_sql: string) => []);
+      const writes = vi.fn<(sql: string) => Promise<unknown[]>>().mockResolvedValue([]);
       await apply({ query: async (sql: string) => sql.startsWith("SELECT b.*") ? await query() : await writes(sql) } as never);
       expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "GET", path: "/rest/api/2/issue/10" }));
       expect(reduce.mock.calls[0]?.[2]).toMatchObject({ normalizedStatus: "CANCELLED", requester: { canonicalPrincipalId: "principal" } });
