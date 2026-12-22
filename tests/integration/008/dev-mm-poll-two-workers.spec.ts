@@ -8,7 +8,8 @@ import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/m
 import { devQaProjectId, devQaWorkspaceId } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", () => ({
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts")>(),
   answerDevMmPollRequest: async () => ({ state: "ANSWER", text: "safe answer" }),
 }));
 
