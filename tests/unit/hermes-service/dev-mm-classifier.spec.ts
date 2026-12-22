@@ -63,6 +63,18 @@ it("only enables general classification with the separate chat capability", asyn
   ).toEqual({ intent: "GENERAL" });
 });
 
+it("does not apply the task-status fallback to general questions", async () => {
+  const model = vi.fn(async (instruction: string) => {
+    expect(instruction).toContain("For a clearly general question");
+    expect(instruction).toContain("if a task-list status cannot be mapped");
+    return { intent: "GENERAL" };
+  });
+  expect(
+    await classifyDevMmMessage({ message: "Сколько сантиметров в метре?" }, model, 2000, true),
+  ).toEqual({ intent: "GENERAL" });
+  expect(model).toHaveBeenCalledOnce();
+});
+
 it("does not log model failures containing private message or credential data", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
