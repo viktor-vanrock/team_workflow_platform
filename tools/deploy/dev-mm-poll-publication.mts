@@ -12,6 +12,7 @@ import {
   devMmPollProviderNamespace,
 } from "../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
 import { integrationConfigurationHash } from "../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
+import { devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { devMattermostConnectionId } from "./dev-mattermost-configuration.mts";
@@ -55,6 +56,35 @@ export async function publishDevMmPoll(source: DataSource, env: NodeJS.ProcessEn
     )) as { current_version: number; current_hash: `sha256:${string}` }[];
     if (bindingHeads.length !== 1) throw new Error("DEV_MM_POLL_CONNECTION_REQUIRED");
     const repository = new RuntimeConfigurationRepository();
+    if (env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") {
+      const hermes = devMmHermesNetworkPolicy(validUntil);
+      const existing = (await manager.query(
+        "SELECT current_version,current_hash,state,kind FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2 FOR UPDATE",
+        [scope.workspaceId, hermes.ref.id],
+      )) as { current_version: number; current_hash: string; state: string; kind: string }[];
+      if (existing.length) {
+        if (existing.length !== 1 || existing[0]!.current_version !== hermes.ref.version ||
+            existing[0]!.current_hash !== hermes.ref.contentHash || existing[0]!.state !== "PUBLISHED" ||
+            existing[0]!.kind !== "NETWORK_POLICY") throw new Error("DEV_MM_HERMES_POLICY_CONFLICT");
+        const current = await repository.current(manager, scope, hermes.ref, "NETWORK_POLICY");
+        if (current.publishedBy !== actor || current.validUntil !== validUntil ||
+            current.projectIds.length !== 1 || current.projectIds[0] !== scope.projectId)
+          throw new Error("DEV_MM_HERMES_POLICY_CONFLICT");
+      } else {
+        const correlation = randomUUID();
+        await repository.publish(manager, {
+          schemaVersion: 1, workspaceId: scope.workspaceId, projectIds: [scope.projectId],
+          kind: "NETWORK_POLICY", ref: hermes.ref, document: hermes.document,
+          publishedBy: actor, publishedAt: new Date().toISOString(), validUntil, correlationId: correlation,
+        }, 0);
+        await manager.query(
+          "INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes) VALUES($1,$2,$3,clock_timestamp(),$4,'runtime-config.bootstrap','SUCCEEDED','DEV_BOOTSTRAP',$1,$1,NULL,'INTERNAL',$5)",
+          [correlation, scope.workspaceId, scope.projectId,
+            { kind: "SERVICE", principalId: actor, serviceKey: "dev-runtime-bootstrap" },
+            { kind: "NETWORK_POLICY", ref: hermes.ref }],
+        );
+      }
+    }
     const binding = await repository.current(
       manager,
       scope,

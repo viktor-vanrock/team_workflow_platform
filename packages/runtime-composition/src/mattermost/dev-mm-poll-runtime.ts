@@ -4,6 +4,9 @@ import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeor
 
 import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
+import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
+import { readHermesJson } from "../hermes/service-client.ts";
+import { hermesServiceToken } from "../hermes/service-config.ts";
 import type { CorporateVaultConnectorConfiguration } from "../security/corporate-vault-connectors.ts";
 import { PublishedVaultSecretAuthorization } from "../security/published-vault-authorization.ts";
 import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vault-http-client.ts";
@@ -13,6 +16,7 @@ import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
 import { devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
+import { devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 
 export async function createDevMmPollRuntime(input: {
   source: DataSource;
@@ -116,12 +120,29 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
+  const classify = async (message: string) => {
+    const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
+    const publication = await input.source.transaction("REPEATABLE READ", async (manager) =>
+      await new RuntimeConfigurationRepository().current(manager, mapping.use, ref, "NETWORK_POLICY"),
+    );
+    if (publication.projectIds.length !== 1 || publication.projectIds[0] !== mapping.use.projectId ||
+        publication.validUntil !== input.validUntil) throw new Error("DEV_MM_HERMES_POLICY_MISSING");
+    const transport = new PinnedNetworkTransport({ ...document, ref }, { devHermesEnv: input.env });
+    const token = hermesServiceToken(input.env);
+    const response = await transport.fetch("http://hermes:3020/v1/dev/mm-classify", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(23000),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+    return parseDevMmClassifierResponse(await readHermesJson(response)).intent;
+  };
   return createDevMmPollLoop({
     source: input.source,
     env: input.env,
     authorization,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
+    classify,
     ...(bindingOrigin ? { bindingOrigin } : {}),
   });
 }

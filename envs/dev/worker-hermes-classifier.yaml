@@ -1,0 +1,10 @@
+podAnnotations:
+  vault.hashicorp.com/agent-inject-secret-hermes_token: rndml/team-workflow-platform/hermes
+  vault.hashicorp.com/agent-inject-template-hermes_token: |
+    {{- with secret "rndml/team-workflow-platform/hermes" -}}
+    {{ .Data.data.HERMES_TOKEN }}
+    {{- end -}}
+configMap:
+  config:
+    AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true"
+    AWP_HERMES_TOKEN_PATH: /vault/secrets/hermes_token
