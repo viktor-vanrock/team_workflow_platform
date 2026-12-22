@@ -222,8 +222,8 @@ export class DevMmPollStore {
          processing_fence=NULL,result_code=$6,updated_at=clock_timestamp()
          WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5
            AND ($6 NOT IN ('INPUT_UNAVAILABLE','DENIED') OR dm_state='NOT_STARTED')
-           AND ($6 <> 'DELIVERED' OR (dm_state='SENT' AND thread_state='SENT'))
-           AND ($6 <> 'AMBIGUOUS' OR dm_state IN ('IN_FLIGHT','UNKNOWN','SENT')) RETURNING 1`,
+           AND ($6 <> 'DELIVERED' OR (dm_state IN ('SENT','SKIPPED') AND thread_state='SENT'))
+           AND ($6 <> 'AMBIGUOUS' OR dm_state IN ('IN_FLIGHT','UNKNOWN','SENT') OR (dm_state='SKIPPED' AND thread_state IN ('IN_FLIGHT','UNKNOWN','SENT'))) RETURNING 1`,
           [...scope, postId, lease.fence, reason],
         ),
       );
@@ -244,9 +244,31 @@ export class DevMmPollStore {
                SELECT 1 FROM dev_mm_poll_inbox AS prior
                WHERE prior.workspace_id=target.workspace_id AND prior.project_id=target.project_id
                  AND prior.channel_id=target.channel_id AND prior.author_mm_user_id=target.author_mm_user_id
-                 AND prior.dm_attempted_at>clock_timestamp()-($6::integer * interval '1 second')
+                 AND (prior.dm_attempted_at>clock_timestamp()-($6::integer * interval '1 second')
+                   OR (prior.dm_state='SKIPPED' AND prior.thread_state IN ('IN_FLIGHT','SENT','UNKNOWN') AND prior.updated_at>clock_timestamp()-($6::integer * interval '1 second')))
              ) RETURNING 1`,
           [...scope, postId, lease.fence, bound ? 60 : 600],
+        ),
+      );
+      return rows.length === 1;
+    });
+  }
+
+  async reservePublic(lease: DevMmPollLease, postId: string): Promise<boolean> {
+    if (!mmId.test(postId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          `UPDATE dev_mm_poll_inbox AS target SET dm_state='SKIPPED',thread_state='IN_FLIGHT',updated_at=clock_timestamp()
+         WHERE target.workspace_id=$1 AND target.project_id=$2 AND target.channel_id=$3 AND target.post_id=$4
+           AND target.processing_state='PROCESSING' AND target.processing_fence=$5 AND target.dm_state='NOT_STARTED' AND target.thread_state='NOT_STARTED'
+           AND NOT EXISTS (SELECT 1 FROM dev_mm_poll_inbox AS prior
+             WHERE prior.workspace_id=target.workspace_id AND prior.project_id=target.project_id AND prior.channel_id=target.channel_id
+               AND prior.author_mm_user_id=target.author_mm_user_id AND
+               (prior.dm_attempted_at>clock_timestamp()-interval '60 seconds' OR
+                (prior.dm_state='SKIPPED' AND prior.thread_state IN ('IN_FLIGHT','SENT','UNKNOWN') AND prior.updated_at>clock_timestamp()-interval '60 seconds'))) RETURNING 1`,
+          [...scope, postId, lease.fence],
         ),
       );
       return rows.length === 1;
@@ -293,7 +315,7 @@ export class DevMmPollStore {
       await this.assertLease(manager, lease);
       const rows = returned(
         await manager.query(
-          "UPDATE dev_mm_poll_inbox SET thread_state=$6,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='SENT' AND thread_state='IN_FLIGHT' RETURNING 1",
+          "UPDATE dev_mm_poll_inbox SET thread_state=$6,updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state IN ('SENT','SKIPPED') AND thread_state='IN_FLIGHT' RETURNING 1",
           [...scope, postId, lease.fence, result],
         ),
       );

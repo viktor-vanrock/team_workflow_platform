@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { deliverDevMmPoll } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts";
+import {
+  deliverDevMmPoll,
+  deliverDevMmPublic,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts";
 
 const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: null };
 const postId = "a".repeat(26);
@@ -100,12 +103,16 @@ describe("dev polling at-most-once delivery", () => {
   it("creates sensitive DM text only after the delivery reservation", async () => {
     const { input, store } = fixture();
     const text = vi.fn(async () => "private challenge");
-    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ id: channelId }))
       .mockResolvedValueOnce(new Response(null, { status: 201 }))
       .mockResolvedValueOnce(new Response(null, { status: 201 }));
     await deliverDevMmPoll({ ...input, text, post });
     expect(text).toHaveBeenCalledOnce();
-    expect(store.reserveDm.mock.invocationCallOrder[0]).toBeLessThan(text.mock.invocationCallOrder[0]!);
+    expect(store.reserveDm.mock.invocationCallOrder[0]).toBeLessThan(
+      text.mock.invocationCallOrder[0]!,
+    );
     expect(post.mock.calls[1]![1]).toMatchObject({ message: "private challenge" });
     expect(post.mock.calls[2]![1]).toMatchObject({ message: "ответил в личных сообщениях" });
     await deliverDevMmPoll({ ...input, text, post });
@@ -113,3 +120,37 @@ describe("dev polling at-most-once delivery", () => {
     expect(post).toHaveBeenCalledTimes(3);
   });
 });
+
+it.each(["success", "timeout", "rate"])(
+  "public delivery makes only one attempt: %s",
+  async (scenario) => {
+    const { input, store } = fixture();
+    const reservePublic = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const publicDelivery = vi.fn(() => ({ claim: vi.fn(), close: vi.fn() }));
+    const post = vi.fn(async () => {
+      if (scenario === "timeout") throw new DOMException("timeout", "TimeoutError");
+      return new Response(null, { status: scenario === "rate" ? 429 : 201 });
+    });
+    const args = {
+      ...input,
+      store: { ...store, reservePublic },
+      authorization: { publicDelivery } as never,
+      post,
+    };
+    const result = await deliverDevMmPublic(args);
+    expect(result.code).toBe(
+      scenario === "success" ? "DELIVERED" : scenario === "rate" ? "RATE_LIMITED" : "TIMEOUT",
+    );
+    expect(reservePublic.mock.invocationCallOrder[0]).toBeLessThan(
+      post.mock.invocationCallOrder[0]!,
+    );
+    expect(store.finish).toHaveBeenCalledWith(
+      lease,
+      postId,
+      scenario === "success" ? "DELIVERED" : "AMBIGUOUS",
+    );
+    await deliverDevMmPublic(args);
+    expect(post).toHaveBeenCalledOnce();
+    expect(store.reserveDm).not.toHaveBeenCalled();
+  },
+);

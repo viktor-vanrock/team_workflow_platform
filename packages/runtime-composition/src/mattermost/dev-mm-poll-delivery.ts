@@ -12,6 +12,67 @@ export type DevMmPollDeliveryResult = Readonly<{
   retryAfterMs: number;
 }>;
 
+export async function deliverDevMmPublic(input: {
+  readonly store: Pick<
+    DevMmPollStore,
+    "reservePublic" | "recordThread" | "renew" | "finish" | "defer"
+  >;
+  readonly lease: DevMmPollLease;
+  readonly authorization: DevMmPollAuthorization;
+  readonly postId: string;
+  readonly text: string;
+  readonly post: (path: string, body: unknown) => Promise<Response>;
+  readonly clock?: () => number;
+}): Promise<DevMmPollDeliveryResult> {
+  const gate = input.authorization.publicDelivery(input.postId, input.text);
+  await input.store.renew(input.lease);
+  if (!(await input.store.reservePublic(input.lease, input.postId))) {
+    gate.close();
+    await input.store.defer(input.lease, input.postId);
+    return { code: "RATE_LIMITED", httpStatus: 0, retryAfterMs: 15_000 };
+  }
+  let status = 0;
+  let retryAfterMs = 0;
+  try {
+    await input.store.renew(input.lease);
+    const body = { channel_id: devMattermostChannelId, root_id: input.postId, message: input.text };
+    gate.claim("POST", "/api/v4/posts", body);
+    const response = await input.post("/api/v4/posts", body);
+    status = response.status;
+    if (status === 429)
+      retryAfterMs = devMmPollRetryAfter(
+        response.headers.get("retry-after"),
+        (input.clock ?? Date.now)(),
+      );
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("DEV_MM_POLL_POST_FAILED");
+    await input.store.recordThread(input.lease, input.postId, "SENT");
+    await input.store.finish(input.lease, input.postId, "DELIVERED");
+    return { code: "DELIVERED", httpStatus: status, retryAfterMs: 0 };
+  } catch (error) {
+    await input.store.finish(input.lease, input.postId, "AMBIGUOUS");
+    const timeout =
+      error instanceof Error &&
+      (error.name === "TimeoutError" ||
+        error.name === "AbortError" ||
+        ("category" in error && error.category === "TIMEOUT"));
+    return {
+      code:
+        status === 429
+          ? "RATE_LIMITED"
+          : status >= 400
+            ? "HTTP_ERROR"
+            : timeout
+              ? "TIMEOUT"
+              : "OTHER",
+      httpStatus: status,
+      retryAfterMs,
+    };
+  } finally {
+    gate.close();
+  }
+}
+
 export async function deliverDevMmPoll(input: {
   readonly store: Pick<
     DevMmPollStore,
@@ -31,9 +92,10 @@ export async function deliverDevMmPoll(input: {
     httpStatus = 0,
     retryAfterMs = 0,
   ): DevMmPollDeliveryResult => ({ code, httpStatus, retryAfterMs });
-  let gate = typeof input.text === "string"
-    ? input.authorization.delivery(input.postId, input.authorId, input.text)
-    : undefined;
+  let gate =
+    typeof input.text === "string"
+      ? input.authorization.delivery(input.postId, input.authorId, input.text)
+      : undefined;
   await input.store.renew(input.lease);
   if (!(await input.store.reserveDm(input.lease, input.postId, input.bound))) {
     await input.store.defer(input.lease, input.postId);

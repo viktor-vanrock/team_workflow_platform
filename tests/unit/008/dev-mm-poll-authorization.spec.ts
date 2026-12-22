@@ -55,6 +55,29 @@ it("requires every dev gate, exact scope, component and secret", () => {
   ).toThrow();
 });
 
+it("allows a single exact public reply only with chat enabled", () => {
+  const post = "b".repeat(26);
+  expect(() =>
+    new DevMmPollAuthorization(env, "worker", mapping).publicDelivery(post, "answer"),
+  ).toThrow();
+  const gate = new DevMmPollAuthorization(
+    { ...env, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+    "worker",
+    mapping,
+  );
+  const delivery = gate.publicDelivery(post, "answer");
+  const body = { channel_id: devMattermostChannelId, root_id: post, message: "answer" };
+  expect(() => delivery.claim("POST", "/api/v4/posts", { ...body, message: "private" })).toThrow();
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", { ...body, channel_id: "c".repeat(26) }),
+  ).toThrow();
+  expect(() =>
+    delivery.claim("POST", "/api/v4/posts", { ...body, root_id: "d".repeat(26) }),
+  ).toThrow();
+  delivery.claim("POST", "/api/v4/posts", body);
+  expect(() => delivery.claim("POST", "/api/v4/posts", body)).toThrow();
+});
+
 it("restricts reads, DM recipient, message, thread and retries", () => {
   const gate = new DevMmPollAuthorization(env, "worker", mapping);
   const path = `/api/v4/channels/${devMattermostChannelId}/posts`;

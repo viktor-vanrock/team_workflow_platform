@@ -82,6 +82,47 @@ export class DevMmPollAuthorization {
     );
   }
 
+  publicDelivery(postId: string, text: string) {
+    if (
+      this.#closed ||
+      !devMmPollingEnabled(this.env) ||
+      this.env.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true" ||
+      !identifier.test(postId) ||
+      !text ||
+      text.length > 4096
+    )
+      throw new Error("DEV_MM_POLL_AUTH_DENIED");
+    let claimed = false;
+    return {
+      claim: (method: string, path: string, body: unknown) => {
+        if (
+          claimed ||
+          this.#closed ||
+          !devMmPollingEnabled(this.env) ||
+          this.env.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true" ||
+          method !== "POST" ||
+          path !== "/api/v4/posts" ||
+          !body ||
+          typeof body !== "object" ||
+          Array.isArray(body)
+        )
+          throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        const post = body as Record<string, unknown>;
+        if (
+          Object.keys(post).sort().join(",") !== "channel_id,message,root_id" ||
+          post.channel_id !== devMattermostChannelId ||
+          post.root_id !== postId ||
+          post.message !== text
+        )
+          throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        claimed = true;
+      },
+      close: () => {
+        claimed = true;
+      },
+    };
+  }
+
   close(): void {
     this.#closed = true;
   }

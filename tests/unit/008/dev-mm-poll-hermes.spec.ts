@@ -7,6 +7,7 @@ const fixtures = vi.hoisted(() => ({
   message: "@awp-bot покажи мои обращения",
   finish: vi.fn(),
   deliver: vi.fn(),
+  publicDeliver: vi.fn(),
 }));
 
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
@@ -14,7 +15,9 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
     acquire = vi.fn().mockResolvedValue({ owner: "owner", fence: "1" });
     renew = vi.fn().mockResolvedValue(undefined);
     cleanup = vi.fn().mockResolvedValue(undefined);
-    claim = vi.fn().mockResolvedValue({ postId: "post", authorId: "author", dmState: "NOT_STARTED" });
+    claim = vi
+      .fn()
+      .mockResolvedValue({ postId: "post", authorId: "author", dmState: "NOT_STARTED" });
     finish = fixtures.finish;
     pause = vi.fn().mockResolvedValue(undefined);
   },
@@ -32,10 +35,14 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.t
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts", () => ({
   deliverDevMmPoll: fixtures.deliver,
+  deliverDevMmPublic: fixtures.publicDeliver,
 }));
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({
-  currentDevMmPollReadAuthority: vi.fn(),
-}));
+vi.mock(
+  "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts",
+  () => ({
+    currentDevMmPollReadAuthority: vi.fn(),
+  }),
+);
 
 const enabled = {
   AWP_ENVIRONMENT: "NON_PROD",
@@ -49,10 +56,19 @@ describe("worker Hermes intent handling", () => {
     vi.clearAllMocks();
     fixtures.message = "@awp-bot покажи мои обращения";
     fixtures.deliver.mockResolvedValue({ code: "DELIVERED", httpStatus: 201, retryAfterMs: 0 });
+    fixtures.publicDeliver.mockResolvedValue({
+      code: "DELIVERED",
+      httpStatus: 201,
+      retryAfterMs: 0,
+    });
     vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue(allowed);
   });
 
-  function setup(classify: (message: string) => Promise<unknown>, env: Readonly<Record<string, string | undefined>> = enabled, chat?: (message: string) => Promise<unknown>) {
+  function setup(
+    classify: (message: string) => Promise<unknown>,
+    env: Readonly<Record<string, string | undefined>> = enabled,
+    chat?: (message: string) => Promise<unknown>,
+  ) {
     let transactionActive = false;
     const manager = { query: vi.fn().mockResolvedValue([]) };
     const source = {
@@ -75,10 +91,14 @@ describe("worker Hermes intent handling", () => {
         expect(transactionActive).toBe(false);
         return await classify(message);
       },
-      ...(chat ? { chat: async (message: string) => {
-        expect(transactionActive).toBe(false);
-        return await chat(message);
-      } } : {}),
+      ...(chat
+        ? {
+            chat: async (message: string) => {
+              expect(transactionActive).toBe(false);
+              return await chat(message);
+            },
+          }
+        : {}),
     });
     return { worker, manager };
   }
@@ -86,18 +106,32 @@ describe("worker Hermes intent handling", () => {
   it("answers explicitly general messages only after checking and rechecking authority", async () => {
     fixtures.message = "@awp-bot сколько сантиметров в метре?";
     const chat = vi.fn().mockResolvedValue({ answer: "100 сантиметров" });
-    await setup(vi.fn().mockResolvedValue("GENERAL"), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    ).worker.run();
     expect(chat).toHaveBeenCalledOnce();
-    expect(fixtures.deliver.mock.calls[0]![0].text).toBe("Ответ Hermes без доступа к Jira и данным задач:\n100 сантиметров");
+    expect(fixtures.publicDeliver.mock.calls[0]![0].text).toBe(
+      "Ответ Hermes без доступа к Jira и данным задач:\n100 сантиметров",
+    );
+    expect(fixtures.deliver).not.toHaveBeenCalled();
     expect(currentDevMmPollReadAuthority).toHaveBeenCalledTimes(2);
   });
 
   it("does not deliver chat when access is revoked during the model call", async () => {
-    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValueOnce(allowed).mockResolvedValue({ state: "DENIED" });
+    vi.mocked(currentDevMmPollReadAuthority)
+      .mockResolvedValueOnce(allowed)
+      .mockResolvedValue({ state: "DENIED" });
     const chat = vi.fn().mockResolvedValue({ answer: "ответ" });
-    await setup(vi.fn().mockResolvedValue("GENERAL"), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    ).worker.run();
     expect(chat).toHaveBeenCalledOnce();
     expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
   it("does not deliver chat when the user binding changes during the model call", async () => {
@@ -105,10 +139,26 @@ describe("worker Hermes intent handling", () => {
       .mockResolvedValueOnce(allowed)
       .mockResolvedValue({ state: "ALLOWED", principalId: "different" });
     const chat = vi.fn().mockResolvedValue({ answer: "ответ" });
-    await setup(vi.fn().mockResolvedValue("GENERAL"), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    ).worker.run();
     expect(chat).toHaveBeenCalledOnce();
     expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
     expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
+  });
+
+  it("keeps a task-related question private even if classified as general", async () => {
+    fixtures.message = "@awp-bot что со статусом RNDB2C-2386?";
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      vi.fn().mockResolvedValue({ answer: "не знаю" }),
+    ).worker.run();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+    expect(fixtures.deliver).toHaveBeenCalledOnce();
   });
 
   it("does not call chat without its independent flag", async () => {
@@ -118,15 +168,26 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Доступно:");
   });
 
-  it.each(["UNKNOWN", "MINE", { intent: "GENERAL" }])("does not chat for classification %s", async (classification) => {
-    const chat = vi.fn();
-    await setup(vi.fn().mockResolvedValue(classification), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
-    expect(chat).not.toHaveBeenCalled();
-  });
+  it.each(["UNKNOWN", "MINE", { intent: "GENERAL" }])(
+    "does not chat for classification %s",
+    async (classification) => {
+      const chat = vi.fn();
+      await setup(
+        vi.fn().mockResolvedValue(classification),
+        { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+        chat,
+      ).worker.run();
+      expect(chat).not.toHaveBeenCalled();
+    },
+  );
 
   it("uses command help if chat fails", async () => {
     const chat = vi.fn().mockRejectedValue(new Error("secret"));
-    await setup(vi.fn().mockResolvedValue("GENERAL"), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat).worker.run();
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    ).worker.run();
     expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Доступно:");
   });
 
@@ -140,14 +201,16 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.deliver.mock.calls[0]![0].text).toBe("Запросы не найдены.");
   });
 
-  it.each(["AWP_ENVIRONMENT", "AWP_SUPERADMIN_ENVIRONMENT", "AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED"])(
-    "does not send text when %s is missing", async (flag) => {
-      const classify = vi.fn();
-      const { worker } = setup(classify, { ...enabled, [flag]: "" });
-      await worker.run();
-      expect(classify).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "AWP_ENVIRONMENT",
+    "AWP_SUPERADMIN_ENVIRONMENT",
+    "AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED",
+  ])("does not send text when %s is missing", async (flag) => {
+    const classify = vi.fn();
+    const { worker } = setup(classify, { ...enabled, [flag]: "" });
+    await worker.run();
+    expect(classify).not.toHaveBeenCalled();
+  });
 
   it("does not send existing commands to the model", async () => {
     fixtures.message = "@awp-bot мои запросы";
@@ -164,7 +227,8 @@ describe("worker Hermes intent handling", () => {
   });
 
   it.each([new Error("offline"), new DOMException("timeout", "TimeoutError")])(
-    "falls back if Hermes fails", async (error) => {
+    "falls back if Hermes fails",
+    async (error) => {
       const { worker, manager } = setup(vi.fn().mockRejectedValue(error));
       await worker.run();
       expect(manager.query).not.toHaveBeenCalled();
@@ -180,7 +244,9 @@ describe("worker Hermes intent handling", () => {
   });
 
   it("does not read or deliver when rights are revoked during classification", async () => {
-    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValueOnce(allowed).mockResolvedValue({ state: "DENIED" });
+    vi.mocked(currentDevMmPollReadAuthority)
+      .mockResolvedValueOnce(allowed)
+      .mockResolvedValue({ state: "DENIED" });
     const { worker, manager } = setup(vi.fn().mockResolvedValue("MINE"));
     await worker.run();
     expect(manager.query).not.toHaveBeenCalled();

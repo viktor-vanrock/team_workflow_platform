@@ -6,7 +6,7 @@ import { parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
-import { deliverDevMmPoll } from "./dev-mm-poll-delivery.ts";
+import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
 import { logDevMmPoll, logDevMmPollLoop } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
@@ -19,6 +19,8 @@ import {
 import { DevMmPollStore } from "./dev-mm-poll-store.ts";
 
 const unboundMessage = "Привязка вашего аккаунта не настроена. Обратитесь к администратору AWP.";
+const privateQuestion =
+  /(?:\b(?:jira|awp|issues?|tickets?|tasks?|requests?|assignee|project|status)\b|\b[A-Z][A-Z0-9_]*-\d+\b|задач|запрос|обращени|заявк|тикет|проект|статус|сотрудник|пользовател|коллег|исполнител|назначен|доступ|согласован|отмен[её]н)/iu;
 
 export function createDevMmPollLoop(input: {
   source: DataSource;
@@ -117,38 +119,58 @@ export function createDevMmPollLoop(input: {
           }
         }
         const answer = await input.source.transaction((manager) =>
-          answerDevMmPollRequest(manager, input.env, item.authorId, message, intent, expectedPrincipalId),
+          answerDevMmPollRequest(
+            manager,
+            input.env,
+            item.authorId,
+            message,
+            intent,
+            expectedPrincipalId,
+          ),
         );
         if (answer.state === "DENIED") {
           await store.finish(lease, item.postId, "DENIED");
           logDevMmPoll("SKIPPED", "AUTH_DENIED", 0);
           return;
         }
-        const delivered = await deliverDevMmPoll({
-          store,
-          lease,
-          authorization: input.authorization,
-          postId: item.postId,
-          authorId: item.authorId,
-          text:
-            answer.state !== "UNBOUND"
-              ? chatAnswer ?? answer.text!
-              : input.bindingOrigin && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
-                ? async () => {
-                    const credentials = await issueDevMmBindingChallenge(
-                      input.source,
-                      input.env,
-                      item.authorId,
-                    );
-                    return credentials
-                      ? `Привяжите аккаунт AWP: ${input.bindingOrigin}/dev/mm-binding#token=${credentials.token}\nКод: ${credentials.code}\nСсылка и код действуют 10 минут. Никому их не передавайте.`
-                      : unboundMessage;
-                  }
-                : unboundMessage,
-          bound: answer.state === "ANSWER",
-          post: input.post,
-          clock,
-        });
+        const delivered =
+          chatAnswer &&
+          answer.state === "ANSWER" &&
+          !privateQuestion.test(message.replace(/@awp-bot\b/giu, ""))
+            ? await deliverDevMmPublic({
+                store,
+                lease,
+                authorization: input.authorization,
+                postId: item.postId,
+                text: chatAnswer,
+                post: input.post,
+                clock,
+              })
+            : await deliverDevMmPoll({
+                store,
+                lease,
+                authorization: input.authorization,
+                postId: item.postId,
+                authorId: item.authorId,
+                text:
+                  answer.state !== "UNBOUND"
+                    ? (chatAnswer ?? answer.text!)
+                    : input.bindingOrigin && input.env.AWP_DEV_HERMES_MM_BINDING_ENABLED === "true"
+                      ? async () => {
+                          const credentials = await issueDevMmBindingChallenge(
+                            input.source,
+                            input.env,
+                            item.authorId,
+                          );
+                          return credentials
+                            ? `Привяжите аккаунт AWP: ${input.bindingOrigin}/dev/mm-binding#token=${credentials.token}\nКод: ${credentials.code}\nСсылка и код действуют 10 минут. Никому их не передавайте.`
+                            : unboundMessage;
+                        }
+                      : unboundMessage,
+                bound: answer.state === "ANSWER",
+                post: input.post,
+                clock,
+              });
         if (delivered.retryAfterMs) {
           nextAt = clock() + delivered.retryAfterMs;
           if (delivered.httpStatus === 429) pauseMs = delivered.retryAfterMs;
