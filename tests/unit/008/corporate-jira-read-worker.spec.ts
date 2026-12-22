@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TypeOrmJiraAuthoritativeReadOutboxRepository } from "../../../packages/connector-jira-persistence-typeorm/src/jira-authoritative-read-outbox.repository.ts";
 import { createCorporateJiraAuthoritativeReadWorker } from "../../../packages/runtime-composition/src/jira/corporate-authoritative-read-worker.ts";
 import { createCorporateJiraBoundRefreshScheduler } from "../../../packages/runtime-composition/src/jira/corporate-bound-refresh-scheduler.ts";
+import { devQaProjectId, devQaWorkspaceId } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 
 afterEach(() => vi.restoreAllMocks());
 describe("corporate Jira authoritative reads", () => {
@@ -93,6 +94,7 @@ describe("corporate Jira authoritative reads", () => {
     } as never);
     expect(await scheduler.run(new Date("2026-01-01T00:00:00.000Z"))).toBe(0);
     expect(query.mock.calls[0]?.[0]).toContain('c.content_hash=allowed."connectionHash"');
+    expect(query.mock.calls[0]?.[1][2]).toBe("jira-cloud-v3");
     expect(query.mock.calls[0]?.[0]).toContain("NOT (b.connection_ref ? 'contentHash')");
     expect(query.mock.calls[0]?.[0]).toContain(
       "allowed.\"connectionHash\"=b.connection_ref->>'contentHash'",
@@ -106,5 +108,27 @@ describe("corporate Jira authoritative reads", () => {
         connectionHash: "hash",
       },
     ]);
+  });
+
+  it("admits Jira DC refresh only with the explicit dev flag and fixed project", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    const env = {
+      AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_JIRA_STATUS_REFRESH_ENABLED: "true",
+    };
+    const scope = { workspaceId: devQaWorkspaceId, projectIds: [devQaProjectId] };
+    const input = {
+      source: { isInitialized: true, transaction: async (_isolation: string, work: (manager: unknown) => Promise<unknown>) => await work({ query }) },
+      environment: { ...environment, deployment: scope },
+      grants: [{ binding: { provider: "JIRA", workspaceId: scope.workspaceId, projectId: scope.projectIds[0], connectionRef: { id: "connection", version: 1, contentHash: "hash" } } }],
+      devDcRefreshEnv: env,
+    };
+    for (const key of Object.keys(env)) {
+      expect(() => createCorporateJiraBoundRefreshScheduler({ ...input, devDcRefreshEnv: { ...env, [key]: "" } } as never)).toThrow("CORPORATE_JIRA_REFRESH_SCOPE_REQUIRED");
+    }
+    expect(() => createCorporateJiraBoundRefreshScheduler({ ...input, environment: { ...input.environment, deployment: { ...scope, projectIds: ["other"] } } } as never)).toThrow("CORPORATE_JIRA_REFRESH_SCOPE_REQUIRED");
+    const scheduler = createCorporateJiraBoundRefreshScheduler(input as never);
+    expect(await scheduler.run()).toBe(0);
+    expect(query.mock.calls[0]![1][2]).toBe("jira-dc-10-v2");
   });
 });

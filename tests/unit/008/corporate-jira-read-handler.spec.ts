@@ -153,4 +153,59 @@ describe("corporate Jira read authority", () => {
     expect(writes).toHaveBeenCalled();
     vi.restoreAllMocks();
   });
+
+  it("maps a verified Jira DC cancellation and applies it to the AWP work item", async () => {
+    const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+    const draftId = "014a1180-bd9d-4904-9b77-91e917967aab";
+    const profile = {
+      schemaVersion: 1, logicalRole: "QA_REQUEST_AUTHORITY", project: { id: "20803" },
+      projectDiscriminatorStrategy: "LABEL", projectDiscriminatorFieldId: "labels",
+      effectMarkerStrategy: "LABEL", serviceReporter: "tuz_rndml_awp",
+      identityPolicy: { requesterMode: "SERVICE_REPORTER_AWP_DRAFT", providerIdentityKind: "DC_STABLE_USER_ID" },
+      statusMappings: [{ rawStatusId: "10103", rawStatusName: "Отменён", normalizedStatus: "CANCELLED" }],
+      priorityMappings: [], mappingRef: { id: "mapping", version: 1 },
+    };
+    const mapping = { projectDiscriminator: "project-key" };
+    const connection = { endpoint: "https://jira.example" };
+    const binding = { entries: [] };
+    const profileRef = { id: "profile", version: 1, contentHash: integrationConfigurationHash("connector_profile", profile) };
+    const connectionRef = { id: "connection", version: 1, contentHash: integrationConfigurationHash("connection", connection) };
+    const bindingRef = { id: "binding", version: 1, contentHash: integrationConfigurationHash("project_integration_binding", binding) };
+    const row = {
+      id: "operational", work_item_id: "work", source_draft_id: draftId,
+      draft_author_id: "principal", work_author_id: "principal", requester_principal_id: "principal",
+      project_integration_binding_ref: bindingRef, connector_profile_ref: profileRef,
+      connection_ref: connectionRef, mapping_ref: { id: "mapping", version: 1 },
+      profile_content: profile, profile_hash: profileRef.contentHash, mapping_content: mapping,
+      mapping_hash: integrationConfigurationHash("connector_mapping", mapping), connection_content: connection,
+      binding_content: binding, adapter_family: "jira-dc-10-v2", adapter_contract_version: "1.0.0",
+      sync_state: "SYNCED", freshness_state: "CURRENT",
+    };
+    const query = vi.fn(async () => [row]);
+    const request = vi.fn(async () => ({ json: async () => ({
+      id: "10", key: "RNDB2C-10", fields: {
+        project: { id: "20803" }, reporter: { name: "tuz_rndml_awp" },
+        labels: [`awp-p-${projectId}`, `awp-${draftId}`], updated: "2026-01-01T00:00:00Z",
+        status: { id: "10103", name: "Отменён" },
+      },
+    }) }));
+    const reduce = vi.spyOn(TypeOrmOperationalAuthorityRepository.prototype, "reduceObservation")
+      .mockResolvedValue({ disposition: "APPLIED", projection: { normalizedStatus: "CANCELLED", revision: 2 } } as never);
+    try {
+      const handler = createCorporateJiraAuthoritativeReadHandler({
+        source: { isInitialized: true, manager: { query } },
+        environment: { ...environment, deployment: { workspaceId: "workspace", projectIds: [projectId] } },
+        grants: [{ binding: { provider: "JIRA", workspaceId: "workspace", projectId, ref: { id: "grant" }, profileRef, connectionRef }, integrationBindingRef: bindingRef }],
+        factories: { jira: () => ({ request }) },
+      } as never);
+      const apply = await handler.read({ id: "event", workspaceId: "workspace", projectId, envelope: { kind: "BOUND_POLL", connectionId: "connection", externalEntityId: "10" } } as never);
+      const writes = vi.fn(async (_sql: string) => []);
+      await apply({ query: async (sql: string) => sql.startsWith("SELECT b.*") ? await query() : await writes(sql) } as never);
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "GET", path: "/rest/api/2/issue/10" }));
+      expect(reduce.mock.calls[0]?.[2]).toMatchObject({ normalizedStatus: "CANCELLED", requester: { canonicalPrincipalId: "principal" } });
+      expect(writes.mock.calls.some(([sql]) => sql.startsWith("UPDATE work_items SET normalized_status"))).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

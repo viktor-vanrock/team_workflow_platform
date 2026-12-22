@@ -183,6 +183,15 @@ helm template worker "$check_dir/chart" -f envs/dev/worker.yaml -f envs/dev/work
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-chat.yaml"
 grep -E 'AWP_DEV_HERMES_MM_CHAT_ENABLED: *["\047]?true' "$check_dir/worker-chat.yaml" >/dev/null
+helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
+  --set-string "configMap.config.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED=true" \
+  --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-jira-refresh.yaml"
+grep -E 'AWP_DEV_JIRA_STATUS_REFRESH_ENABLED: *["\047]?true' "$check_dir/worker-jira-refresh.yaml" >/dev/null
+if grep -F 'AWP_DEV_JIRA_STATUS_REFRESH_ENABLED' "$check_dir/worker.yaml" >/dev/null; then
+  echo 'Jira status refresh must be disabled by default' >&2
+  exit 1
+fi
 if grep -F 'AWP_DEV_HERMES_MM_CHAT_ENABLED' "$check_dir/worker.yaml" >/dev/null; then
   echo 'worker chat must be disabled by default' >&2
   exit 1

@@ -79,6 +79,7 @@ deploy_dev_worker:
     - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST} --set-string podAnnotations.awp\\.sberdevices\\.ru/image-digest=${IMAGE_DIGEST}"
     - 'if [ "${AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED:-false}" = "true" ]; then extra_args="$extra_args -f envs/dev/worker-hermes-classifier.yaml"; fi'
     - 'if [ "${AWP_DEV_HERMES_MM_CHAT_ENABLED:-false}" = "true" ]; then extra_args="$extra_args --set-string configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED=true"; fi'
+    - 'if [ "${AWP_DEV_JIRA_STATUS_REFRESH_ENABLED:-false}" = "true" ]; then extra_args="$extra_args --set-string configMap.config.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED=true"; fi'
 
 deploy_dev_qa_api:
   extends: .deploy_dev

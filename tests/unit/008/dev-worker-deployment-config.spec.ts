@@ -7,6 +7,14 @@ const worker = readFileSync("envs/dev/worker.yaml", "utf8");
 const ci = readFileSync(".deploy.yml", "utf8");
 
 describe("dev worker deployment configuration", () => {
+  it("keeps Jira status refresh opt-in and confined to the dev worker", () => {
+    const flag = "AWP_DEV_JIRA_STATUS_REFRESH_ENABLED";
+    const values = parse(worker) as { configMap: { config: Record<string, string> } };
+    expect(values.configMap.config[flag]).toBeUndefined();
+    expect(ci.split("deploy_dev_worker:")[1]?.split("deploy_dev_qa_api:")[0]).toContain(`configMap.config.${flag}=true`);
+    expect(ci.split("deploy_dev_hermes:")[1]?.split("deploy_dev_worker:")[0]).not.toContain(flag);
+    expect(ci.split("deploy_dev_qa_api:")[1]?.split("deploy_prod_hermes:")[0]).not.toContain(flag);
+  });
   it("keeps general chat opt-in across the dev releases and bootstrap", () => {
     const flag = "AWP_DEV_HERMES_MM_CHAT_ENABLED";
     for (const path of ["envs/dev/qa-api.yaml", "envs/dev/worker.yaml", "envs/dev/hermes.yaml"]) {
