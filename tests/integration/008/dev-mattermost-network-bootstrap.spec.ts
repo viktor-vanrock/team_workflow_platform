@@ -228,6 +228,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               publishDevMmPoll(fixture.source, { ...pollEnv, [key]: undefined }),
             ).rejects.toThrow("DEV_MM_POLL_PUBLICATION_DENIED");
           const pollRef = await publishDevMmPoll(fixture.source, pollEnv);
+          expect(await fixture.source.query(
+            "SELECT configuration_id,current_version,state FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id='dev-mm-clarification-network'",
+            [workspaceId],
+          )).toEqual([expect.objectContaining({ configuration_id: "dev-mm-clarification-network", current_version: 1, state: "PUBLISHED" })]);
           expect(devMmPollConnectionId).toBe(devMattermostConnectionId);
           expect(pollRef).toMatchObject({ id: "dev-mm-poll-network", version: 1 });
           const hermesPolicies = async () => await fixture.source.query(
@@ -311,11 +315,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           });
           expect(await answer(devMmPollOperatorUserId, "@awp-bot сколько задач на Y?")).toEqual({
             state: "ANSWER",
-            text: "Укажите номер задачи, чтобы узнать исполнителя. Подсчёт задач по исполнителю пока недоступен.",
+            text: "Укажите номер задачи, чтобы узнать исполнителя, или Jira-логин в формате jira:login для поиска задач исполнителя.",
           });
           expect(await answer(devMmPollOperatorUserId, "@awp-bot создать задачу")).toEqual({
             state: "ANSWER",
-            text: "Доступно: мои запросы, статус запроса X, сколько задач на человеке.",
+            text: "Доступно: мои запросы, список задач проекта, статус, описание и исполнитель задачи по номеру.",
           });
           expect(await answer("a".repeat(26), "@awp-bot мои запросы")).toEqual({
             state: "UNBOUND",

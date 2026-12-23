@@ -307,7 +307,7 @@ export function OwnQaDrafts(props: {
                 aria-label={`Скрыть черновик ${draft.title}`}
                 disabled={Boolean(busy)}
                 onClick={() => setDraftToHide(draft)}
-                sx={{ alignSelf: "flex-start", minWidth: 0 }}
+                sx={{ alignSelf: "flex-end", minWidth: 0, fontSize: "2.625rem", lineHeight: 1 }}
               >
                 ×
               </Button>

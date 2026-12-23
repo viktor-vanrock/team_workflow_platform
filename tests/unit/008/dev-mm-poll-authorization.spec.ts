@@ -78,6 +78,64 @@ it("allows a single exact public reply only with chat enabled", () => {
   expect(() => delivery.claim("POST", "/api/v4/posts", body)).toThrow();
 });
 
+it("permits clarification reads only in the verified direct channel", () => {
+  const authorization = new DevMmPollAuthorization(env, "worker", mapping);
+  const author = "a".repeat(26);
+  const channel = "c".repeat(26);
+  const gate = authorization.clarificationRead(author);
+  const path = `/api/v4/channels/${channel}/posts?page=0&per_page=50`;
+  expect(gate.authorizeGet(path)).toBe(false);
+  expect(() =>
+    gate.claimDirect("POST", "/api/v4/channels/direct", [devMattermostBotUserId, "d".repeat(26)]),
+  ).toThrow();
+  gate.claimDirect("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  expect(() => gate.acceptDirectChannel({ id: channel, type: "D", name: "other" })).toThrow();
+  gate.acceptDirectChannel({
+    id: channel,
+    type: "D",
+    name: [devMattermostBotUserId, author].sort().join("__"),
+  });
+  expect(gate.authorizeGet(path)).toBe(true);
+  expect(gate.authorizeGet(`/api/v4/channels/${"d".repeat(26)}/posts?page=0&per_page=50`)).toBe(
+    false,
+  );
+  expect(gate.authorizeGet(`${path}&extra=x`)).toBe(false);
+  expect(gate.authorizeGet(`${path}&page=1`)).toBe(false);
+  expect(gate.authorizeGet(`/api/v4/channels/${channel}/posts?page=10&per_page=50`)).toBe(false);
+  gate.close();
+  expect(gate.authorizeGet(path)).toBe(false);
+});
+
+it("closes the clarification capability when the parent is closed", () => {
+  const authorization = new DevMmPollAuthorization(env, "worker", mapping);
+  const author = "a".repeat(26);
+  const channel = "c".repeat(26);
+  const gate = authorization.clarificationRead(author);
+  gate.claimDirect("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  gate.acceptDirectChannel({
+    id: channel,
+    type: "D",
+    name: [devMattermostBotUserId, author].sort().join("__"),
+  });
+  authorization.close();
+  expect(gate.authorizeGet(`/api/v4/channels/${channel}/posts?page=0&per_page=50`)).toBe(false);
+});
+
+it("permits exactly one clarification reply in the verified private thread", () => {
+  const authorization = new DevMmPollAuthorization(env, "worker", mapping);
+  const author = "a".repeat(26);
+  const channel = "b".repeat(26);
+  const prompt = "c".repeat(26);
+  const gate = authorization.clarificationDelivery(author, channel, prompt, "answer");
+  gate.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  expect(() => gate.acceptDirectChannel({ id: "d".repeat(26), type: "D", name: [devMattermostBotUserId, author].sort().join("__") })).toThrow();
+  gate.acceptDirectChannel({ id: channel, type: "D", name: [devMattermostBotUserId, author].sort().join("__") });
+  expect(() => gate.claim("POST", "/api/v4/posts", { channel_id: devMattermostChannelId, root_id: prompt, message: "answer" })).toThrow();
+  const body = { channel_id: channel, root_id: prompt, message: "answer" };
+  gate.claim("POST", "/api/v4/posts", body);
+  expect(() => gate.claim("POST", "/api/v4/posts", body)).toThrow();
+});
+
 it("restricts reads, DM recipient, message, thread and retries", () => {
   const gate = new DevMmPollAuthorization(env, "worker", mapping);
   const path = `/api/v4/channels/${devMattermostChannelId}/posts`;

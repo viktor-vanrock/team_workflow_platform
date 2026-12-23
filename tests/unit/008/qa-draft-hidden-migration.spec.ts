@@ -4,7 +4,7 @@ import { M0270QaDraftHidden1700000000270 } from "../../../packages/platform-pers
 import { coreMigrationRegistry } from "../../../packages/platform-persistence-typeorm/src/migrations/core/index.ts";
 
 it("adds a separate hiding timestamp and refuses rollback if it contains data", async () => {
-  expect(coreMigrationRegistry.at(-1)).toMatchObject({ order: 270 });
+  expect(coreMigrationRegistry.find(({ order }) => order === 270)).toBeDefined();
   const migration = new M0270QaDraftHidden1700000000270();
   const query = vi.fn().mockResolvedValue(undefined);
   await migration.up({ query } as never);

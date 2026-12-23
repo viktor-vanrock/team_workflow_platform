@@ -2,9 +2,18 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
-import { type DevMmTaskFacts, parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
+import {
+  type DevMmListFacts,
+  type DevMmTaskFacts,
+  parseDevMmChatResponse,
+  parseDevMmListChatResponse,
+} from "../hermes/dev-mm-chat.ts";
+import { answerDevMmNamedAssignee } from "./dev-mm-assignee-answer.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
+import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
+import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
+import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
 import {
@@ -37,15 +46,26 @@ export function createDevMmPollLoop(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
   classify?: (message: string) => Promise<unknown>;
-  chat?: (message: string, task?: DevMmTaskFacts) => Promise<unknown>;
+  chat?: (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => Promise<unknown>;
   readAssignee?: (target: {
     connectionId: string;
     externalEntityId: string;
   }) => Promise<string | null>;
+  readAssigneeIdentity?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<{ login: string; displayName: string | null } | null>;
   readTask?: (target: {
     connectionId: string;
     externalEntityId: string;
   }) => Promise<DevMmTaskFacts>;
+  openClarification?: (target: {
+    authorId: string;
+    principalId: string;
+    clarificationId: string;
+    channelId: string;
+    promptPostId: string;
+  }) => ReturnType<typeof openDevMmClarificationHttp>;
   clock?: () => number;
 }) {
   if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
@@ -68,6 +88,27 @@ export function createDevMmPollLoop(input: {
       try {
         lease = await store.acquire(owner);
         if (!lease) return;
+        if (input.openClarification) await store.recoverClarifications(lease);
+        if (input.openClarification) {
+          const pending = await store.nextClarification(lease);
+          if (pending) {
+            pauseMs = await processDevMmClarification({
+              source: input.source,
+              env: input.env,
+              store,
+              lease,
+              authorization: input.authorization,
+              target: pending,
+              open: input.openClarification,
+              post: input.post,
+              clock,
+            });
+            if (pauseMs) {
+              nextAt = clock() + pauseMs;
+              return;
+            }
+          }
+        }
         const fetchPage = async (page: number, perPage: number) => {
           await store.renew(lease!);
           return await http.page(page, perPage);
@@ -97,11 +138,13 @@ export function createDevMmPollLoop(input: {
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
           return;
         }
-        let intent = parseDevMmPollRequest(message);
+        const fallbackIntent = parseDevMmPollRequest(message);
+        let intent = fallbackIntent;
         let expectedPrincipalId: string | undefined;
         let chatAnswer: string | undefined;
+        let clarification: { id: string; principalId: string } | undefined;
+        let namedClassification: unknown;
         if (
-          intent.kind === "UNKNOWN" &&
           message.length <= 2000 &&
           message.trim() &&
           input.env.AWP_ENVIRONMENT === "NON_PROD" &&
@@ -116,6 +159,7 @@ export function createDevMmPollLoop(input: {
             expectedPrincipalId = authority.principalId;
             try {
               const classification = await input.classify(message);
+              namedClassification = classification;
               logDevMmHermes(
                 "CLASSIFIER",
                 classification === "GENERAL"
@@ -124,25 +168,33 @@ export function createDevMmPollLoop(input: {
                     ? "UNKNOWN"
                     : "OTHER_INTENT",
               );
-              intent = devMmClassifiedIntent(message, classification);
+              const classifiedIntent = devMmClassifiedIntent(message, classification);
+              intent =
+                classifiedIntent.kind === "UNKNOWN" ||
+                fallbackIntent.kind === "ASSIGNED_TASKS" ||
+                (fallbackIntent.kind !== "UNKNOWN" && fallbackIntent.kind !== classifiedIntent.kind)
+                  ? fallbackIntent
+                  : classifiedIntent;
               if (
                 classification === "GENERAL" &&
+                intent.kind === "UNKNOWN" &&
                 input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
                 input.chat
               ) {
                 try {
-                  chatAnswer = `Ответ Hermes без доступа к Jira и данным задач:\n${parseDevMmChatResponse(await input.chat(message)).answer}`;
+                  chatAnswer = parseDevMmChatResponse(await input.chat(message)).answer;
                   logDevMmHermes("CHAT", "OK");
                 } catch (error) {
                   logDevMmHermes("CHAT", devMmHermesFailure(error));
                   chatAnswer = undefined;
                 }
-              } else if (classification === "GENERAL") {
+              } else if (classification === "GENERAL" && intent.kind === "UNKNOWN") {
                 logDevMmHermes("CHAT", "DISABLED");
               }
             } catch (error) {
               logDevMmHermes("CLASSIFIER", devMmHermesFailure(error));
-              intent = { kind: "UNKNOWN" };
+              const fallback = devMmClassifiedIntent(message, "UNKNOWN");
+              intent = fallback.kind === "UNKNOWN" ? fallbackIntent : fallback;
             }
           }
         } else if (
@@ -159,8 +211,75 @@ export function createDevMmPollLoop(input: {
             message,
             intent,
             expectedPrincipalId,
+            true,
           ),
         );
+        if (
+          expectedPrincipalId &&
+          input.readAssigneeIdentity &&
+          (fallbackIntent.kind === "ASSIGNEE" || fallbackIntent.kind === "UNKNOWN") &&
+          intent.kind === "ASSIGNEE"
+        ) {
+          const namedAnswer = await answerDevMmNamedAssignee({
+            source: input.source,
+            env: input.env,
+            authorId: item.authorId,
+            principalId: expectedPrincipalId,
+            message,
+            ...(input.openClarification ? { postId: item.postId } : {}),
+            classification: namedClassification,
+            readIdentity: input.readAssigneeIdentity,
+          });
+          if (namedAnswer) {
+            answer = namedAnswer;
+            if (namedAnswer.state === "ANSWER") clarification = namedAnswer.clarification;
+          }
+        }
+        if (
+          answer.state === "ANSWER" &&
+          answer.listFacts &&
+          answer.listSnapshot &&
+          message.length <= 2000 &&
+          input.env.AWP_ENVIRONMENT === "NON_PROD" &&
+          input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
+          input.chat
+        ) {
+          const initial = answer;
+          const facts = answer.listFacts;
+          let modelText: string | undefined;
+          try {
+            await store.renew(lease);
+            modelText = parseDevMmListChatResponse(
+              await input.chat(message, undefined, facts),
+              facts,
+            ).answer;
+            logDevMmHermes("CHAT", "OK");
+          } catch (error) {
+            logDevMmHermes("CHAT", devMmHermesFailure(error));
+          }
+          const current = await input.source.transaction((manager) =>
+            answerDevMmPollRequest(
+              manager,
+              input.env,
+              item.authorId,
+              message,
+              intent,
+              expectedPrincipalId,
+              true,
+            ),
+          );
+          if (current.state !== "ANSWER" || current.listSnapshot !== initial.listSnapshot) {
+            answer = { state: "DENIED" };
+          } else if (modelText) {
+            answer = {
+              state: "ANSWER",
+              text: `${facts.scope === "PROJECT" ? "Последние задачи проекта в AWP:\n" : ""}${modelText}${facts.hasMore ? "\nПоказаны первые 10 запросов." : ""}${facts.scope === "ASSIGNED" ? "\nТолько задачи, связанные с AWP; данные могут быть неполными или устаревшими." : ""}`,
+            };
+          } else {
+            answer = current;
+          }
+        }
         if (
           (intent.kind === "STATUS" ||
             intent.kind === "TASK_DETAILS" ||
@@ -329,6 +448,20 @@ export function createDevMmPollLoop(input: {
                         }
                       : unboundMessage,
                 bound: answer.state === "ANSWER",
+                ...(clarification
+                  ? {
+                      clarification,
+                      beforeClarificationSend: async () =>
+                        await input.source.transaction((manager) =>
+                          isDevMmClarificationPromptAllowed(manager, input.env, {
+                            authorId: item.authorId,
+                            principalId: clarification!.principalId,
+                            clarificationId: clarification!.id,
+                            postId: item.postId,
+                          }),
+                        ),
+                    }
+                  : {}),
                 post: input.post,
                 clock,
               });

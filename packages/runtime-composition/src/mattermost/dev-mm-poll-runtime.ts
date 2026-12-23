@@ -2,7 +2,12 @@ import type { DataSource } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
-import { type DevMmTaskFacts, parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
+import {
+  type DevMmListFacts,
+  type DevMmTaskFacts,
+  parseDevMmChatResponse,
+  parseDevMmListChatResponse,
+} from "../hermes/dev-mm-chat.ts";
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import { readHermesJson } from "../hermes/service-client.ts";
 import { hermesServiceToken } from "../hermes/service-config.ts";
@@ -14,10 +19,12 @@ import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vaul
 import { secretAllowedUseHash, VaultSecretResolver } from "../security/vault-secret-resolver.ts";
 import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
+import { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
+import { isDevMmClarificationActive } from "./dev-mm-clarifications.ts";
 import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
-import { devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
+import { devMmClarificationNetworkPolicy, devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
 
 export async function createDevMmPollRuntime(input: {
   source: DataSource;
@@ -32,6 +39,10 @@ export async function createDevMmPollRuntime(input: {
     connectionId: string;
     externalEntityId: string;
   }) => Promise<string | null>;
+  readAssigneeIdentity?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<{ login: string; displayName: string | null } | null>;
   readTask?: (target: {
     connectionId: string;
     externalEntityId: string;
@@ -158,9 +169,70 @@ export async function createDevMmPollRuntime(input: {
       body: JSON.stringify({ message }),
     });
     const classification = parseDevMmClassifierResponse(await readHermesJson(response));
-    return classification.intent === "SEARCH_TASKS" ? classification : classification.intent;
+    return classification.intent === "SEARCH_TASKS" ||
+      classification.intent === "LIST_TASKS" ||
+      classification.intent === "ASSIGNED_PERSON"
+      ? classification
+      : classification.intent;
   };
-  const chat = async (message: string, task?: DevMmTaskFacts) => {
+  const openClarification = async (target: {
+    authorId: string;
+    principalId: string;
+    clarificationId: string;
+    channelId: string;
+    promptPostId: string;
+  }) => {
+    const { document: privateDocument, ref: privateRef } = devMmClarificationNetworkPolicy(
+      input.validUntil,
+    );
+    const privateNetwork = new PinnedNetworkTransport(
+      { ...privateDocument, ref: privateRef },
+      input.ca ? { tls: { ca: input.ca } } : {},
+    );
+    const assertActive = async () =>
+      await input.source.transaction(async (manager) => {
+        const published = await new RuntimeConfigurationRepository().current(
+          manager,
+          mapping.use,
+          privateRef,
+          "NETWORK_POLICY",
+        );
+        return (
+          published.projectIds.length === 1 &&
+          published.projectIds[0] === mapping.use.projectId &&
+          published.validUntil === input.validUntil &&
+          (await isDevMmClarificationActive(manager, input.env, target))
+        );
+      });
+    const privateFetch = async (method: "GET" | "POST", path: string, body?: unknown) => {
+      const signal = AbortSignal.timeout(10_000);
+      const lease = await resolver.resolve(mapping.secretRef, secretAllowedUseHash(mapping), signal);
+      if (!(await assertActive())) throw new Error("DEV_MM_CLARIFICATION_ACCESS_DENIED");
+      return await lease.withMaterial(new Date(), (bytes) => {
+        const token = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (!token || /[\p{Cc} ]/u.test(token)) throw new Error("DEV_MM_POLL_SECRET_INVALID");
+        return privateNetwork.fetch(`${devMattermostEndpoint().origin}${path}`, {
+          method,
+          signal,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          redirect: "error",
+        });
+      });
+    };
+    return await openDevMmClarificationHttp({
+      authorization,
+      ...target,
+      assertActive,
+      get: async (path) => await privateFetch("GET", path),
+      post: async (path, body) => await privateFetch("POST", path, body),
+    });
+  };
+  const chat = async (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => {
     const { document, ref } = devMmHermesChatNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -185,16 +257,19 @@ export async function createDevMmPollRuntime(input: {
       redirect: "error",
       signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ message, ...(task ? { task } : {}) }),
+      body: JSON.stringify({ message, ...(task ? { task } : {}), ...(list ? { list } : {}) }),
     });
-    return parseDevMmChatResponse(await readHermesJson(response));
+    const result = await readHermesJson(response);
+    return list ? parseDevMmListChatResponse(result, list) : parseDevMmChatResponse(result);
   };
   return createDevMmPollLoop({
     source: input.source,
     env: input.env,
     ...(input.readAssignee ? { readAssignee: input.readAssignee } : {}),
+    ...(input.readAssigneeIdentity ? { readAssigneeIdentity: input.readAssigneeIdentity } : {}),
     ...(input.readTask ? { readTask: input.readTask } : {}),
     authorization,
+    openClarification,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
     classify,

@@ -1,0 +1,209 @@
+import { randomUUID } from "node:crypto";
+
+import { DataSource } from "typeorm";
+import { describe, expect, it, vi } from "vitest";
+
+import { M0275DevMmClarifications1700000000275 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0275-dev-mm-clarifications.ts";
+import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
+import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import {
+  consumeDevMmClarification,
+  createDevMmClarification,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarifications.ts";
+import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+import { DevMmPollStore } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts";
+import {
+  devQaProjectId,
+  devQaWorkspaceId,
+} from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
+import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
+
+vi.mock(
+  "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts",
+  () => ({ currentDevMmPollReadAuthority: vi.fn() }),
+);
+
+describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarification store", () => {
+  it.each(POSTGRES_TEST_IMAGES)(
+    "creates and consumes a verified option on %s",
+    async (image) => {
+      const postgres = await startPostgres(image);
+      const source = new DataSource({ type: "postgres", url: postgres.url });
+      try {
+        await source.initialize();
+        await source.query(`
+          CREATE TABLE projects(workspace_id uuid NOT NULL,id uuid NOT NULL,PRIMARY KEY(workspace_id,id));
+          CREATE TABLE identities(id uuid PRIMARY KEY);
+          CREATE TABLE platform_schema_versions(namespace text PRIMARY KEY,version integer,applied_at timestamptz);
+          CREATE TABLE external_principal_bindings(
+            id uuid PRIMARY KEY,workspace_id uuid,connection_header_id text,external_principal_id text,
+            provider_namespace text,external_principal_kind text,state text,revoked_at timestamptz,
+            verified_at timestamptz,verification_evidence_hash text
+          );
+          CREATE TABLE work_items(workspace_id uuid,project_id uuid,id uuid,classification_key text);
+          CREATE TABLE operational_projection_revisions(workspace_id uuid,project_id uuid,id uuid,authority_snapshot jsonb);
+          CREATE TABLE operational_bindings(
+            id uuid,workspace_id uuid,project_id uuid,work_item_id uuid,current_projection_revision_id uuid,
+            connection_header_id text,external_entity_type text,adapter_family text
+          );
+          CREATE TABLE dev_mm_poll_cursors(
+            workspace_id uuid,project_id uuid,channel_id text,lease_owner uuid,fence bigint,
+            lease_until timestamptz,polling_state text
+          );
+          CREATE TABLE dev_mm_poll_inbox(
+            workspace_id uuid,project_id uuid,channel_id text,post_id text,author_mm_user_id text,
+            processing_state text,processing_fence bigint,dm_state text,updated_at timestamptz
+          );
+          INSERT INTO platform_schema_versions VALUES('core',270,clock_timestamp());
+        `);
+        const runner = source.createQueryRunner();
+        await runner.connect();
+        try {
+          await new M0275DevMmClarifications1700000000275().up(runner);
+        } finally {
+          await runner.release();
+        }
+        const principalId = randomUUID();
+        const bindingIds = [randomUUID(), randomUUID()];
+        const authorId = "a".repeat(26);
+        await source.query("INSERT INTO projects VALUES($1,$2)", [
+          devQaWorkspaceId,
+          devQaProjectId,
+        ]);
+        await source.query("INSERT INTO identities VALUES($1)", [principalId]);
+        for (const [index, bindingId] of bindingIds.entries()) {
+          const itemId = randomUUID();
+          const projectionId = randomUUID();
+          const login = `ivan${index}`;
+          await source.query(
+            `INSERT INTO external_principal_bindings VALUES($1,$2,'jira',$3,'jira.local','EXTERNAL_HUMAN',
+             'VERIFIED',NULL,clock_timestamp(),$4)`,
+            [bindingId, devQaWorkspaceId, login, `sha256:${"a".repeat(64)}`],
+          );
+          await source.query("INSERT INTO work_items VALUES($1,$2,$3,'INTERNAL')", [
+            devQaWorkspaceId,
+            devQaProjectId,
+            itemId,
+          ]);
+          await source.query("INSERT INTO operational_projection_revisions VALUES($1,$2,$3,$4)", [
+            devQaWorkspaceId,
+            devQaProjectId,
+            projectionId,
+            { assignee: { externalPrincipalId: login } },
+          ]);
+          await source.query(
+            "INSERT INTO operational_bindings VALUES($1,$2,$3,$4,$5,'jira','REQUEST','jira-dc-10-v2')",
+            [randomUUID(), devQaWorkspaceId, devQaProjectId, itemId, projectionId],
+          );
+        }
+        vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({
+          state: "ALLOWED",
+          principalId,
+        });
+        const clarificationId = await source.transaction((manager) =>
+          createDevMmClarification(
+            manager,
+            {},
+            {
+              authorId,
+              postId: "b".repeat(26),
+              principalId,
+              kind: "ASSIGNED_COUNT",
+              candidateBindingIds: bindingIds,
+            },
+          ),
+        );
+        expect(clarificationId).toBeTruthy();
+        expect(
+          await source.query(
+            "SELECT expires_at - created_at = interval '10 minutes' AS exact_ttl FROM dev_mm_clarifications WHERE id=$1",
+            [clarificationId],
+          ),
+        ).toEqual([{ exact_ttl: true }]);
+        const owner = randomUUID();
+        const lease = { owner, fence: "1", initialized: true, anchorPostId: null };
+        await source.query(
+          "INSERT INTO dev_mm_poll_cursors VALUES($1,$2,$3,$4,1,clock_timestamp()+interval '1 minute','ACTIVE')",
+          [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, owner],
+        );
+        await source.query(
+          "INSERT INTO dev_mm_poll_inbox VALUES($1,$2,$3,$4,$5,'PROCESSING',1,'IN_FLIGHT',clock_timestamp())",
+          [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, "b".repeat(26), authorId],
+        );
+        const store = new DevMmPollStore(source, {
+          AWP_ENVIRONMENT: "NON_PROD",
+          AWP_SUPERADMIN_ENVIRONMENT: "dev",
+          AWP_DEV_MATTERMOST_ENABLED: "true",
+          AWP_DEV_HERMES_MM_POLLING_ENABLED: "true",
+        });
+        const prompt = {
+          postId: "b".repeat(26),
+          authorId,
+          principalId,
+          clarificationId: clarificationId!,
+          channelId: "c".repeat(26),
+          promptPostId: "d".repeat(26),
+        };
+        await expect(
+          store.recordClarificationDm(lease, { ...prompt, authorId: "e".repeat(26) }),
+        ).rejects.toThrow("DEV_MM_POLL_STATE_CONFLICT");
+        expect(await source.query("SELECT dm_state FROM dev_mm_poll_inbox")).toEqual([
+          { dm_state: "IN_FLIGHT" },
+        ]);
+        await store.recordClarificationDm(lease, prompt);
+        expect(await source.query("SELECT dm_state FROM dev_mm_poll_inbox")).toEqual([
+          { dm_state: "SENT" },
+        ]);
+        expect(
+          await source.query("SELECT dm_channel_id,prompt_post_id FROM dev_mm_clarifications"),
+        ).toEqual([{ dm_channel_id: prompt.channelId, prompt_post_id: prompt.promptPostId }]);
+        await expect(store.recordClarificationDm(lease, prompt)).rejects.toThrow(
+          "DEV_MM_POLL_STATE_CONFLICT",
+        );
+        const selection = {
+          authorId,
+          principalId,
+          clarificationId: clarificationId!,
+          bindingId: bindingIds[0]!,
+          channelId: prompt.channelId,
+          promptPostId: prompt.promptPostId,
+          replyPostId: "f".repeat(26),
+        };
+        const consume = () =>
+          source.transaction((manager) => consumeDevMmClarification(manager, {}, selection));
+        expect(await consume()).toEqual({
+          kind: "ASSIGNED_COUNT",
+          login: "ivan0",
+          connectionId: "jira",
+        });
+        expect(await consume()).toBeNull();
+        expect(
+          await source.query("SELECT state FROM dev_mm_clarifications WHERE id=$1", [
+            clarificationId,
+          ]),
+        ).toEqual([{ state: "PROCESSING" }]);
+        const pending = await store.nextClarification(lease);
+        expect(pending).toMatchObject({
+          clarificationId,
+          state: "PROCESSING",
+          bindingId: bindingIds[0],
+          replyPostId: selection.replyPostId,
+        });
+        const responseTarget = { ...selection, clarificationId: clarificationId! };
+        expect(await store.reserveClarificationResponse(lease, responseTarget)).toBe(true);
+        expect(await store.reserveClarificationResponse(lease, responseTarget)).toBe(false);
+        await store.recoverClarifications(lease);
+        expect(
+          await source.query("SELECT state,response_state FROM dev_mm_clarifications WHERE id=$1", [
+            clarificationId,
+          ]),
+        ).toEqual([{ state: "RESOLVED", response_state: "UNKNOWN" }]);
+        expect(await store.nextClarification(lease)).toBeNull();
+      } finally {
+        await source.destroy();
+        await postgres.stop();
+      }
+    },
+    120_000,
+  );
+});

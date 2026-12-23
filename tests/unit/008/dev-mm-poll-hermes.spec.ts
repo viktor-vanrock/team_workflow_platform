@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DevMmTaskFacts } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
+import type {
+  DevMmListFacts,
+  DevMmTaskFacts,
+} from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
+import { answerDevMmNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts";
 import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 
@@ -23,6 +27,9 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
     finish = fixtures.finish;
     pause = fixtures.pause;
   },
+}));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts", () => ({
+  answerDevMmNamedAssignee: vi.fn(),
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
   DevMmPollHttp: class {
@@ -69,10 +76,11 @@ describe("worker Hermes intent handling", () => {
   function setup(
     classify: (message: string) => Promise<unknown>,
     env: Readonly<Record<string, string | undefined>> = enabled,
-    chat?: (message: string, task?: DevMmTaskFacts) => Promise<unknown>,
+    chat?: (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => Promise<unknown>,
     clock?: () => number,
     readAssignee?: () => Promise<string | null>,
     readTask?: () => Promise<DevMmTaskFacts>,
+    readAssigneeIdentity?: () => Promise<{ login: string; displayName: string | null } | null>,
   ) {
     let transactionActive = false;
     const manager = { query: vi.fn().mockResolvedValue([]) };
@@ -95,21 +103,43 @@ describe("worker Hermes intent handling", () => {
       ...(clock ? { clock } : {}),
       ...(readAssignee ? { readAssignee } : {}),
       ...(readTask ? { readTask } : {}),
+      ...(readAssigneeIdentity ? { readAssigneeIdentity } : {}),
       classify: async (message) => {
         expect(transactionActive).toBe(false);
         return await classify(message);
       },
       ...(chat
         ? {
-            chat: async (message: string, task?: DevMmTaskFacts) => {
+            chat: async (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => {
               expect(transactionActive).toBe(false);
-              return await chat(message, task);
+              return list ? await chat(message, task, list) : await chat(message, task);
             },
           }
         : {}),
     });
     return { worker, manager };
   }
+
+  it("sends a named-assignee result privately after Hermes classifies the question", async () => {
+    fixtures.message = "@awp-bot сколько задач у Иван Петров?";
+    const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
+    vi.mocked(answerDevMmNamedAssignee).mockResolvedValue({ state: "ANSWER", text: "Найдено: 3" });
+    const { worker } = setup(
+      vi.fn().mockResolvedValue(classification),
+      enabled,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      vi.fn(),
+    );
+    await worker.run();
+    expect(answerDevMmNamedAssignee).toHaveBeenCalledWith(
+      expect.objectContaining({ classification, message: fixtures.message }),
+    );
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Найдено: 3" }));
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
 
   it("answers a task description using authorized Jira facts only in a private message", async () => {
     fixtures.message = "@awp-bot какое описание QA-123?";
@@ -329,9 +359,7 @@ describe("worker Hermes intent handling", () => {
       chat,
     ).worker.run();
     expect(chat).toHaveBeenCalledOnce();
-    expect(fixtures.publicDeliver.mock.calls[0]![0].text).toBe(
-      "Ответ Hermes без доступа к Jira и данным задач:\n100 сантиметров",
-    );
+    expect(fixtures.publicDeliver.mock.calls[0]![0].text).toBe("100 сантиметров");
     expect(fixtures.deliver).not.toHaveBeenCalled();
     expect(currentDevMmPollReadAuthority).toHaveBeenCalledTimes(2);
   });
@@ -398,6 +426,113 @@ describe("worker Hermes intent handling", () => {
     },
   );
 
+  it("uses Hermes to frame an authorized list and rechecks the same data before private delivery", async () => {
+    fixtures.message = "@awp-bot какие сейчас есть задачи";
+    const chat = vi.fn().mockResolvedValue({ answer: "Вот задачи проекта:\nQA-1 — Тест: NEW" });
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("UNKNOWN"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    );
+    manager.query.mockResolvedValue([
+      {
+        id: "id",
+        external_key: "QA-1",
+        title: "Тест",
+        normalized_status: "NEW",
+        state: "NEW",
+        classification_key: "INTERNAL",
+      },
+    ]);
+    await worker.run();
+    expect(chat).toHaveBeenCalledWith(fixtures.message, undefined, {
+      lines: ["QA-1 — Тест: NEW"],
+      hasMore: false,
+      scope: "PROJECT",
+    });
+    expect(manager.query).toHaveBeenCalledTimes(2);
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Последние задачи проекта в AWP:\nВот задачи проекта:\nQA-1 — Тест: NEW",
+      }),
+    );
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver a list if rights are revoked during the model call", async () => {
+    fixtures.message = "@awp-bot какие сейчас есть задачи";
+    const chat = vi.fn(async () => {
+      vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" });
+      return { answer: "QA-1 — Тест: NEW" };
+    });
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("UNKNOWN"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    );
+    manager.query.mockResolvedValue([
+      {
+        id: "id",
+        external_key: "QA-1",
+        title: "Тест",
+        normalized_status: "NEW",
+        state: "NEW",
+        classification_key: "INTERNAL",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("falls back to verified rows if the model changes or omits task facts", async () => {
+    fixtures.message = "@awp-bot какие сейчас есть задачи";
+    const chat = vi.fn().mockResolvedValue({ answer: "QA-1 — Тест: DONE" });
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("UNKNOWN"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    );
+    manager.query.mockResolvedValue([
+      {
+        id: "id",
+        external_key: "QA-1",
+        title: "Тест",
+        normalized_status: "NEW",
+        state: "NEW",
+        classification_key: "INTERNAL",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Последние задачи проекта в AWP:\nQA-1 — Тест: NEW" }),
+    );
+  });
+
+  it("does not deliver an old list if the data changes while Hermes is answering", async () => {
+    fixtures.message = "@awp-bot какие сейчас есть задачи";
+    const chat = vi.fn().mockResolvedValue({ answer: "QA-1 — Тест: NEW" });
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("UNKNOWN"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    );
+    const row = {
+      id: "id",
+      external_key: "QA-1",
+      title: "Тест",
+      normalized_status: "NEW",
+      state: "NEW",
+      classification_key: "INTERNAL",
+    };
+    manager.query
+      .mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([{ ...row, normalized_status: "DONE" }]);
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
   it("uses command help if chat fails", async () => {
     const chat = vi.fn().mockRejectedValue(new Error("secret"));
     await setup(
@@ -434,6 +569,37 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
+  it.each(["UNKNOWN", "ASSIGNEE", "GENERAL"])(
+    "answers the reported task list question privately when the classifier returns %s",
+    async (classification) => {
+      fixtures.message = "@awp-bot какие сейчас есть задачи";
+      const classify = vi.fn().mockResolvedValue(classification);
+      const chat = vi.fn();
+      const { worker, manager } = setup(
+        classify,
+        { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+        chat,
+      );
+      manager.query.mockResolvedValue([
+        {
+          id: "id",
+          external_key: "QA-1",
+          title: "Тест",
+          normalized_status: "NEW",
+          state: "NEW",
+          classification_key: "INTERNAL",
+        },
+      ]);
+      await worker.run();
+      expect(classify).toHaveBeenCalledOnce();
+      expect(fixtures.deliver).toHaveBeenCalledWith(
+        expect.objectContaining({ text: expect.stringContaining("QA-1 — Тест: NEW") }),
+      );
+      expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+      expect(chat).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     "AWP_ENVIRONMENT",
     "AWP_SUPERADMIN_ENVIRONMENT",
@@ -445,11 +611,62 @@ describe("worker Hermes intent handling", () => {
     expect(classify).not.toHaveBeenCalled();
   });
 
-  it("does not send existing commands to the model", async () => {
+  it("sends existing commands to Hermes before using the local fallback", async () => {
     fixtures.message = "@awp-bot мои запросы";
-    const classify = vi.fn();
+    const classify = vi.fn().mockResolvedValue("UNKNOWN");
     await setup(classify).worker.run();
-    expect(classify).not.toHaveBeenCalled();
+    expect(classify).toHaveBeenCalledOnce();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Запросы не найдены");
+  });
+
+  it("keeps a recognized task request private if Hermes classifies it as general", async () => {
+    fixtures.message = "@awp-bot мои запросы";
+    const chat = vi.fn();
+    await setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    ).worker.run();
+    expect(chat).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Запросы не найдены");
+  });
+
+  it("does not replace an explicit assignee question with the author's requests", async () => {
+    fixtures.message = "@awp-bot сколько задач на Алисе?";
+    const { worker, manager } = setup(vi.fn().mockResolvedValue("MINE"));
+    await worker.run();
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Jira-логин");
+  });
+
+  it("lets Hermes phrase the authorized list assigned to a Jira login privately", async () => {
+    fixtures.message = "@awp-bot покажи задачи исполнителя jira:ivan";
+    const chat = vi.fn().mockResolvedValue({ answer: "Нашёл:\nQA-1 — Задача: NEW" });
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("ASSIGNEE"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+    );
+    manager.query.mockResolvedValue([
+      {
+        id: "id",
+        external_key: "QA-1",
+        title: "Задача",
+        normalized_status: "NEW",
+        state: "NEW",
+        classification_key: "INTERNAL",
+        total: "1",
+      },
+    ]);
+    await worker.run();
+    expect(chat).toHaveBeenCalledWith(fixtures.message, undefined, {
+      lines: ["QA-1 — Задача: NEW"],
+      hasMore: false,
+      scope: "ASSIGNED",
+    });
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("неполными или устаревшими");
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
   it.each(["UNBOUND", "DENIED"] as const)("does not classify if access is %s", async (state) => {

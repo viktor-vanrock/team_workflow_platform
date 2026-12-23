@@ -19,16 +19,14 @@ it("checks task classification and binding before resolving a Jira assignee", as
   const authority = vi.mocked(currentDevMmPollReadAuthority);
   authority.mockReset().mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
   const manager = {
-    query: vi
-      .fn()
-      .mockResolvedValue([
-        {
-          classification_key: "INTERNAL",
-          binding_id: "binding",
-          connection_header_id: "connection",
-          external_entity_id: "42",
-        },
-      ]),
+    query: vi.fn().mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "42",
+      },
+    ]),
   };
   expect(await resolveDevMmAssigneeTarget(manager as never, {}, "user", "QA-123")).toMatchObject({
     state: "ALLOWED",
@@ -80,6 +78,215 @@ it("accepts only bounded model intents and extracts an unambiguous status key lo
   });
 });
 
+it("recognizes assigned tasks without assuming a name is a Jira identity", () => {
+  expect(parseDevMmPollRequest("@awp-bot какие задачи назначены мне?")).toEqual({
+    kind: "ASSIGNED_TASKS",
+    target: "SELF",
+    count: false,
+  });
+  expect(parseDevMmPollRequest("сколько задач у меня?")).toEqual({
+    kind: "ASSIGNED_TASKS",
+    target: "SELF",
+    count: true,
+  });
+  expect(parseDevMmPollRequest("покажи задачи исполнителя jira:ivan.petrov")).toEqual({
+    kind: "ASSIGNED_TASKS",
+    target: "JIRA_LOGIN",
+    login: "ivan.petrov",
+    count: false,
+  });
+  expect(parseDevMmPollRequest("сколько задач у Ивана?")).toEqual({ kind: "ASSIGNEE" });
+  expect(parseDevMmPollRequest("какие задачи назначены мне и в работе?").kind).not.toBe(
+    "ASSIGNED_TASKS",
+  );
+  expect(devMmClassifiedIntent("мои назначенные задачи", "MINE")).toEqual({ kind: "ASSIGNEE" });
+  expect(
+    devMmClassifiedIntent("задачи Ивана", {
+      intent: "ASSIGNED_PERSON",
+      name: "Ивана",
+      operation: "LIST",
+    }),
+  ).toEqual({ kind: "ASSIGNEE" });
+});
+
+it("lists only linked AWP tasks for the explicitly specified Jira login", async () => {
+  const authority = vi.mocked(currentDevMmPollReadAuthority);
+  authority.mockReset().mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValueOnce([{ connection_header_id: "connection", classifications: ["INTERNAL"] }])
+      .mockResolvedValueOnce([
+        {
+          id: "id",
+          external_key: "QA-1",
+          title: "Задача",
+          normalized_status: "NEW",
+          state: "NEW",
+          classification_key: "INTERNAL",
+          total: "1",
+        },
+      ]),
+  };
+  const answer = await answerDevMmPollRequest(
+    manager as never,
+    {},
+    "user",
+    "задачи",
+    { kind: "ASSIGNED_TASKS", target: "JIRA_LOGIN", login: "ivan", count: false },
+    undefined,
+    true,
+  );
+  expect(answer.text).toContain("QA-1 — Задача: NEW");
+  expect(answer.text).toContain("связанные с AWP");
+  expect(answer.text).toContain("неполными или устаревшими");
+  expect(answer.listFacts).toEqual({
+    lines: ["QA-1 — Задача: NEW"],
+    hasMore: false,
+    scope: "ASSIGNED",
+  });
+  expect(answer.listSnapshot).toBeDefined();
+  expect(manager.query.mock.calls[1]![1]).toEqual(expect.arrayContaining(["ivan", "connection"]));
+  expect(manager.query.mock.calls[1]![0]).toContain(
+    "p.authority_snapshot->'assignee'->>'externalPrincipalId'=$3",
+  );
+  expect(authority).toHaveBeenCalledTimes(3);
+});
+
+it("does not combine identical Jira logins from different connections", async () => {
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi.fn().mockResolvedValue([
+      { connection_header_id: "first", classifications: ["INTERNAL"] },
+      { connection_header_id: "second", classifications: ["INTERNAL"] },
+    ]),
+  };
+  const result = await answerDevMmPollRequest(manager as never, {}, "user", "задачи", {
+    kind: "ASSIGNED_TASKS",
+    target: "JIRA_LOGIN",
+    login: "ivan",
+    count: true,
+  });
+  expect(result.text).toContain("нескольких подключениях");
+  expect(manager.query).toHaveBeenCalledOnce();
+});
+
+it("rechecks access before disclosing whether a Jira login matches", async () => {
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" })
+    .mockResolvedValueOnce({ state: "DENIED" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValue([{ connection_header_id: "connection", classifications: ["INTERNAL"] }]),
+  };
+  expect(
+    await answerDevMmPollRequest(manager as never, {}, "user", "задачи", {
+      kind: "ASSIGNED_TASKS",
+      target: "JIRA_LOGIN",
+      login: "ivan",
+      count: true,
+    }),
+  ).toEqual({ state: "DENIED" });
+  expect(manager.query).toHaveBeenCalledOnce();
+});
+
+it("requires an unambiguous verified Jira binding for assigned-to-me requests", async () => {
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = { query: vi.fn().mockResolvedValue([]) };
+  const answer = await answerDevMmPollRequest(manager as never, {}, "user", "задачи", {
+    kind: "ASSIGNED_TASKS",
+    target: "SELF",
+    count: true,
+  });
+  expect(answer.text).toContain("нет однозначной подтверждённой привязки");
+  expect(manager.query).toHaveBeenCalledTimes(1);
+});
+
+it("counts the verified user's linked tasks and denies revoked access", async () => {
+  const authority = vi.mocked(currentDevMmPollReadAuthority);
+  authority
+    .mockReset()
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" })
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValueOnce([
+        { connection_header_id: "connection", external_principal_id: "ivan" },
+      ])
+      .mockResolvedValueOnce([{ classification_key: "INTERNAL", total: "12" }]),
+  };
+  const intent = { kind: "ASSIGNED_TASKS", target: "SELF", count: true } as const;
+  const answer = await answerDevMmPollRequest(manager as never, {}, "user", "задачи", intent);
+  expect(answer.text).toContain("найдено задач: 12");
+  expect(manager.query.mock.calls[1]![1]).toEqual(expect.arrayContaining(["ivan", "connection"]));
+  authority
+    .mockReset()
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" })
+    .mockResolvedValueOnce({ state: "DENIED" });
+  manager.query
+    .mockReset()
+    .mockResolvedValueOnce([{ connection_header_id: "connection", external_principal_id: "ivan" }])
+    .mockResolvedValueOnce([{ classification_key: "INTERNAL", total: "1" }]);
+  expect(await answerDevMmPollRequest(manager as never, {}, "user", "задачи", intent)).toEqual({
+    state: "DENIED",
+  });
+});
+
+it("scopes a chosen verified Jira binding to its exact connection", async () => {
+  const bindingId = "00000000-0000-4000-8000-000000000001";
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockReset()
+    .mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValueOnce([{ connection_header_id: "jira-one", external_principal_id: "ivan" }])
+      .mockResolvedValueOnce([{ classification_key: "INTERNAL", total: "2" }]),
+  };
+  const intent = { kind: "ASSIGNED_TASKS", target: "JIRA_BINDING", bindingId, count: true } as const;
+  expect(
+    (await answerDevMmPollRequest(manager as never, {}, "user", "задачи", intent)).text,
+  ).toContain("найдено задач: 2");
+  expect(manager.query.mock.calls[0]![0]).toContain("e.state='VERIFIED'");
+  expect(manager.query.mock.calls[0]![0]).toContain("e.revoked_at IS NULL");
+  expect(manager.query.mock.calls[1]![1]).toEqual(expect.arrayContaining(["ivan", "jira-one"]));
+  manager.query.mockReset().mockResolvedValueOnce([]);
+  expect(await answerDevMmPollRequest(manager as never, {}, "user", "задачи", intent)).toEqual({
+    state: "DENIED",
+  });
+});
+
+it("checks classifications of all counted tasks, not only the returned page", async () => {
+  const authority = vi.mocked(currentDevMmPollReadAuthority);
+  authority
+    .mockReset()
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" })
+    .mockResolvedValueOnce({ state: "DENIED" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValueOnce([{ connection_header_id: "jira", external_principal_id: "ivan" }])
+      .mockResolvedValueOnce([
+        { classification_key: "PUBLIC", total: "12", has_public: true, has_internal: true },
+      ]),
+  };
+  expect(
+    await answerDevMmPollRequest(manager as never, {}, "user", "задачи", {
+      kind: "ASSIGNED_TASKS",
+      target: "SELF",
+      count: true,
+    }),
+  ).toEqual({ state: "DENIED" });
+  expect(authority).toHaveBeenLastCalledWith(manager, {}, "user", ["PUBLIC", "INTERNAL"]);
+});
+
 it("accepts only validated search actions and does not broaden personal or assignee searches", () => {
   const action = { intent: "SEARCH_TASKS", scope: "PROJECT", statuses: ["NEW", "IN_PROGRESS"] };
   expect(devMmClassifiedIntent("покажи новые и в работе", action)).toEqual({
@@ -96,6 +303,53 @@ it("accepts only validated search actions and does not broaden personal or assig
     kind: "UNKNOWN",
   });
 });
+
+it.each(["UNKNOWN", "ASSIGNEE", "MINE", "GENERAL"])(
+  "handles the reported unfiltered list questions after classification %s",
+  (classification) => {
+    for (const message of [
+      "@awp-bot какие сейчас есть запросы",
+      "@awp-bot какие сейчас есть задачи?",
+    ])
+      expect(devMmClassifiedIntent(message, classification)).toEqual({
+        kind: "LIST_TASKS",
+        scope: "PROJECT",
+      });
+    expect(devMmClassifiedIntent("какие сейчас есть задачи у Алисы", classification).kind).not.toBe(
+      "LIST_TASKS",
+    );
+  },
+);
+
+it.each(["PROJECT", "MINE"] as const)(
+  "lists %s tasks with project and access checks",
+  async (scope) => {
+    const authority = vi.mocked(currentDevMmPollReadAuthority);
+    authority.mockReset().mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+    const manager = {
+      query: vi.fn().mockResolvedValue([
+        {
+          id: "id",
+          external_key: "QA-1",
+          title: "Тест",
+          normalized_status: "NEW",
+          state: "NEW",
+          classification_key: "INTERNAL",
+        },
+      ]),
+    };
+    const result = await answerDevMmPollRequest(manager as never, {}, "user", "какие задачи?", {
+      kind: "LIST_TASKS",
+      scope,
+    });
+    expect(result.text).toContain("QA-1 — Тест: NEW");
+    expect(manager.query.mock.calls[0]![0]).toContain(
+      "w.classification_key IN ('PUBLIC','INTERNAL')",
+    );
+    expect(manager.query.mock.calls[0]![1]).toHaveLength(scope === "MINE" ? 3 : 2);
+    expect(authority).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each(["PROJECT", "MINE"] as const)(
   "searches %s tasks with bounded statuses and rechecks rights",

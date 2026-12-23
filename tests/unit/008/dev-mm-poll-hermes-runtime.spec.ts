@@ -106,6 +106,20 @@ it("preserves the validated task search action", async () => {
   expect(await classify("покажи новые задачи")).toEqual(action);
 });
 
+it("preserves the validated unfiltered task list action", async () => {
+  const action = { intent: "LIST_TASKS", scope: "PROJECT" };
+  mocks.fetch.mockResolvedValue(Response.json(action));
+  const classify = await classifier();
+  expect(await classify("покажи все задачи проекта")).toEqual(action);
+});
+
+it("preserves a validated person action for the worker", async () => {
+  const action = { intent: "ASSIGNED_PERSON", name: "Иване", operation: "COUNT" };
+  mocks.fetch.mockResolvedValue(Response.json(action));
+  const classify = await classifier();
+  expect(await classify("сколько задач на Иване")).toEqual(action);
+});
+
 it.each([
   { projectIds: ["other"], validUntil },
   { projectIds: ["project", "other"], validUntil },
@@ -155,6 +169,26 @@ it("checks a separate published policy before calling the chat route", async () 
   mocks.fetch.mockClear();
   await expect(chat("question")).rejects.toThrow("DEV_MM_HERMES_POLICY_MISSING");
   expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("sends authorized bounded list facts and validates the response", async () => {
+  await classifier();
+  const list = { lines: ["QA-1 — Тест: NEW"], hasMore: false, scope: "PROJECT" as const };
+  const chat = mocks.createLoop.mock.calls[0]![0].chat as (
+    message: string,
+    task: undefined,
+    facts: typeof list,
+  ) => Promise<unknown>;
+  mocks.fetch.mockResolvedValue(Response.json({ answer: "Вот задача:\nQA-1 — Тест: NEW" }));
+  expect(await chat("какие задачи?", undefined, list)).toEqual({
+    answer: "Вот задача:\nQA-1 — Тест: NEW",
+  });
+  expect(mocks.fetch).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ body: JSON.stringify({ message: "какие задачи?", list }) }),
+  );
+  mocks.fetch.mockResolvedValue(Response.json({ answer: "QA-1 — Тест: DONE" }));
+  await expect(chat("какие задачи?", undefined, list)).rejects.toThrow();
 });
 
 it.each([

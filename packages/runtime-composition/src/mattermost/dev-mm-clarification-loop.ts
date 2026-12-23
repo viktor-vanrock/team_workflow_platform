@@ -1,0 +1,92 @@
+import type { DataSource } from "typeorm";
+
+import { readDevMmClarificationReply } from "./dev-mm-clarification-reply.ts";
+import { consumeDevMmClarification } from "./dev-mm-clarifications.ts";
+import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
+import { deliverDevMmClarification } from "./dev-mm-poll-delivery.ts";
+import { logDevMmPoll } from "./dev-mm-poll-diagnostics.ts";
+import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
+import type {
+  DevMmPollClarification,
+  DevMmPollLease,
+  DevMmPollStore,
+} from "./dev-mm-poll-store.ts";
+
+export async function processDevMmClarification(input: {
+  source: DataSource;
+  env: Readonly<Record<string, string | undefined>>;
+  store: DevMmPollStore;
+  lease: DevMmPollLease;
+  authorization: DevMmPollAuthorization;
+  target: DevMmPollClarification;
+  open: (
+    target: DevMmPollClarification,
+  ) => Promise<{ page: (page: number, perPage: number) => Promise<unknown>; close: () => void }>;
+  post: (path: string, body: unknown) => Promise<Response>;
+  clock?: () => number;
+}): Promise<number> {
+  const target = input.target;
+  let bindingId = target.bindingId;
+  let replyPostId = target.replyPostId;
+  if (target.state === "PENDING") {
+    const reader = await input.open(target);
+    try {
+      const reply = await readDevMmClarificationReply({
+        channelId: target.channelId,
+        authorId: target.authorId,
+        promptPostId: target.promptPostId,
+        candidateCount: target.candidateBindingIds.length,
+        fetchPage: async (page, perPage) => {
+          await input.store.renew(input.lease);
+          return await reader.page(page, perPage);
+        },
+      });
+      if (reply.state !== "CHOICE") return 0;
+      bindingId = target.candidateBindingIds[reply.candidateIndex] ?? null;
+      replyPostId = reply.postId;
+      if (!bindingId) return 0;
+      const selected = await input.source.transaction((manager) =>
+        consumeDevMmClarification(manager, input.env, {
+          ...target,
+          bindingId: bindingId!,
+          replyPostId: replyPostId!,
+        }),
+      );
+      if (!selected) return 0;
+    } finally {
+      reader.close();
+    }
+  }
+  if (!bindingId || !replyPostId) return 0;
+  const answer = await input.source.transaction((manager) =>
+    answerDevMmPollRequest(
+      manager,
+      input.env,
+      target.authorId,
+      "",
+      {
+        kind: "ASSIGNED_TASKS",
+        target: "JIRA_BINDING",
+        bindingId,
+        count: target.kind === "ASSIGNED_COUNT",
+      },
+      target.principalId,
+    ),
+  );
+  if (answer.state !== "ANSWER" || !answer.text) return 0;
+  const delivery = await deliverDevMmClarification({
+    store: input.store,
+    lease: input.lease,
+    authorization: input.authorization,
+    clarification: { ...target, bindingId, replyPostId },
+    text: answer.text,
+    post: input.post,
+    ...(input.clock ? { clock: input.clock } : {}),
+  });
+  logDevMmPoll(
+    delivery.code === "DELIVERED" ? "DELIVERED" : "FAILED",
+    delivery.code === "DELIVERED" ? "OK" : delivery.code === "AMBIGUOUS" ? "OTHER" : delivery.code,
+    delivery.httpStatus,
+  );
+  return delivery.retryAfterMs;
+}

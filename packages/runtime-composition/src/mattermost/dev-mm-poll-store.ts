@@ -3,6 +3,8 @@ import type { DataSource, EntityManager } from "typeorm";
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
 import { devMmPollBoundRateSeconds, devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
+import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
 
 const scope = [devQaWorkspaceId, devQaProjectId, devMattermostChannelId] as const;
 const mmId = /^[a-z0-9]{26}$/u;
@@ -15,6 +17,19 @@ export interface DevMmPollLease {
   readonly fence: string;
   readonly initialized: boolean;
   readonly anchorPostId: string | null;
+}
+
+export interface DevMmPollClarification {
+  readonly clarificationId: string;
+  readonly principalId: string;
+  readonly authorId: string;
+  readonly channelId: string;
+  readonly promptPostId: string;
+  readonly candidateBindingIds: string[];
+  readonly kind: "ASSIGNED_COUNT" | "ASSIGNED_LIST";
+  readonly state: "PENDING" | "PROCESSING";
+  readonly bindingId: string | null;
+  readonly replyPostId: string | null;
 }
 
 export class DevMmPollStore {
@@ -287,6 +302,260 @@ export class DevMmPollStore {
         ),
       );
       if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    });
+  }
+
+  async recordClarificationDm(
+    lease: DevMmPollLease,
+    input: Readonly<{
+      postId: string;
+      authorId: string;
+      principalId: string;
+      clarificationId: string;
+      channelId: string;
+      promptPostId: string;
+    }>,
+  ): Promise<void> {
+    if (
+      !mmId.test(input.postId) ||
+      !mmId.test(input.authorId) ||
+      !uuid.test(input.principalId) ||
+      !uuid.test(input.clarificationId) ||
+      !mmId.test(input.channelId) ||
+      input.channelId === devMattermostChannelId ||
+      !mmId.test(input.promptPostId)
+    )
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollReadAuthority(manager, this.env, input.authorId);
+      if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId)
+        throw new Error("DEV_MM_POLL_AUTH_DENIED");
+      const rows = returned(
+        await manager.query(
+          `UPDATE dev_mm_clarifications c SET dm_channel_id=$8,prompt_post_id=$9,updated_at=clock_timestamp()
+           FROM dev_mm_poll_inbox i
+           WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.source_post_id=$4
+             AND c.id=$6 AND c.author_mm_user_id=$7 AND c.principal_id=$10
+             AND c.state='PENDING' AND c.expires_at>clock_timestamp()
+             AND c.dm_channel_id IS NULL AND c.prompt_post_id IS NULL
+             AND i.workspace_id=c.workspace_id AND i.project_id=c.project_id
+             AND i.channel_id=$3 AND i.post_id=c.source_post_id AND i.author_mm_user_id=c.author_mm_user_id
+             AND i.processing_state='PROCESSING' AND i.processing_fence=$5 AND i.dm_state='IN_FLIGHT'
+           RETURNING c.id`,
+          [
+            ...scope,
+            input.postId,
+            lease.fence,
+            input.clarificationId,
+            input.authorId,
+            input.channelId,
+            input.promptPostId,
+            input.principalId,
+          ],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+      const recorded = returned(
+        await manager.query(
+          "UPDATE dev_mm_poll_inbox SET dm_state='SENT',updated_at=clock_timestamp() WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND post_id=$4 AND author_mm_user_id=$6 AND processing_state='PROCESSING' AND processing_fence=$5 AND dm_state='IN_FLIGHT' RETURNING 1",
+          [...scope, input.postId, lease.fence, input.authorId],
+        ),
+      );
+      if (recorded.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    });
+  }
+
+  async reserveClarificationResponse(
+    lease: DevMmPollLease,
+    input: Readonly<{
+      clarificationId: string;
+      principalId: string;
+      authorId: string;
+      channelId: string;
+      promptPostId: string;
+      bindingId: string;
+      replyPostId: string;
+    }>,
+  ): Promise<boolean> {
+    if (
+      !uuid.test(input.clarificationId) ||
+      !uuid.test(input.principalId) ||
+      !uuid.test(input.bindingId) ||
+      !mmId.test(input.authorId) ||
+      !mmId.test(input.channelId) ||
+      !mmId.test(input.promptPostId) ||
+      !mmId.test(input.replyPostId)
+    )
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = (await manager.query(
+        `SELECT w.classification_key FROM external_principal_bindings e
+         JOIN operational_bindings b ON b.workspace_id=e.workspace_id AND b.connection_header_id=e.connection_header_id
+         JOIN operational_projection_revisions p ON (p.workspace_id,p.project_id,p.id)=(b.workspace_id,b.project_id,b.current_projection_revision_id)
+         JOIN work_items w ON (w.workspace_id,w.project_id,w.id)=(b.workspace_id,b.project_id,b.work_item_id)
+         WHERE e.workspace_id=$1 AND b.project_id=$2 AND e.id=$3
+           AND e.provider_namespace='jira.local' AND e.external_principal_kind='EXTERNAL_HUMAN'
+           AND e.state='VERIFIED' AND e.revoked_at IS NULL AND e.verified_at IS NOT NULL
+           AND e.verification_evidence_hash ~ '^sha256:[0-9a-f]{64}$'
+           AND b.adapter_family='jira-dc-10-v2' AND b.external_entity_type='REQUEST'
+           AND w.classification_key IN ('PUBLIC','INTERNAL')
+           AND p.authority_snapshot->'assignee'->>'externalPrincipalId'=e.external_principal_id
+         ORDER BY b.id LIMIT 501 FOR SHARE OF e,b,p,w`,
+        [devQaWorkspaceId, devQaProjectId, input.bindingId],
+      )) as { classification_key: string }[];
+      if (rows.length < 1 || rows.length > 500) return false;
+      const authority = await currentDevMmPollReadAuthority(
+        manager,
+        this.env,
+        input.authorId,
+        [...new Set(rows.map((row) => row.classification_key))],
+      );
+      if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return false;
+      const reserved = returned(
+        await manager.query(
+          `UPDATE dev_mm_clarifications SET response_state='IN_FLIGHT',updated_at=clock_timestamp()
+           WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND principal_id=$4 AND author_mm_user_id=$5
+             AND dm_channel_id=$6 AND prompt_post_id=$7 AND selected_binding_id=$8 AND reply_post_id=$9
+             AND state='PROCESSING' AND response_state='NOT_STARTED' AND expires_at>clock_timestamp()
+           RETURNING id`,
+          [devQaWorkspaceId, devQaProjectId, input.clarificationId, input.principalId, input.authorId,
+            input.channelId, input.promptPostId, input.bindingId, input.replyPostId],
+        ),
+      );
+      return reserved.length === 1;
+    });
+  }
+
+  async finishClarificationResponse(
+    lease: DevMmPollLease,
+    clarificationId: string,
+    result: "SENT" | "UNKNOWN",
+  ): Promise<void> {
+    if (!uuid.test(clarificationId) || (result !== "SENT" && result !== "UNKNOWN"))
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned(
+        await manager.query(
+          `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state=$4,updated_at=clock_timestamp()
+           WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND state='PROCESSING' AND response_state='IN_FLIGHT'
+           RETURNING id`,
+          [devQaWorkspaceId, devQaProjectId, clarificationId, result],
+        ),
+      );
+      if (rows.length !== 1) throw new Error("DEV_MM_POLL_STATE_CONFLICT");
+    });
+  }
+
+  async clarificationResponseAllowed(
+    lease: DevMmPollLease,
+    input: Readonly<{
+      clarificationId: string;
+      principalId: string;
+      authorId: string;
+      channelId: string;
+      promptPostId: string;
+      bindingId: string;
+      replyPostId: string;
+    }>,
+    expectedText: string,
+  ): Promise<boolean> {
+    if (
+      !uuid.test(input.clarificationId) || !uuid.test(input.principalId) ||
+      !uuid.test(input.bindingId) || !mmId.test(input.authorId) || !mmId.test(input.channelId) ||
+      !mmId.test(input.promptPostId) || !mmId.test(input.replyPostId) ||
+      !expectedText || expectedText.length > 4096
+    )
+      throw new Error("DEV_MM_POLL_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = (await manager.query(
+        `SELECT request_kind FROM dev_mm_clarifications
+         WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND principal_id=$4 AND author_mm_user_id=$5
+           AND dm_channel_id=$6 AND prompt_post_id=$7 AND selected_binding_id=$8 AND reply_post_id=$9
+           AND state='PROCESSING' AND response_state='IN_FLIGHT' AND expires_at>clock_timestamp() FOR SHARE`,
+        [devQaWorkspaceId, devQaProjectId, input.clarificationId, input.principalId, input.authorId,
+          input.channelId, input.promptPostId, input.bindingId, input.replyPostId],
+      )) as { request_kind: "ASSIGNED_COUNT" | "ASSIGNED_LIST" }[];
+      if (rows.length !== 1) return false;
+      const answer = await answerDevMmPollRequest(manager, this.env, input.authorId, "", {
+        kind: "ASSIGNED_TASKS",
+        target: "JIRA_BINDING",
+        bindingId: input.bindingId,
+        count: rows[0]!.request_kind === "ASSIGNED_COUNT",
+      }, input.principalId);
+      return answer.state === "ANSWER" && answer.text === expectedText;
+    });
+  }
+
+  async recoverClarifications(lease: DevMmPollLease): Promise<void> {
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(
+        `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state='UNKNOWN',updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND project_id=$2 AND state='PROCESSING' AND response_state='IN_FLIGHT'`,
+        [devQaWorkspaceId, devQaProjectId],
+      );
+      await manager.query(
+        `UPDATE dev_mm_clarifications SET state='EXPIRED',updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND project_id=$2 AND state IN ('PENDING','PROCESSING')
+           AND response_state='NOT_STARTED' AND expires_at<=clock_timestamp()`,
+        [devQaWorkspaceId, devQaProjectId],
+      );
+      await manager.query(
+        `DELETE FROM dev_mm_clarifications WHERE id IN (
+           SELECT id FROM dev_mm_clarifications WHERE workspace_id=$1 AND project_id=$2
+             AND state IN ('RESOLVED','EXPIRED','CANCELLED') AND updated_at<clock_timestamp()-interval '7 days'
+           ORDER BY updated_at LIMIT 100
+         )`,
+        [devQaWorkspaceId, devQaProjectId],
+      );
+    });
+  }
+
+  async nextClarification(lease: DevMmPollLease): Promise<DevMmPollClarification | null> {
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = returned<{
+        id: string;
+        principal_id: string;
+        author_mm_user_id: string;
+        dm_channel_id: string;
+        prompt_post_id: string;
+        candidate_binding_ids: string[];
+        request_kind: "ASSIGNED_COUNT" | "ASSIGNED_LIST";
+        state: "PENDING" | "PROCESSING";
+        selected_binding_id: string | null;
+        reply_post_id: string | null;
+      }>(await manager.query(
+        `UPDATE dev_mm_clarifications SET checked_at=clock_timestamp()
+         WHERE id=(SELECT id FROM dev_mm_clarifications
+           WHERE workspace_id=$1 AND project_id=$2 AND state IN ('PENDING','PROCESSING')
+             AND response_state='NOT_STARTED' AND expires_at>clock_timestamp()
+             AND dm_channel_id IS NOT NULL AND prompt_post_id IS NOT NULL
+             AND (checked_at IS NULL OR checked_at<clock_timestamp()-interval '15 seconds')
+           ORDER BY checked_at ASC NULLS FIRST,id
+           LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING id,principal_id,author_mm_user_id,dm_channel_id,prompt_post_id,candidate_binding_ids,
+                   request_kind,state,selected_binding_id,reply_post_id`,
+        [devQaWorkspaceId, devQaProjectId],
+      ));
+      if (!rows.length) return null;
+      const row = rows[0]!;
+      return {
+        clarificationId: row.id,
+        principalId: row.principal_id,
+        authorId: row.author_mm_user_id,
+        channelId: row.dm_channel_id,
+        promptPostId: row.prompt_post_id,
+        candidateBindingIds: row.candidate_binding_ids,
+        kind: row.request_kind,
+        state: row.state,
+        bindingId: row.selected_binding_id,
+        replyPostId: row.reply_post_id,
+      };
     });
   }
 

@@ -13,6 +13,77 @@ export type DevMmPollDeliveryResult = Readonly<{
   retryAfterMs: number;
 }>;
 
+export async function deliverDevMmClarification(input: {
+  store: Pick<DevMmPollStore, "renew" | "reserveClarificationResponse" | "finishClarificationResponse" | "clarificationResponseAllowed">;
+  lease: DevMmPollLease;
+  authorization: DevMmPollAuthorization;
+  clarification: {
+    clarificationId: string;
+    principalId: string;
+    authorId: string;
+    channelId: string;
+    promptPostId: string;
+    bindingId: string;
+    replyPostId: string;
+  };
+  text: string;
+  post: (path: string, body: unknown) => Promise<Response>;
+  clock?: () => number;
+}): Promise<DevMmPollDeliveryResult> {
+  const target = input.clarification;
+  const gate = input.authorization.clarificationDelivery(
+    target.authorId,
+    target.channelId,
+    target.promptPostId,
+    input.text,
+  );
+  await input.store.renew(input.lease);
+  if (!(await input.store.reserveClarificationResponse(input.lease, target))) {
+    gate.close();
+    return { code: "OTHER", httpStatus: 0, retryAfterMs: 0 };
+  }
+  let status = 0;
+  let retryAfterMs = 0;
+  try {
+    const send = async (path: string, body: unknown) => {
+      await input.store.renew(input.lease);
+      if (!(await input.store.clarificationResponseAllowed(input.lease, target, input.text)))
+        throw new Error("DEV_MM_CLARIFICATION_ACCESS_DENIED");
+      gate.claim("POST", path, body);
+      status = 0;
+      const response = await input.post(path, body);
+      status = response.status;
+      if (!response.ok) {
+        if (status === 429)
+          retryAfterMs = devMmPollRetryAfter(response.headers.get("retry-after"), (input.clock ?? Date.now)());
+        await response.body?.cancel();
+        throw new Error("DEV_MM_CLARIFICATION_POST_FAILED");
+      }
+      return response;
+    };
+    const direct = await send("/api/v4/channels/direct", [devMattermostBotUserId, target.authorId]);
+    gate.acceptDirectChannel(await direct.json());
+    const sent = await send("/api/v4/posts", {
+      channel_id: target.channelId,
+      root_id: target.promptPostId,
+      message: input.text,
+    });
+    await sent.body?.cancel();
+    await input.store.finishClarificationResponse(input.lease, target.clarificationId, "SENT");
+    return { code: "DELIVERED", httpStatus: status, retryAfterMs: 0 };
+  } catch (error) {
+    await input.store.finishClarificationResponse(input.lease, target.clarificationId, "UNKNOWN");
+    const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+    return {
+      code: status === 429 ? "RATE_LIMITED" : status >= 400 ? "HTTP_ERROR" : timeout ? "TIMEOUT" : "OTHER",
+      httpStatus: status,
+      retryAfterMs,
+    };
+  } finally {
+    gate.close();
+  }
+}
+
 export async function deliverDevMmPublic(input: {
   readonly store: Pick<
     DevMmPollStore,
@@ -78,13 +149,15 @@ export async function deliverDevMmPoll(input: {
   readonly store: Pick<
     DevMmPollStore,
     "reserveDm" | "recordDm" | "reserveThread" | "recordThread" | "renew" | "finish" | "defer"
-  >;
+  > & Partial<Pick<DevMmPollStore, "recordClarificationDm">>;
   readonly lease: DevMmPollLease;
   readonly authorization: DevMmPollAuthorization;
   readonly postId: string;
   readonly authorId: string;
   readonly text: string | (() => Promise<string>);
   readonly bound: boolean;
+  readonly clarification?: { readonly id: string; readonly principalId: string };
+  readonly beforeClarificationSend?: () => Promise<boolean>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -129,13 +202,43 @@ export async function deliverDevMmPoll(input: {
     if (!direct) throw new Error("DEV_MM_POLL_POST_FAILED");
     const channel: unknown = await direct.json();
     gate.acceptDirectChannel(channel);
+    if (input.clarification && (!input.beforeClarificationSend || !(await input.beforeClarificationSend())))
+      throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
     const dm = await send("/api/v4/posts", {
       channel_id: (channel as { id: string }).id,
       message: text,
     });
     if (!dm) throw new Error("DEV_MM_POLL_POST_FAILED");
-    await dm.body?.cancel();
-    await input.store.recordDm(input.lease, input.postId, "SENT");
+    if (input.clarification) {
+      if (!input.bound || !input.store.recordClarificationDm)
+        throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
+      const value: unknown = await dm.json();
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
+      const created = value as Record<string, unknown>;
+      if (
+        typeof created.id !== "string" ||
+        !/^[a-z0-9]{26}$/u.test(created.id) ||
+        created.channel_id !== (channel as { id: string }).id ||
+        created.user_id !== devMattermostBotUserId ||
+        created.message !== text ||
+        created.root_id !== "" ||
+        created.type !== "" ||
+        created.delete_at !== 0
+      )
+        throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
+      await input.store.recordClarificationDm(input.lease, {
+        postId: input.postId,
+        authorId: input.authorId,
+        principalId: input.clarification.principalId,
+        clarificationId: input.clarification.id,
+        channelId: (channel as { id: string }).id,
+        promptPostId: created.id,
+      });
+    } else {
+      await dm.body?.cancel();
+      await input.store.recordDm(input.lease, input.postId, "SENT");
+    }
     gate.confirmDm();
     if (!(await input.store.reserveThread(input.lease, input.postId)))
       throw new Error("DEV_MM_POLL_STATE_CONFLICT");

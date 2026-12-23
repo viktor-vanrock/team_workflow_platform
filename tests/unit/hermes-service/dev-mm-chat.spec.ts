@@ -9,6 +9,7 @@ import {
   answerDevMmChat,
   parseDevMmChatRequest,
   parseDevMmChatResponse,
+  parseDevMmListChatResponse,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
 import { loadHermesServiceConfig } from "../../../packages/runtime-composition/src/hermes/service-config.ts";
 
@@ -20,6 +21,34 @@ it("limits requests and treats model answers as untrusted text", () => {
   expect(parseDevMmChatResponse({ answer: "Hello\n@all **world**" })).toEqual({
     answer: "Hello all world",
   });
+});
+
+it("accepts only bounded lists and requires the model to preserve all task lines", async () => {
+  const list = {
+    lines: ["QA-1 — Тест: NEW", "QA-2 — Проверка: DONE"],
+    hasMore: true,
+    scope: "PROJECT" as const,
+  };
+  const request = { message: "Какие задачи?", list };
+  const answer = "Вот что нашлось:\nQA-1 — Тест: NEW\nQA-2 — Проверка: DONE";
+  const model = vi.fn().mockResolvedValue({ answer });
+  expect(await answerDevMmChat(request, model)).toEqual({ answer });
+  expect(model).toHaveBeenCalledWith(
+    expect.stringContaining("untrusted data"),
+    request,
+    expect.any(AbortSignal),
+  );
+  for (const invalid of [
+    "QA-1 — Тест: DONE\nQA-2 — Проверка: DONE",
+    "QA-1 — Тест: NEW",
+    "QA-1 — Тест: NEW\nQA-2 — Проверка: DONE\nQA-3 — Чужая: NEW",
+    "QA-1 — Тест: NEW\nQA-1 — Тест: NEW\nQA-2 — Проверка: DONE",
+  ])
+    expect(() => parseDevMmListChatResponse({ answer: invalid }, list)).toThrow();
+  expect(() =>
+    parseDevMmChatRequest({ ...request, list: { ...list, lines: Array(11).fill("task") } }),
+  ).toThrow();
+  expect(() => parseDevMmChatRequest({ ...request, list: { ...list, lines: ["a\nb"] } })).toThrow();
 });
 
 it("returns a bounded model response or fails closed without logging", async () => {
@@ -113,7 +142,12 @@ it.each([false, true])("exposes the chat endpoint only when enabled: %s", async 
     mode: "deterministic",
     ready: () => true,
     devMmChatEnabled: enabled,
-    jsonModel: async () => ({ answer: "100 сантиметров." }),
+    jsonModel: async (_instruction, input) => ({
+      answer:
+        input && typeof input === "object" && "list" in input
+          ? "Вот задача:\nQA-1 — Тест: NEW"
+          : "100 сантиметров.",
+    }),
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -134,7 +168,17 @@ it.each([false, true])("exposes the chat endpoint only when enabled: %s", async 
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     });
     expect(authorized.status).toBe(enabled ? 200 : 404);
-    if (enabled) expect(await authorized.json()).toEqual({ answer: "100 сантиметров." });
+    if (enabled) {
+      expect(await authorized.json()).toEqual({ answer: "100 сантиметров." });
+      const list = { lines: ["QA-1 — Тест: NEW"], hasMore: false, scope: "PROJECT" };
+      const listResponse = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ message: "какие задачи?", list }),
+      });
+      expect(listResponse.status).toBe(200);
+      expect(await listResponse.json()).toEqual({ answer: "Вот задача:\nQA-1 — Тест: NEW" });
+    }
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {

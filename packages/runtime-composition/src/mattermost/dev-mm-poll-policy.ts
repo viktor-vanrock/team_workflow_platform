@@ -59,3 +59,40 @@ export function devMmPollNetworkPolicy(validUntil: string) {
     },
   };
 }
+
+export function devMmClarificationNetworkPolicy(validUntil: string) {
+  const document = {
+    mode: "CORPORATE" as const,
+    validUntil,
+    deadlineMs: 10_000,
+    maximumRequestBytes: 65_536,
+    maximumResponseBytes: 1_048_576,
+    endpoints: [
+      {
+        ...devMattermostEndpoint(),
+        routes: [
+          {
+            path: "/api/v4/channels/",
+            match: "PREFIX" as const,
+            methods: ["GET"],
+            queryKeys: ["page", "per_page"],
+          },
+          {
+            path: "/api/v4/channels/direct",
+            match: "EXACT" as const,
+            methods: ["POST"],
+            queryKeys: [],
+          },
+        ],
+      },
+    ],
+  };
+  return {
+    document,
+    ref: {
+      id: "dev-mm-clarification-network",
+      version: 1,
+      contentHash: pilotContentHash(document) as `sha256:${string}`,
+    },
+  };
+}

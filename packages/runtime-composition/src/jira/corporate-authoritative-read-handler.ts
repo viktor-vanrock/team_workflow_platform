@@ -59,6 +59,12 @@ export function createCorporateJiraAuthoritativeReadHandler(
     connectionId: string;
     externalEntityId: string;
   }): Promise<string | null>;
+  readAssigneeIdentity(input: {
+    workspaceId: string;
+    projectId: string;
+    connectionId: string;
+    externalEntityId: string;
+  }): Promise<{ login: string; displayName: string | null } | null>;
   readTask(input: {
     workspaceId: string;
     projectId: string;
@@ -354,6 +360,42 @@ export function createCorporateJiraAuthoritativeReadHandler(
         throw new Error("CORPORATE_JIRA_READ_CONFIGURATION_STALE");
       if (result.assignee === undefined) throw new Error("CORPORATE_JIRA_ASSIGNEE_UNAVAILABLE");
       return result.assignee?.externalPrincipalId ?? null;
+    },
+    async readAssigneeIdentity(request) {
+      const claim = {
+        id: randomUUID(),
+        workspaceId: request.workspaceId,
+        projectId: request.projectId,
+        envelope: {
+          kind: "BOUND_POLL",
+          connectionId: request.connectionId,
+          externalEntityId: request.externalEntityId,
+        },
+      };
+      const result = await prepare(claim);
+      const current = await load(input.source.manager, claim, false);
+      if (
+        current.row.id !== result.before.row.id ||
+        current.mappingHash !== result.before.mappingHash ||
+        current.row.adapter_family !== "jira-dc-10-v2"
+      )
+        throw new Error("CORPORATE_JIRA_READ_CONFIGURATION_STALE");
+      if (result.assignee === undefined) throw new Error("CORPORATE_JIRA_ASSIGNEE_UNAVAILABLE");
+      if (result.assignee === null) return null;
+      const login = result.assignee.externalPrincipalId;
+      const raw = object(result.fields.assignee);
+      if (
+        typeof login !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(login) ||
+        (raw.name ?? raw.key) !== login
+      )
+        throw new Error("CORPORATE_JIRA_ASSIGNEE_INVALID");
+      const name = raw.displayName;
+      const displayName =
+        typeof name === "string" && name.length <= 128
+          ? name.replace(/[\p{C}\p{Z}\s]+/gu, " ").replace(/[@`*_~[\]\\<>!#|]/gu, "").trim()
+          : "";
+      return { login, displayName: displayName || null };
     },
     async readTask(request) {
       const claim = {

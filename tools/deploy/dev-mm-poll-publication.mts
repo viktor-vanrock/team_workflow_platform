@@ -6,6 +6,7 @@ import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
 import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "../../packages/runtime-composition/src/mattermost/dev-mm-hermes-policy.ts";
 import {
+  devMmClarificationNetworkPolicy,
   devMmPollingEnabled,
   devMmPollNetworkPolicy,
   devMmPollOperatorPrincipalId,
@@ -57,6 +58,7 @@ export async function publishDevMmPoll(source: DataSource, env: NodeJS.ProcessEn
     if (bindingHeads.length !== 1) throw new Error("DEV_MM_POLL_CONNECTION_REQUIRED");
     const repository = new RuntimeConfigurationRepository();
     for (const hermes of [
+      devMmClarificationNetworkPolicy(validUntil),
       ...(env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" ? [devMmHermesNetworkPolicy(validUntil)] : []),
       ...(env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" ? [devMmHermesChatNetworkPolicy(validUntil)] : []),
     ]) {

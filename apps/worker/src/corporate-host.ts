@@ -236,6 +236,14 @@ async function startCorporateDevWorkerHost(
     let assigneeReader:
       | ((target: { connectionId: string; externalEntityId: string }) => Promise<string | null>)
       | undefined;
+    let assigneeIdentityReader:
+      | ((target: {
+          connectionId: string;
+          externalEntityId: string;
+        }) => ReturnType<
+          ReturnType<typeof createCorporateJiraAuthoritativeReadHandler>["readAssigneeIdentity"]
+        >)
+      | undefined;
     let taskReader:
       | ((target: {
           connectionId: string;
@@ -265,6 +273,10 @@ async function startCorporateDevWorkerHost(
           readAssignee: async (target) => {
             if (!assigneeReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
             return await assigneeReader(target);
+          },
+          readAssigneeIdentity: async (target) => {
+            if (!assigneeIdentityReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await assigneeIdentityReader(target);
           },
           readTask: async (target) => {
             if (!taskReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
@@ -353,6 +365,12 @@ async function startCorporateDevWorkerHost(
           });
           assigneeReader = async (target) =>
             await jiraReader.readAssignee({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
+          assigneeIdentityReader = async (target) =>
+            await jiraReader.readAssigneeIdentity({
               workspaceId: devQaWorkspaceId,
               projectId: devQaProjectId,
               ...target,

@@ -245,6 +245,10 @@ describe("corporate Jira read authority", () => {
       freshness_state: "CURRENT",
     };
     const query = vi.fn(async () => [row]);
+    let assignee: { name: string; displayName?: string } | null = {
+      name: "jira-dc-user",
+      displayName: "Иван Петров",
+    };
     const request = vi.fn(async () => ({
       json: async () => ({
         id: "10",
@@ -255,7 +259,7 @@ describe("corporate Jira read authority", () => {
           labels: [`awp-p-${projectId}`, `awp-${draftId}`],
           updated: "2026-01-01T00:00:00Z",
           status: { id: "10103", name: "Отменён" },
-          assignee: { name: "jira-dc-user" },
+          assignee,
           summary: "Проверить вход",
           description: "Описание проверки",
         },
@@ -321,6 +325,33 @@ describe("corporate Jira read authority", () => {
           externalEntityId: "10",
         }),
       ).toBe("jira-dc-user");
+      expect(
+        await handler.readAssigneeIdentity({
+          workspaceId: "workspace",
+          projectId,
+          connectionId: "connection",
+          externalEntityId: "10",
+        }),
+      ).toEqual({ login: "jira-dc-user", displayName: "Иван Петров" });
+      assignee = { name: "jira-dc-user" };
+      expect(
+        await handler.readAssigneeIdentity({
+          workspaceId: "workspace",
+          projectId,
+          connectionId: "connection",
+          externalEntityId: "10",
+        }),
+      ).toEqual({ login: "jira-dc-user", displayName: null });
+      assignee = null;
+      expect(
+        await handler.readAssigneeIdentity({
+          workspaceId: "workspace",
+          projectId,
+          connectionId: "connection",
+          externalEntityId: "10",
+        }),
+      ).toBeNull();
+      assignee = { name: "jira-dc-user", displayName: "Иван Петров" };
       expect(
         await handler.readTask({
           workspaceId: "workspace",
