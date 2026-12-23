@@ -5,6 +5,7 @@ import type {
   DevMmTaskFacts,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
 import { answerDevMmNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts";
+import { answerDevMmLiveNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 
@@ -31,6 +32,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts", () => ({
   answerDevMmNamedAssignee: vi.fn(),
 }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts", () => ({ answerDevMmLiveNamedAssignee: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
   DevMmPollHttp: class {
     verifyBot = vi.fn().mockResolvedValue(undefined);
@@ -202,11 +204,11 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
-  it("lets Hermes phrase an authorized named-assignee count and rechecks it", async () => {
+  it("uses live assignee facts and rechecks before private delivery", async () => {
     fixtures.message = "@awp-bot сколько задач у Иван Петров?";
     const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
     const fact = "По подтверждённой привязке Jira ivan: По данным AWP найдено задач: 3.";
-    vi.mocked(answerDevMmNamedAssignee).mockResolvedValue({ state: "ANSWER", text: fact });
+    vi.mocked(answerDevMmLiveNamedAssignee).mockResolvedValue({ state: "ANSWER", text: fact });
     const chat = vi.fn().mockResolvedValue({ answer: `Нашёл:\n${fact}` });
     const { worker } = setup(
       vi.fn().mockResolvedValue(classification),
@@ -219,23 +221,21 @@ describe("worker Hermes intent handling", () => {
       true,
     );
     await worker.run();
-    expect(chat).toHaveBeenCalledWith(fixtures.message, undefined, {
-      lines: [fact],
-      hasMore: false,
-      scope: "ASSIGNED",
-    });
-    expect(answerDevMmNamedAssignee).toHaveBeenCalledTimes(2);
+    expect(chat).not.toHaveBeenCalled();
     expect(fixtures.deliver).toHaveBeenCalledWith(
-      expect.objectContaining({ text: `Нашёл:\n${fact}` }),
+      expect.objectContaining({ text: fact, beforePrivateSend: expect.any(Function) }),
     );
+    const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
+    expect(await delivery.beforePrivateSend()).toBe(true);
+    expect(answerDevMmLiveNamedAssignee).toHaveBeenCalledTimes(2);
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
-  it("does not deliver a named-assignee result if it changes while Hermes responds", async () => {
+  it("rejects a named-assignee result if access changes before delivery", async () => {
     fixtures.message = "@awp-bot сколько задач у Иван Петров?";
     const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
     const fact = "По подтверждённой привязке Jira ivan: По данным AWP найдено задач: 3.";
-    vi.mocked(answerDevMmNamedAssignee)
+    vi.mocked(answerDevMmLiveNamedAssignee)
       .mockResolvedValueOnce({ state: "ANSWER", text: fact })
       .mockResolvedValueOnce({ state: "DENIED" });
     const chat = vi.fn().mockResolvedValue({ answer: fact });
@@ -250,8 +250,8 @@ describe("worker Hermes intent handling", () => {
       true,
     );
     await worker.run();
-    expect(fixtures.deliver).not.toHaveBeenCalled();
-    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
+    const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
+    expect(await delivery.beforePrivateSend()).toBe(false);
   });
 
   it("answers a task description using authorized Jira facts only in a private message", async () => {
@@ -778,7 +778,7 @@ describe("worker Hermes intent handling", () => {
       hasMore: false,
       scope: "ASSIGNED",
     });
-    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("неполными или устаревшими");
+    expect(fixtures.deliver.mock.calls[0]![0].text).toBe("Нашёл:\nQA-1 — Задача: NEW");
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 

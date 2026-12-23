@@ -3,6 +3,8 @@ import type { DataSource } from "typeorm";
 import { type DevMmListFacts, parseDevMmListChatResponse } from "../hermes/dev-mm-chat.ts";
 import { readDevMmClarificationReply } from "./dev-mm-clarification-reply.ts";
 import { consumeDevMmClarification } from "./dev-mm-clarifications.ts";
+import { answerDevMmLiveClarification } from "./dev-mm-live-clarification-answer.ts";
+import { consumeDevMmLiveClarification } from "./dev-mm-live-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmClarification } from "./dev-mm-poll-delivery.ts";
 import { logDevMmPoll } from "./dev-mm-poll-diagnostics.ts";
@@ -25,9 +27,11 @@ export async function processDevMmClarification(input: {
   ) => Promise<{ page: (page: number, perPage: number) => Promise<unknown>; close: () => void }>;
   post: (path: string, body: unknown) => Promise<Response>;
   chat?: (message: string, task: undefined, list: DevMmListFacts) => Promise<unknown>;
+  readIdentity?: (target: { connectionId: string; externalEntityId: string }) => Promise<{ login: string; displayName: string | null } | null>;
   clock?: () => number;
 }): Promise<number> {
   const target = input.target;
+  if (target.live && !input.readIdentity) return 0;
   let bindingId = target.bindingId;
   let replyPostId = target.replyPostId;
   if (target.state === "PENDING") {
@@ -47,19 +51,37 @@ export async function processDevMmClarification(input: {
       bindingId = target.candidateBindingIds[reply.candidateIndex] ?? null;
       replyPostId = reply.postId;
       if (!bindingId) return 0;
-      const selected = await input.source.transaction((manager) =>
-        consumeDevMmClarification(manager, input.env, {
+      const selected = target.live
+        ? await consumeDevMmLiveClarification({
+            ...target, source: input.source, env: input.env, bindingId, replyPostId,
+            readIdentity: input.readIdentity!, renew: async () => { await input.store.renew(input.lease); },
+          })
+        : await input.source.transaction((manager) => consumeDevMmClarification(manager, input.env, {
           ...target,
           bindingId: bindingId!,
           replyPostId: replyPostId!,
-        }),
-      );
+        }));
       if (!selected) return 0;
     } finally {
       reader.close();
     }
   }
   if (!bindingId || !replyPostId) return 0;
+  if (target.live) {
+    const liveInput = {
+      ...target, source: input.source, env: input.env, bindingId, replyPostId,
+      readIdentity: input.readIdentity!, renew: async () => { await input.store.renew(input.lease); },
+    };
+    const text = await answerDevMmLiveClarification({ ...liveInput, responseState: "NOT_STARTED" });
+    if (!text) return 0;
+    const delivery = await deliverDevMmClarification({
+      store: input.store, lease: input.lease, authorization: input.authorization,
+      clarification: { ...target, bindingId, replyPostId, live: true }, text,
+      beforeLiveSend: async () => (await answerDevMmLiveClarification({ ...liveInput, responseState: "IN_FLIGHT" })) === text,
+      post: input.post, ...(input.clock ? { clock: input.clock } : {}),
+    });
+    return delivery.retryAfterMs;
+  }
   const answer = await input.source.transaction((manager) =>
     answerDevMmPollRequest(
       manager,

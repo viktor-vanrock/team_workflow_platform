@@ -35,7 +35,7 @@ it("rejects invented names, arbitrary tools, identities and unsupported filters"
     expect(() => parseDevMmToolPlan(plan, "сколько задач у Иванова?")).toThrow();
 });
 
-it("accepts a Jira login only if it appears literally and uniquely in the message", () => {
+it("accepts a Jira login with or without a prefix only when it appears literally", () => {
   const plan = { tool: "assigned_to_login", login: "ivan", operation: "COUNT" };
   expect(parseDevMmToolPlan(plan, "сколько задач у jira:ivan?")).toEqual({
     intent: "ASSIGNED_LOGIN",
@@ -44,6 +44,13 @@ it("accepts a Jira login only if it appears literally and uniquely in the messag
   });
   expect(() => parseDevMmToolPlan(plan, "сколько задач у jira:anna?")).toThrow();
   expect(() => parseDevMmToolPlan(plan, "jira:ivan или jira:anna")).toThrow();
+  expect(parseDevMmToolPlan(plan, "@awp-bot сколько задач на ivan?")).toEqual({
+    intent: "ASSIGNED_LOGIN",
+    login: "ivan",
+    operation: "COUNT",
+  });
+  expect(() => parseDevMmToolPlan(plan, "сколько задач на ivan2?")).toThrow();
+  expect(() => parseDevMmToolPlan(plan, "сколько задач на @ivan?")).toThrow();
 });
 
 it("asks the model to choose a tool and fails closed on malformed results or timeout", async () => {

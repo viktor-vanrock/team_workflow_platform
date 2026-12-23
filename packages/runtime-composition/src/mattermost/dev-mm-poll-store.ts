@@ -2,6 +2,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
+import { resolveDevMmLiveClarificationChoice } from "./dev-mm-live-clarifications.ts";
 import { devMmPollBoundRateSeconds, devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
@@ -30,6 +31,7 @@ export interface DevMmPollClarification {
   readonly state: "PENDING" | "PROCESSING";
   readonly bindingId: string | null;
   readonly replyPostId: string | null;
+  readonly live?: true;
 }
 
 export class DevMmPollStore {
@@ -376,6 +378,7 @@ export class DevMmPollStore {
       promptPostId: string;
       bindingId: string;
       replyPostId: string;
+      live?: true;
     }>,
   ): Promise<boolean> {
     if (
@@ -390,7 +393,13 @@ export class DevMmPollStore {
       throw new Error("DEV_MM_POLL_INPUT_INVALID");
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
-      const rows = (await manager.query(
+      if (input.live) {
+        const candidate = await resolveDevMmLiveClarificationChoice(manager, this.env, {
+          ...input, state: "PROCESSING", responseState: "NOT_STARTED",
+        });
+        if (!candidate) return false;
+      } else {
+        const rows = (await manager.query(
         `SELECT w.classification_key FROM external_principal_bindings e
          JOIN operational_bindings b ON b.workspace_id=e.workspace_id AND b.connection_header_id=e.connection_header_id
          JOIN operational_projection_revisions p ON (p.workspace_id,p.project_id,p.id)=(b.workspace_id,b.project_id,b.current_projection_revision_id)
@@ -404,24 +413,26 @@ export class DevMmPollStore {
            AND p.authority_snapshot->'assignee'->>'externalPrincipalId'=e.external_principal_id
          ORDER BY b.id LIMIT 501 FOR SHARE OF e,b,p,w`,
         [devQaWorkspaceId, devQaProjectId, input.bindingId],
-      )) as { classification_key: string }[];
-      if (rows.length < 1 || rows.length > 500) return false;
-      const authority = await currentDevMmPollReadAuthority(
-        manager,
-        this.env,
-        input.authorId,
-        [...new Set(rows.map((row) => row.classification_key))],
-      );
-      if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return false;
+        )) as { classification_key: string }[];
+        if (rows.length < 1 || rows.length > 500) return false;
+        const authority = await currentDevMmPollReadAuthority(
+          manager,
+          this.env,
+          input.authorId,
+          [...new Set(rows.map((row) => row.classification_key))],
+        );
+        if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return false;
+      }
       const reserved = returned(
         await manager.query(
           `UPDATE dev_mm_clarifications SET response_state='IN_FLIGHT',updated_at=clock_timestamp()
            WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND principal_id=$4 AND author_mm_user_id=$5
              AND dm_channel_id=$6 AND prompt_post_id=$7 AND selected_binding_id=$8 AND reply_post_id=$9
              AND state='PROCESSING' AND response_state='NOT_STARTED' AND expires_at>clock_timestamp()
+             AND (candidate_snapshots IS NOT NULL)=$10
            RETURNING id`,
           [devQaWorkspaceId, devQaProjectId, input.clarificationId, input.principalId, input.authorId,
-            input.channelId, input.promptPostId, input.bindingId, input.replyPostId],
+            input.channelId, input.promptPostId, input.bindingId, input.replyPostId, input.live === true],
         ),
       );
       return reserved.length === 1;
@@ -439,7 +450,7 @@ export class DevMmPollStore {
       await this.assertLease(manager, lease);
       const rows = returned(
         await manager.query(
-          `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state=$4,updated_at=clock_timestamp()
+          `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state=$4,candidate_snapshots=NULL,updated_at=clock_timestamp()
            WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND state='PROCESSING' AND response_state='IN_FLIGHT'
            RETURNING id`,
           [devQaWorkspaceId, devQaProjectId, clarificationId, result],
@@ -459,6 +470,7 @@ export class DevMmPollStore {
       promptPostId: string;
       bindingId: string;
       replyPostId: string;
+      live?: true;
     }>,
     expectedText: string,
   ): Promise<boolean> {
@@ -475,11 +487,18 @@ export class DevMmPollStore {
         `SELECT request_kind FROM dev_mm_clarifications
          WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND principal_id=$4 AND author_mm_user_id=$5
            AND dm_channel_id=$6 AND prompt_post_id=$7 AND selected_binding_id=$8 AND reply_post_id=$9
-           AND state='PROCESSING' AND response_state='IN_FLIGHT' AND expires_at>clock_timestamp() FOR SHARE`,
+           AND state='PROCESSING' AND response_state='IN_FLIGHT' AND expires_at>clock_timestamp()
+           AND (candidate_snapshots IS NOT NULL)=$10 FOR SHARE`,
         [devQaWorkspaceId, devQaProjectId, input.clarificationId, input.principalId, input.authorId,
-          input.channelId, input.promptPostId, input.bindingId, input.replyPostId],
+          input.channelId, input.promptPostId, input.bindingId, input.replyPostId, input.live === true],
       )) as { request_kind: "ASSIGNED_COUNT" | "ASSIGNED_LIST" }[];
       if (rows.length !== 1) return false;
+      if (input.live) {
+        const candidate = await resolveDevMmLiveClarificationChoice(manager, this.env, {
+          ...input, state: "PROCESSING", responseState: "IN_FLIGHT",
+        });
+        return candidate !== null;
+      }
       const answer = await answerDevMmPollRequest(manager, this.env, input.authorId, "", {
         kind: "ASSIGNED_TASKS",
         target: "JIRA_BINDING",
@@ -494,12 +513,12 @@ export class DevMmPollStore {
     await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
       await manager.query(
-        `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state='UNKNOWN',updated_at=clock_timestamp()
+        `UPDATE dev_mm_clarifications SET state='RESOLVED',response_state='UNKNOWN',candidate_snapshots=NULL,updated_at=clock_timestamp()
          WHERE workspace_id=$1 AND project_id=$2 AND state='PROCESSING' AND response_state='IN_FLIGHT'`,
         [devQaWorkspaceId, devQaProjectId],
       );
       await manager.query(
-        `UPDATE dev_mm_clarifications SET state='EXPIRED',updated_at=clock_timestamp()
+        `UPDATE dev_mm_clarifications SET state='EXPIRED',candidate_snapshots=NULL,updated_at=clock_timestamp()
          WHERE workspace_id=$1 AND project_id=$2 AND state IN ('PENDING','PROCESSING')
            AND response_state='NOT_STARTED' AND expires_at<=clock_timestamp()`,
         [devQaWorkspaceId, devQaProjectId],
@@ -529,6 +548,7 @@ export class DevMmPollStore {
         state: "PENDING" | "PROCESSING";
         selected_binding_id: string | null;
         reply_post_id: string | null;
+        live: boolean;
       }>(await manager.query(
         `UPDATE dev_mm_clarifications SET checked_at=clock_timestamp()
          WHERE id=(SELECT id FROM dev_mm_clarifications
@@ -539,7 +559,7 @@ export class DevMmPollStore {
            ORDER BY checked_at ASC NULLS FIRST,id
            LIMIT 1 FOR UPDATE SKIP LOCKED)
          RETURNING id,principal_id,author_mm_user_id,dm_channel_id,prompt_post_id,candidate_binding_ids,
-                   request_kind,state,selected_binding_id,reply_post_id`,
+                   request_kind,state,selected_binding_id,reply_post_id,(candidate_snapshots IS NOT NULL) AS live`,
         [devQaWorkspaceId, devQaProjectId],
       ));
       if (!rows.length) return null;
@@ -555,6 +575,7 @@ export class DevMmPollStore {
         state: row.state,
         bindingId: row.selected_binding_id,
         replyPostId: row.reply_post_id,
+        ...(row.live ? { live: true as const } : {}),
       };
     });
   }

@@ -80,6 +80,20 @@ it("accepts only bounded model intents and extracts an unambiguous status key lo
 
 it("recognizes assigned tasks without assuming a name is a Jira identity", () => {
   expect(
+    devMmClassifiedIntent("@awp-bot сколько задач на avivashkin?", {
+      intent: "ASSIGNED_LOGIN",
+      login: "avivashkin",
+      operation: "COUNT",
+    }),
+  ).toEqual({ kind: "ASSIGNED_TASKS", target: "JIRA_LOGIN", login: "avivashkin", count: true });
+  expect(
+    devMmClassifiedIntent("@awp-bot сколько задач на avivashkin2?", {
+      intent: "ASSIGNED_LOGIN",
+      login: "avivashkin",
+      operation: "COUNT",
+    }),
+  ).toEqual({ kind: "UNKNOWN" });
+  expect(
     devMmClassifiedIntent("есть ли на мне задачи?", {
       intent: "ASSIGNED_SELF",
       operation: "COUNT",
@@ -150,8 +164,7 @@ it("lists only linked AWP tasks for the explicitly specified Jira login", async 
     true,
   );
   expect(answer.text).toContain("QA-1 — Задача: NEW");
-  expect(answer.text).toContain("связанные с AWP");
-  expect(answer.text).toContain("неполными или устаревшими");
+  expect(answer.text).not.toContain("неполными или устаревшими");
   expect(answer.listFacts).toEqual({
     lines: ["QA-1 — Задача: NEW"],
     hasMore: false,

@@ -285,7 +285,7 @@ export function OwnQaDrafts(props: {
       <Dialog
         open={Boolean(draftToHide)}
         onClose={() => !busy && setDraftToHide(undefined)}
-        slotProps={{ paper: { sx: { minWidth: 300 } } }}
+        slotProps={{ paper: { sx: { minWidth: 600 } } }}
       >
         <DialogTitle>Удалить черновик?</DialogTitle>
         <DialogContent>

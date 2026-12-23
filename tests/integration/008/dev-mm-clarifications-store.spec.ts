@@ -4,12 +4,14 @@ import { DataSource } from "typeorm";
 import { describe, expect, it, vi } from "vitest";
 
 import { M0275DevMmClarifications1700000000275 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0275-dev-mm-clarifications.ts";
+import { M0280DevMmAssigneeOptions1700000000280 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0280-dev-mm-assignee-options.ts";
 import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
   consumeDevMmClarification,
   createDevMmClarification,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarifications.ts";
+import { consumeDevMmLiveClarification, createDevMmLiveClarification, isDevMmLiveClarificationPromptAllowed } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 import { DevMmPollStore } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts";
 import {
@@ -60,6 +62,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
         await runner.connect();
         try {
           await new M0275DevMmClarifications1700000000275().up(runner);
+          await new M0280DevMmAssigneeOptions1700000000280().up(runner);
         } finally {
           await runner.release();
         }
@@ -199,6 +202,31 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
           ]),
         ).toEqual([{ state: "RESOLVED", response_state: "UNKNOWN" }]);
         expect(await store.nextClarification(lease)).toBeNull();
+        await source.query("ALTER TABLE operational_bindings ADD COLUMN external_entity_id text");
+        const connectionId = randomUUID();
+        await source.query("UPDATE operational_bindings SET connection_header_id=$1,external_entity_id=id::text", [connectionId]);
+        const bindings = await source.query("SELECT id::text FROM operational_bindings ORDER BY id") as { id: string }[];
+        const candidates = bindings.map((row, index) => ({ bindingId: row.id, connectionId, login: `live${index}`, displayName: `Иван ${index}` }));
+        const liveId = await source.transaction((manager) => createDevMmLiveClarification(manager, {}, {
+          authorId, postId: "g".repeat(26), principalId, kind: "ASSIGNED_COUNT", candidates,
+        }));
+        expect(liveId).toBeTruthy();
+        const readIdentity = vi.fn(async ({ externalEntityId }: { externalEntityId: string }) => {
+          const candidate = candidates.find((entry) => entry.bindingId === externalEntityId);
+          return candidate ? { login: candidate.login, displayName: candidate.displayName } : null;
+        });
+        expect(await isDevMmLiveClarificationPromptAllowed({ source, env: {}, clarificationId: liveId!, principalId, authorId, postId: "g".repeat(26), readIdentity })).toBe(true);
+        await source.query("UPDATE dev_mm_clarifications SET dm_channel_id=$2,prompt_post_id=$3 WHERE id=$1", [liveId, prompt.channelId, prompt.promptPostId]);
+        const liveSelection = { source, env: {}, clarificationId: liveId!, principalId, authorId, channelId: prompt.channelId,
+          promptPostId: prompt.promptPostId, bindingId: candidates[0]!.bindingId, replyPostId: "h".repeat(26), readIdentity };
+        expect(await consumeDevMmLiveClarification(liveSelection)).toMatchObject({ kind: "ASSIGNED_COUNT" });
+        expect(await consumeDevMmLiveClarification(liveSelection)).toBeNull();
+        expect(await store.nextClarification(lease)).toMatchObject({ clarificationId: liveId, live: true, state: "PROCESSING" });
+        const liveResponse = { ...liveSelection, live: true as const };
+        expect(await store.reserveClarificationResponse(lease, liveResponse)).toBe(true);
+        expect(await store.clarificationResponseAllowed(lease, liveResponse, "answer")).toBe(true);
+        expect(await store.clarificationResponseAllowed(lease, { ...liveResponse, live: undefined } as never, "answer")).toBe(false);
+        await store.finishClarificationResponse(lease, liveId!, "SENT");
       } finally {
         await source.destroy();
         await postgres.stop();

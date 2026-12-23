@@ -79,6 +79,16 @@ it("returns a bounded model response or fails closed without logging", async () 
   }
 });
 
+it("asks the model to greet briefly without unnecessary access disclaimers", async () => {
+  const model = vi.fn(async () => ({ answer: "Привет!" }));
+  expect(await answerDevMmChat({ message: "Привет" }, model)).toEqual({ answer: "Привет" });
+  expect(model).toHaveBeenCalledWith(
+    expect.stringContaining("For a greeting, respond with a short greeting only"),
+    { message: "Привет" },
+    expect.any(AbortSignal),
+  );
+});
+
 it("provides bounded task facts to the model as untrusted data", async () => {
   const task = {
     key: "QA-123",

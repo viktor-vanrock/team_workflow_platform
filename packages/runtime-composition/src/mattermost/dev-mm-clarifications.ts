@@ -92,7 +92,7 @@ export async function createDevMmClarification(
   );
   if (rechecked.state !== "ALLOWED" || rechecked.principalId !== authority.principalId) return null;
   await manager.query(
-    `UPDATE dev_mm_clarifications SET state=CASE WHEN expires_at<=clock_timestamp() THEN 'EXPIRED' ELSE 'CANCELLED' END,updated_at=clock_timestamp()
+    `UPDATE dev_mm_clarifications SET state=CASE WHEN expires_at<=clock_timestamp() THEN 'EXPIRED' ELSE 'CANCELLED' END,candidate_snapshots=NULL,updated_at=clock_timestamp()
      WHERE workspace_id=$1 AND project_id=$2 AND author_mm_user_id=$3 AND state='PENDING'`,
     [devQaWorkspaceId, devQaProjectId, input.authorId],
   );

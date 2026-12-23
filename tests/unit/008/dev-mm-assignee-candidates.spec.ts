@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import {
+  hasDevMmCompleteAssigneeCoverage,
   matchDevMmAssigneeCandidates,
   readDevMmAssigneeCandidates,
   suggestDevMmAssigneeCandidates,
@@ -20,6 +21,19 @@ const candidate = {
   external_entity_id: "42",
   classification: "INTERNAL",
 };
+
+it("requires complete projected assignee coverage and current classification access", async () => {
+  const { source, manager } = setup([{ classification_key: "INTERNAL", uncovered: false }]);
+  const input = { source: source as never, env: {}, authorId, principalId: "principal" };
+  expect(await hasDevMmCompleteAssigneeCoverage(input)).toBe(true);
+  expect(manager.query.mock.calls[0]![0]).toContain("p.id IS NULL");
+  manager.query.mockResolvedValue([{ classification_key: "INTERNAL", uncovered: true }]);
+  expect(await hasDevMmCompleteAssigneeCoverage(input)).toBe(false);
+  vi.mocked(currentDevMmPollReadAuthority)
+    .mockResolvedValueOnce({ state: "ALLOWED", principalId: "principal" })
+    .mockResolvedValueOnce({ state: "DENIED" });
+  expect(await hasDevMmCompleteAssigneeCoverage(input)).toBe(false);
+});
 
 it("matches only names actually present in the question and keeps all exact matches", () => {
   const people = [

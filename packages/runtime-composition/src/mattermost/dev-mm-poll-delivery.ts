@@ -32,9 +32,11 @@ export async function deliverDevMmClarification(input: {
     promptPostId: string;
     bindingId: string;
     replyPostId: string;
+    live?: true;
   };
   text: string;
   verifiedText?: string;
+  beforeLiveSend?: () => Promise<boolean>;
   post: (path: string, body: unknown) => Promise<Response>;
   clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -73,6 +75,8 @@ export async function deliverDevMmClarification(input: {
           input.verifiedText ?? input.text,
         ))
       )
+        throw new Error("DEV_MM_CLARIFICATION_ACCESS_DENIED");
+      if (target.live && (!input.beforeLiveSend || !(await input.beforeLiveSend())))
         throw new Error("DEV_MM_CLARIFICATION_ACCESS_DENIED");
       gate.claim("POST", path, body);
       status = 0;
@@ -195,6 +199,7 @@ export async function deliverDevMmPoll(input: {
   readonly bound: boolean;
   readonly clarification?: { readonly id: string; readonly principalId: string };
   readonly beforeClarificationSend?: () => Promise<boolean>;
+  readonly beforePrivateSend?: () => Promise<boolean>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -244,6 +249,8 @@ export async function deliverDevMmPoll(input: {
       (!input.beforeClarificationSend || !(await input.beforeClarificationSend()))
     )
       throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
+    if (input.beforePrivateSend && !(await input.beforePrivateSend()))
+      throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
     const dm = await send("/api/v4/posts", {
       channel_id: (channel as { id: string }).id,
       message: text,

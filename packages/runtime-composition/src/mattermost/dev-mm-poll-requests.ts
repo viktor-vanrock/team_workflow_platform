@@ -2,6 +2,7 @@ import type { EntityManager } from "typeorm";
 
 import type { DevMmListFacts } from "../hermes/dev-mm-chat.ts";
 import {
+  devMmLoginInMessage,
   type DevMmSearchStatus,
   parseDevMmClassifierResponse,
 } from "../hermes/dev-mm-classifier.ts";
@@ -90,10 +91,7 @@ export function devMmClassifiedIntent(
     try {
       const action = parseDevMmClassifierResponse(value);
       if (action.intent === "ASSIGNED_LOGIN") {
-        const logins = [
-          ...message.matchAll(/(?<![a-z0-9._-])jira:([a-z0-9][a-z0-9._-]{0,127})/giu),
-        ];
-        return logins.length === 1 && logins[0]?.[1]?.toLowerCase() === action.login.toLowerCase()
+        return devMmLoginInMessage(message, action.login)
           ? {
               kind: "ASSIGNED_TASKS",
               target: "JIRA_LOGIN",
@@ -287,7 +285,7 @@ export async function answerDevMmPollRequest(
       if (connections.length === 0)
         return {
           state: "ANSWER",
-          text: "В данных AWP задачи не найдены. Данные могут быть неполными или устаревшими.",
+          text: "В данных AWP задачи не найдены.",
         };
       connectionId = connections[0]!.connection_header_id;
     }
@@ -315,14 +313,13 @@ export async function answerDevMmPollRequest(
     ]);
     if (rechecked.state !== "ALLOWED" || rechecked.principalId !== authority.principalId)
       return { state: "DENIED" };
-    const note = "Только задачи, связанные с AWP; данные могут быть неполными или устаревшими.";
     const total = rows[0]?.total ?? "0";
-    const countText = `По данным AWP найдено задач: ${total}. ${note}`;
+    const countText = `По данным AWP найдено задач: ${total}.`;
     return {
       state: "ANSWER",
       text: intent.count
         ? countText
-        : `${rows.length ? rows.slice(0, 10).map(render).join("\n") : "В данных AWP задачи не найдены."}${rows.length > 10 ? "\nПоказаны первые 10 задач." : ""}\n${note}`,
+        : `${rows.length ? rows.slice(0, 10).map(render).join("\n") : "В данных AWP задачи не найдены."}${rows.length > 10 ? "\nПоказаны первые 10 задач." : ""}`,
       ...(includeListFacts && (intent.count || rows.length)
         ? {
             listFacts: {

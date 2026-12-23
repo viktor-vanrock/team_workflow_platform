@@ -3,6 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { processDevMmClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarification-loop.ts";
 import { readDevMmClarificationReply } from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarification-reply.ts";
 import { consumeDevMmClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarifications.ts";
+import { answerDevMmLiveClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarification-answer.ts";
+import { consumeDevMmLiveClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts";
 import { deliverDevMmClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts";
 import { answerDevMmPollRequest } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 
@@ -19,6 +21,8 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delive
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", () => ({
   answerDevMmPollRequest: vi.fn(),
 }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarification-answer.ts", () => ({ answerDevMmLiveClarification: vi.fn() }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts", () => ({ consumeDevMmLiveClarification: vi.fn() }));
 
 const target = {
   clarificationId: "clarification",
@@ -111,6 +115,26 @@ it("resumes a selected option after restart without reading other messages", asy
   expect(await processDevMmClarification({ ...input, target: processing })).toBe(0);
   expect(open).not.toHaveBeenCalled();
   expect(consumeDevMmClarification).not.toHaveBeenCalled();
+  expect(deliverDevMmClarification).toHaveBeenCalledOnce();
+});
+
+it("rechecks the selected live answer before each delivery", async () => {
+  vi.mocked(consumeDevMmLiveClarification).mockResolvedValue({ kind: "ASSIGNED_COUNT", candidate: { bindingId: "second", connectionId: "connection", login: "ivan", displayName: "Иван" } });
+  vi.mocked(answerDevMmLiveClarification).mockResolvedValue("Иван: 2 задачи");
+  await processDevMmClarification({ ...input, target: { ...target, live: true }, readIdentity: vi.fn() });
+  expect(consumeDevMmLiveClarification).toHaveBeenCalledOnce();
+  const delivery = vi.mocked(deliverDevMmClarification).mock.calls[0]![0];
+  expect(delivery.clarification.live).toBe(true);
+  expect(await delivery.beforeLiveSend!()).toBe(true);
+  vi.mocked(answerDevMmLiveClarification).mockResolvedValue(null);
+  expect(await delivery.beforeLiveSend!()).toBe(false);
+});
+
+it("resumes a live selection without rereading replies", async () => {
+  vi.mocked(answerDevMmLiveClarification).mockResolvedValue("Иван: 2 задачи");
+  await processDevMmClarification({ ...input, target: { ...target, live: true, state: "PROCESSING", bindingId: "first", replyPostId: "reply" }, readIdentity: vi.fn() });
+  expect(open).not.toHaveBeenCalled();
+  expect(consumeDevMmLiveClarification).not.toHaveBeenCalled();
   expect(deliverDevMmClarification).toHaveBeenCalledOnce();
 });
 

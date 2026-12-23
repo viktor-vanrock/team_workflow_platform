@@ -1,7 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { answerDevMmNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts";
-import { readDevMmAssigneeCandidates } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-candidates.ts";
+import {
+  hasDevMmCompleteAssigneeCoverage,
+  readDevMmAssigneeCandidates,
+} from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-candidates.ts";
 import { createDevMmClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-clarifications.ts";
 import { answerDevMmPollRequest } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 
@@ -12,6 +15,7 @@ vi.mock(
       typeof import("../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-candidates.ts")
     >()),
     readDevMmAssigneeCandidates: vi.fn(),
+    hasDevMmCompleteAssigneeCoverage: vi.fn(),
   }),
 );
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", () => ({
@@ -41,7 +45,24 @@ const input = {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(readDevMmAssigneeCandidates).mockResolvedValue(result);
+  vi.mocked(hasDevMmCompleteAssigneeCoverage).mockResolvedValue(false);
   vi.mocked(answerDevMmPollRequest).mockResolvedValue({ state: "ANSWER", text: "Найдено: 3" });
+});
+
+it("answers for a uniquely matched inflected surname only with complete coverage", async () => {
+  vi.mocked(readDevMmAssigneeCandidates).mockResolvedValue({
+    ...result,
+    candidates: [{ ...candidate, displayName: "Алексей Ивашкин" }],
+  });
+  vi.mocked(hasDevMmCompleteAssigneeCoverage).mockResolvedValue(true);
+  expect(
+    await answerDevMmNamedAssignee({
+      ...input,
+      message: "Сколько задач на Ивашкине?",
+      classification: { ...input.classification, name: "Ивашкине" },
+    }),
+  ).toEqual({ state: "ANSWER", text: "По подтверждённой привязке Jira ivan: Найдено: 3" });
+  expect(hasDevMmCompleteAssigneeCoverage).toHaveBeenCalledTimes(2);
 });
 
 it("answers only for a uniquely matched full name and rechecks the result", async () => {
@@ -112,7 +133,7 @@ it("suggests both possible people for an inflected name but never selects one", 
   if (response?.state === "ANSWER") {
     expect(response.text).toContain("Иван Петров (jira:ivan)");
     expect(response.text).toContain("Иван Сидоров (jira:ivan2)");
-    expect(response.text).toContain("Список может быть неполным");
+    expect(response.text).not.toContain("Список может быть неполным");
   }
   expect(answerDevMmPollRequest).not.toHaveBeenCalled();
 });

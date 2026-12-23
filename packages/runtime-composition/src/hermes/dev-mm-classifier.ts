@@ -25,6 +25,14 @@ export type DevMmClassification =
       statuses: DevMmSearchStatus[];
     };
 
+export function devMmLoginInMessage(message: string, login: string): boolean {
+  const prefixed = [...message.matchAll(/(?<![a-z0-9._-])jira:([a-z0-9][a-z0-9._-]{0,127})/giu)];
+  if (prefixed.length)
+    return prefixed.length === 1 && prefixed[0]?.[1]?.toLowerCase() === login.toLowerCase();
+  const escaped = login.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return [...message.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_.@:-])${escaped}(?![\\p{L}\\p{N}_-])`, "giu"))].length === 1;
+}
+
 export function parseDevMmClassifierRequest(value: unknown): { message: string } {
   const request = hermesObject(value, ["message"]);
   if (

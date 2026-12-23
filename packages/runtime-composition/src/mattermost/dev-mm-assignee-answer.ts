@@ -2,6 +2,7 @@ import type { DataSource } from "typeorm";
 
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import {
+  hasDevMmCompleteAssigneeCoverage,
   matchDevMmAssigneeCandidates,
   readDevMmAssigneeCandidates,
   suggestDevMmAssigneeCandidates,
@@ -61,10 +62,13 @@ export async function answerDevMmNamedAssignee(input: {
     classification.name,
     initial.candidates,
   );
-  if (classification.name.split(" ").length < 2 || matches.length !== 1) {
-    const suggestions = classification.name.includes(" ")
-      ? matches
-      : suggestDevMmAssigneeCandidates(input.message, classification.name, initial.candidates);
+  const shortName = classification.name.split(" ").length < 2;
+  const suggestions = shortName
+    ? suggestDevMmAssigneeCandidates(input.message, classification.name, initial.candidates)
+    : matches;
+  const uniqueShortName =
+    shortName && suggestions.length === 1 && (await hasDevMmCompleteAssigneeCoverage(input));
+  if ((!shortName && matches.length !== 1) || (shortName && !uniqueShortName)) {
     if (suggestions.length) {
       const current = await load();
       if (
@@ -87,7 +91,7 @@ export async function answerDevMmNamedAssignee(input: {
           if (id)
             return {
               state: "ANSWER",
-              text: `Кого вы имеете в виду? Список может быть неполным:\n${suggestions
+              text: `Кого вы имеете в виду?\n${suggestions
                 .map(
                   (candidate, index) =>
                     `${index + 1}. ${candidate.displayName} (jira:${candidate.login})`,
@@ -110,15 +114,15 @@ export async function answerDevMmNamedAssignee(input: {
           .map((candidate) => `- ${candidate.displayName} (jira:${candidate.login})`)
           .join(
             "\n",
-          )}\nНапишите в канале новый запрос, например: @awp-bot ${prefix} исполнителя jira:${suggestions[0]!.login}. Список может быть неполным.`,
+          )}\nНапишите в канале новый запрос, например: @awp-bot ${prefix} исполнителя jira:${suggestions[0]!.login}.`,
       };
     }
     return {
       state: "ANSWER",
-      text: "Не удалось однозначно определить человека среди подтверждённых исполнителей AWP. Укажите Jira-логин в формате jira:login.",
+      text: "Не нашёл совпадений среди подтверждённых исполнителей AWP. Поиск может быть неполным; попробуйте указать Jira-логин.",
     };
   }
-  const candidate = matches[0]!;
+  const candidate = (uniqueShortName ? suggestions : matches)[0]!;
   const intent: DevMmPollIntent = {
     kind: "ASSIGNED_TASKS",
     target: "JIRA_BINDING",
@@ -143,6 +147,11 @@ export async function answerDevMmNamedAssignee(input: {
     current.state !== "OK" ||
     current.principalId !== input.principalId ||
     JSON.stringify(current.candidates) !== JSON.stringify(initial.candidates)
+  )
+    return { state: "DENIED" };
+  if (
+    uniqueShortName &&
+    !(await hasDevMmCompleteAssigneeCoverage(input))
   )
     return { state: "DENIED" };
   const last = await getAnswer();

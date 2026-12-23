@@ -4,6 +4,7 @@ import { DataSource } from "typeorm";
 import { describe, expect, it } from "vitest";
 
 import { M0275DevMmClarifications1700000000275 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0275-dev-mm-clarifications.ts";
+import { M0280DevMmAssigneeOptions1700000000280 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0280-dev-mm-assignee-options.ts";
 import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
@@ -85,6 +86,27 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               "DEV_MM_CLARIFICATION_ROLLBACK_REQUIRES_EXPLICIT_HANDLING",
             );
             await runner.query("ROLLBACK TO SAVEPOINT populated_rollback");
+            const options = new M0280DevMmAssigneeOptions1700000000280();
+            await options.up(runner);
+            expect(await runner.query("SELECT state FROM dev_mm_clarifications WHERE id=$1", [params[0]]))
+              .toEqual([{ state: "CANCELLED" }]);
+            await runner.query("SAVEPOINT mismatched_snapshots");
+            await expect(
+              runner.query("UPDATE dev_mm_clarifications SET candidate_snapshots=$1::jsonb WHERE id=$2", [
+                JSON.stringify([{}]), params[0],
+              ]),
+            ).rejects.toThrow();
+            await runner.query("ROLLBACK TO SAVEPOINT mismatched_snapshots");
+            await runner.query("UPDATE dev_mm_clarifications SET candidate_snapshots=$1::jsonb WHERE id=$2", [
+              JSON.stringify([{}, {}]), params[0],
+            ]);
+            await runner.query("SAVEPOINT options_rollback");
+            await expect(options.down(runner)).rejects.toThrow(
+              "DEV_MM_ASSIGNEE_OPTIONS_ROLLBACK_REQUIRES_EXPLICIT_HANDLING",
+            );
+            await runner.query("ROLLBACK TO SAVEPOINT options_rollback");
+            await runner.query("UPDATE dev_mm_clarifications SET candidate_snapshots=NULL");
+            await options.down(runner);
             await runner.query("DELETE FROM dev_mm_clarifications");
             await migration.down(runner);
             expect(

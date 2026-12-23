@@ -14,6 +14,8 @@ import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
+import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
+import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
 import {
@@ -102,6 +104,7 @@ export function createDevMmPollLoop(input: {
               target: pending,
               open: input.openClarification,
               post: input.post,
+              ...(input.readAssigneeIdentity ? { readIdentity: input.readAssigneeIdentity } : {}),
               ...(input.toolPlan && input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" && input.chat
                 ? { chat: input.chat }
                 : {}),
@@ -146,7 +149,8 @@ export function createDevMmPollLoop(input: {
         let intent = fallbackIntent;
         let expectedPrincipalId: string | undefined;
         let chatAnswer: string | undefined;
-        let clarification: { id: string; principalId: string } | undefined;
+        let clarification: { id: string; principalId: string; live?: true } | undefined;
+        let beforePrivateSend: (() => Promise<boolean>) | undefined;
         let namedClassification: unknown;
         let planUnavailable = false;
         if (
@@ -257,57 +261,50 @@ export function createDevMmPollLoop(input: {
           (fallbackIntent.kind === "ASSIGNEE" || fallbackIntent.kind === "UNKNOWN") &&
           intent.kind === "ASSIGNEE"
         ) {
-          const namedAnswer = await answerDevMmNamedAssignee({
+          const namedInput = {
             source: input.source,
             env: input.env,
             authorId: item.authorId,
             principalId: expectedPrincipalId,
             message,
-            ...(input.openClarification ? { postId: item.postId } : {}),
             classification: namedClassification,
             readIdentity: input.readAssigneeIdentity,
-          });
+          };
+          const namedAnswer = input.toolPlan
+            ? await answerDevMmLiveNamedAssignee({ ...namedInput, ...(input.openClarification ? { postId: item.postId } : {}), renew: async () => { await store.renew(lease!); } })
+            : await answerDevMmNamedAssignee({ ...namedInput, ...(input.openClarification ? { postId: item.postId } : {}) });
           if (namedAnswer) {
             answer = namedAnswer;
             if (namedAnswer.state === "ANSWER") clarification = namedAnswer.clarification;
-            if (
-              input.toolPlan &&
-              namedAnswer.state === "ANSWER" &&
-              !namedAnswer.clarification &&
-              namedAnswer.text.startsWith("По подтверждённой привязке Jira ") &&
-              namedAnswer.text.length <= 256 &&
-              !/[\r\n]/u.test(namedAnswer.text) &&
-              input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
-              input.chat
-            ) {
-              const facts: DevMmListFacts = {
-                lines: [namedAnswer.text],
-                hasMore: false,
-                scope: "ASSIGNED",
+            if (input.toolPlan && namedAnswer.state === "ANSWER" && !namedAnswer.clarification) {
+              beforePrivateSend = async () => {
+                const current = await answerDevMmLiveNamedAssignee({ ...namedInput, renew: async () => { await store.renew(lease!); } });
+                return current?.state === "ANSWER" && current.text === namedAnswer.text;
               };
-              let text: string | undefined;
-              try {
-                await store.renew(lease);
-                text = parseDevMmListChatResponse(
-                  await input.chat(message, undefined, facts),
-                  facts,
-                ).answer;
-                logDevMmHermes("CHAT", "OK");
-              } catch (error) {
-                logDevMmHermes("CHAT", devMmHermesFailure(error));
-              }
-              const current = await answerDevMmNamedAssignee({
-                source: input.source,
-                env: input.env,
-                authorId: item.authorId,
-                principalId: expectedPrincipalId,
-                message,
-                classification: namedClassification,
-                readIdentity: input.readAssigneeIdentity,
-              });
-              if (!current || current.state !== "ANSWER" || current.text !== namedAnswer.text)
-                answer = { state: "DENIED" };
-              else if (text) answer = { state: "ANSWER", text };
+            }
+          }
+        }
+        if (
+          input.toolPlan && expectedPrincipalId && input.readAssigneeIdentity &&
+          intent.kind === "ASSIGNED_TASKS" && intent.target === "JIRA_LOGIN"
+        ) {
+          const liveInput = {
+            source: input.source, env: input.env, authorId: item.authorId,
+            principalId: expectedPrincipalId, message, classification: namedClassification,
+            readIdentity: input.readAssigneeIdentity,
+            renew: async () => { await store.renew(lease!); },
+          };
+          const liveAnswer = await answerDevMmLiveNamedAssignee({
+            ...liveInput, ...(input.openClarification ? { postId: item.postId } : {}),
+          });
+          if (liveAnswer) {
+            answer = liveAnswer;
+            if (liveAnswer.state === "ANSWER") {
+              clarification = liveAnswer.clarification;
+              if (!clarification) beforePrivateSend = async () => {
+                const current = await answerDevMmLiveNamedAssignee(liveInput);
+                return current?.state === "ANSWER" && current.text === liveAnswer.text;
+              };
             }
           }
         }
@@ -350,7 +347,7 @@ export function createDevMmPollLoop(input: {
           } else if (modelText) {
             answer = {
               state: "ANSWER",
-              text: `${facts.scope === "PROJECT" ? "Последние задачи проекта в AWP:\n" : ""}${modelText}${facts.hasMore ? "\nПоказаны первые 10 запросов." : ""}${facts.scope === "ASSIGNED" && !modelText.includes("данные могут быть неполными или устаревшими") ? "\nТолько задачи, связанные с AWP; данные могут быть неполными или устаревшими." : ""}`,
+              text: `${facts.scope === "PROJECT" ? "Последние задачи проекта в AWP:\n" : ""}${modelText}${facts.hasMore ? "\nПоказаны первые 10 запросов." : ""}`,
             };
           } else {
             answer = current;
@@ -524,11 +521,18 @@ export function createDevMmPollLoop(input: {
                         }
                       : unboundMessage,
                 bound: answer.state === "ANSWER",
+                ...(beforePrivateSend ? { beforePrivateSend } : {}),
                 ...(clarification
                   ? {
                       clarification,
-                      beforeClarificationSend: async () =>
-                        await input.source.transaction((manager) =>
+                      beforeClarificationSend: async () => clarification!.live && input.readAssigneeIdentity
+                        ? await isDevMmLiveClarificationPromptAllowed({
+                            source: input.source, env: input.env, authorId: item.authorId,
+                            principalId: clarification!.principalId, clarificationId: clarification!.id,
+                            postId: item.postId, readIdentity: input.readAssigneeIdentity,
+                            renew: async () => { await store.renew(lease!); },
+                          })
+                        : await input.source.transaction((manager) =>
                           isDevMmClarificationPromptAllowed(manager, input.env, {
                             authorId: item.authorId,
                             principalId: clarification!.principalId,

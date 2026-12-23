@@ -48,6 +48,13 @@ function fixture() {
 }
 
 describe("dev polling at-most-once delivery", () => {
+  it("does not send private data when the final live check fails", async () => {
+    const { input, store } = fixture();
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }));
+    await deliverDevMmPoll({ ...input, post, beforePrivateSend: async () => false });
+    expect(post).toHaveBeenCalledOnce();
+    expect(store.recordDm).not.toHaveBeenCalled();
+  });
   it("records success before posting the neutral thread", async () => {
     const { input, store } = fixture();
     const post = vi
@@ -187,6 +194,22 @@ describe("dev polling at-most-once delivery", () => {
     expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
     expect(post).toHaveBeenCalledTimes(2);
   });
+});
+
+it("rechecks live clarification facts before each network request", async () => {
+  const target = { clarificationId: "id", principalId: "principal", authorId, channelId,
+    promptPostId: "d".repeat(26), bindingId: "binding", replyPostId: "reply", live: true as const };
+  const store = {
+    renew: vi.fn(), reserveClarificationResponse: vi.fn().mockResolvedValue(true),
+    clarificationResponseAllowed: vi.fn().mockResolvedValue(true), finishClarificationResponse: vi.fn(),
+  };
+  const authorization = { clarificationDelivery: () => ({ claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() }) } as never;
+  const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }));
+  const beforeLiveSend = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await deliverDevMmClarification({ store, lease, authorization, clarification: target, text: "answer", post, beforeLiveSend });
+  expect(beforeLiveSend).toHaveBeenCalledTimes(2);
+  expect(post).toHaveBeenCalledOnce();
+  expect(store.finishClarificationResponse).toHaveBeenCalledWith(lease, "id", "UNKNOWN");
 });
 
 it("never retries a clarification answer after an ambiguous POST or revoked access", async () => {

@@ -13,6 +13,47 @@ type Candidate = {
 
 type NamedCandidate = { bindingId: string; login: string; displayName: string };
 
+export async function hasDevMmCompleteAssigneeCoverage(input: {
+  source: DataSource;
+  env: Readonly<Record<string, string | undefined>>;
+  authorId: string;
+  principalId: string;
+}): Promise<boolean> {
+  return await input.source.transaction(async (manager) => {
+    const authority = await currentDevMmPollReadAuthority(manager, input.env, input.authorId);
+    if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return false;
+    const rows = (await manager.query(
+      `SELECT w.classification_key,
+        bool_or(p.id IS NULL OR (p.authority_snapshot->'assignee'->>'externalPrincipalId' IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM external_principal_bindings e
+          WHERE e.workspace_id=b.workspace_id AND e.connection_header_id=b.connection_header_id
+            AND e.provider_namespace='jira.local' AND e.external_principal_kind='EXTERNAL_HUMAN'
+            AND e.state='VERIFIED' AND e.revoked_at IS NULL AND e.verified_at IS NOT NULL
+            AND e.verification_evidence_hash ~ '^sha256:[0-9a-f]{64}$'
+            AND e.external_principal_id=p.authority_snapshot->'assignee'->>'externalPrincipalId'
+        ))) AS uncovered
+       FROM operational_bindings b
+       LEFT JOIN operational_projection_revisions p ON (p.workspace_id,p.project_id,p.id)=(b.workspace_id,b.project_id,b.current_projection_revision_id)
+       JOIN work_items w ON (w.workspace_id,w.project_id,w.id)=(b.workspace_id,b.project_id,b.work_item_id)
+       WHERE b.workspace_id=$1 AND b.project_id=$2 AND b.external_entity_type='REQUEST'
+         AND b.adapter_family='jira-dc-10-v2' AND w.classification_key IN ('PUBLIC','INTERNAL')
+       GROUP BY w.classification_key`,
+      [devQaWorkspaceId, devQaProjectId],
+    )) as { classification_key: string; uncovered: boolean }[];
+    const rechecked = await currentDevMmPollReadAuthority(
+      manager,
+      input.env,
+      input.authorId,
+      rows.map((row) => row.classification_key),
+    );
+    return (
+      rechecked.state === "ALLOWED" &&
+      rechecked.principalId === input.principalId &&
+      rows.every((row) => !row.uncovered)
+    );
+  });
+}
+
 function validNameQuery(
   message: string,
   name: string,
@@ -23,7 +64,7 @@ function validNameQuery(
     name.length < 2 ||
     name.length > 100 ||
     !/^[\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,2}$/u.test(name) ||
-    candidates.length > 10 ||
+    candidates.length > 500 ||
     new Set(candidates.map((candidate) => candidate.bindingId)).size !== candidates.length
   )
     return false;
