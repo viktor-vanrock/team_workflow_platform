@@ -9,6 +9,7 @@ import {
   assertDevJiraBinding,
   closeDispatcherOnlyWorkerContribution,
   CorporateWorkerCommandContext,
+  createCorporateJiraAuthoritativeReadHandler,
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
@@ -232,6 +233,17 @@ async function startCorporateDevWorkerHost(
         ...(ca ? { ca } : {}),
       });
     let poll: Awaited<ReturnType<typeof createDevMmPollRuntime>> | undefined;
+    let assigneeReader:
+      | ((target: { connectionId: string; externalEntityId: string }) => Promise<string | null>)
+      | undefined;
+    let taskReader:
+      | ((target: {
+          connectionId: string;
+          externalEntityId: string;
+        }) => ReturnType<
+          ReturnType<typeof createCorporateJiraAuthoritativeReadHandler>["readTask"]
+        >)
+      | undefined;
     if (devMmPollingEnabled(process.env)) {
       if (
         deploymentPolicy.workspaceId !== devQaWorkspaceId ||
@@ -250,6 +262,14 @@ async function startCorporateDevWorkerHost(
           credentials: connectors.workloadCredentials,
           validUntil: network.policy.validUntil,
           deployment: deploymentPolicy,
+          readAssignee: async (target) => {
+            if (!assigneeReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await assigneeReader(target);
+          },
+          readTask: async (target) => {
+            if (!taskReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await taskReader(target);
+          },
           ...(ca ? { ca } : {}),
         });
       } catch (error) {
@@ -325,6 +345,24 @@ async function startCorporateDevWorkerHost(
         composition,
         ...(devMode ? { environment } : {}),
         contributions: ({ connectors: factories, deployment }) => {
+          const jiraReader = createCorporateJiraAuthoritativeReadHandler({
+            source,
+            environment,
+            grants: vaultConfig.connectors.map(({ grant }) => grant),
+            factories,
+          });
+          assigneeReader = async (target) =>
+            await jiraReader.readAssignee({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
+          taskReader = async (target) =>
+            await jiraReader.readTask({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
           const fences = new PublishedPilotFence(
             source,
             deploymentPolicy.workspaceId,

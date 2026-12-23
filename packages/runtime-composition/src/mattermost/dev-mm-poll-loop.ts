@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
-import { parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
+import { type DevMmTaskFacts, parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
@@ -21,6 +21,7 @@ import {
   answerDevMmPollRequest,
   devMmClassifiedIntent,
   parseDevMmPollRequest,
+  resolveDevMmAssigneeTarget,
 } from "./dev-mm-poll-requests.ts";
 import { DevMmPollStore } from "./dev-mm-poll-store.ts";
 
@@ -36,7 +37,15 @@ export function createDevMmPollLoop(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
   classify?: (message: string) => Promise<unknown>;
-  chat?: (message: string) => Promise<unknown>;
+  chat?: (message: string, task?: DevMmTaskFacts) => Promise<unknown>;
+  readAssignee?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<string | null>;
+  readTask?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<DevMmTaskFacts>;
   clock?: () => number;
 }) {
   if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
@@ -142,7 +151,7 @@ export function createDevMmPollLoop(input: {
         ) {
           logDevMmHermes("CLASSIFIER", "DISABLED");
         }
-        const answer = await input.source.transaction((manager) =>
+        let answer = await input.source.transaction((manager) =>
           answerDevMmPollRequest(
             manager,
             input.env,
@@ -152,6 +161,134 @@ export function createDevMmPollLoop(input: {
             expectedPrincipalId,
           ),
         );
+        if (
+          (intent.kind === "STATUS" ||
+            intent.kind === "TASK_DETAILS" ||
+            intent.kind === "TASK_ASSIGNEE") &&
+          answer.state === "ANSWER" &&
+          input.env.AWP_ENVIRONMENT === "NON_PROD" &&
+          input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          input.readTask
+        ) {
+          const key = intent.key;
+          const target = await input.source.transaction((manager) =>
+            resolveDevMmAssigneeTarget(manager, input.env, item.authorId, key),
+          );
+          if (target.state === "NOT_FOUND") {
+            answer = { state: "ANSWER", text: "Запрос не найден или недоступен." };
+          } else if (
+            target.state !== "ALLOWED" ||
+            (expectedPrincipalId && target.principalId !== expectedPrincipalId)
+          ) {
+            answer = { state: "DENIED" };
+          } else {
+            const stillAllowed = async () => {
+              const current = await input.source.transaction((manager) =>
+                resolveDevMmAssigneeTarget(manager, input.env, item.authorId, key),
+              );
+              return (
+                current.state === "ALLOWED" &&
+                current.principalId === target.principalId &&
+                current.binding_id === target.binding_id &&
+                current.connection_header_id === target.connection_header_id &&
+                current.external_entity_id === target.external_entity_id
+              );
+            };
+            try {
+              await store.renew(lease);
+              const task = await input.readTask({
+                connectionId: target.connection_header_id,
+                externalEntityId: target.external_entity_id,
+              });
+              if (!(await stillAllowed())) {
+                answer = { state: "DENIED" };
+              } else {
+                const safe = (value: string) => value.replace(/[@`*_~[\]\\<>!#|]/gu, "");
+                let text =
+                  intent.kind === "STATUS"
+                    ? `${task.key} — ${safe(task.title)}: ${safe(task.status)}.`
+                    : intent.kind === "TASK_ASSIGNEE"
+                      ? `${task.key}: ${task.assignee ? `исполнитель Jira — ${safe(task.assignee)}` : "исполнитель не назначен"}.`
+                      : `${task.key} — ${safe(task.title)}. Описание: ${task.description ? safe(task.description) : "не указано"}.`;
+                if (
+                  input.env.AWP_ENVIRONMENT === "NON_PROD" &&
+                  input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+                  input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
+                  input.chat
+                ) {
+                  try {
+                    text = parseDevMmChatResponse(await input.chat(message, task)).answer;
+                    logDevMmHermes("CHAT", "OK");
+                  } catch (error) {
+                    logDevMmHermes("CHAT", devMmHermesFailure(error));
+                  }
+                }
+                answer = (await stillAllowed()) ? { state: "ANSWER", text } : { state: "DENIED" };
+              }
+            } catch {
+              answer = {
+                state: "ANSWER",
+                text: "Не удалось получить данные задачи. Попробуйте позже.",
+              };
+            }
+          }
+        }
+        if (intent.kind === "TASK_ASSIGNEE" && answer.state === "ANSWER" && !input.readTask) {
+          const key = intent.key;
+          const target = await input.source.transaction((manager) =>
+            resolveDevMmAssigneeTarget(manager, input.env, item.authorId, key),
+          );
+          if (
+            target.state === "DENIED" ||
+            target.state === "UNBOUND" ||
+            (target.state === "ALLOWED" &&
+              expectedPrincipalId &&
+              target.principalId !== expectedPrincipalId)
+          ) {
+            answer = { state: "DENIED" };
+          } else if (target.state === "NOT_FOUND") {
+            answer = { state: "ANSWER", text: "Запрос не найден или недоступен." };
+          } else if (input.readAssignee) {
+            try {
+              await store.renew(lease);
+              const assignee = await input.readAssignee({
+                connectionId: target.connection_header_id,
+                externalEntityId: target.external_entity_id,
+              });
+              const current = await input.source.transaction((manager) =>
+                resolveDevMmAssigneeTarget(manager, input.env, item.authorId, key),
+              );
+              if (
+                current.state !== "ALLOWED" ||
+                current.principalId !== target.principalId ||
+                current.binding_id !== target.binding_id ||
+                current.connection_header_id !== target.connection_header_id ||
+                current.external_entity_id !== target.external_entity_id
+              ) {
+                answer = { state: "DENIED" };
+              } else {
+                const safeName = assignee
+                  ?.replace(/[\p{C}\p{Z}\s]+/gu, " ")
+                  .replace(/[@`*_~[\]\\<>!#|]/gu, "")
+                  .trim();
+                if (assignee !== null && (!safeName || safeName.length > 128))
+                  throw new Error("ASSIGNEE_INVALID");
+                answer = {
+                  state: "ANSWER",
+                  text:
+                    assignee === null
+                      ? `${key}: исполнитель не назначен.`
+                      : `${key}: исполнитель Jira — ${safeName}.`,
+                };
+              }
+            } catch {
+              answer = {
+                state: "ANSWER",
+                text: "Не удалось получить данные об исполнителе. Попробуйте позже.",
+              };
+            }
+          }
+        }
         if (answer.state === "DENIED") {
           await store.finish(lease, item.postId, "DENIED");
           logDevMmPoll("SKIPPED", "AUTH_DENIED", 0);

@@ -5,6 +5,7 @@ import {
   answerDevMmPollRequest,
   devMmClassifiedIntent,
   parseDevMmPollRequest,
+  resolveDevMmAssigneeTarget,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts";
 
 vi.mock(
@@ -14,6 +15,37 @@ vi.mock(
   }),
 );
 
+it("checks task classification and binding before resolving a Jira assignee", async () => {
+  const authority = vi.mocked(currentDevMmPollReadAuthority);
+  authority.mockReset().mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
+  const manager = {
+    query: vi
+      .fn()
+      .mockResolvedValue([
+        {
+          classification_key: "INTERNAL",
+          binding_id: "binding",
+          connection_header_id: "connection",
+          external_entity_id: "42",
+        },
+      ]),
+  };
+  expect(await resolveDevMmAssigneeTarget(manager as never, {}, "user", "QA-123")).toMatchObject({
+    state: "ALLOWED",
+    external_entity_id: "42",
+  });
+  expect(manager.query.mock.calls[0]![0]).toContain(
+    "w.classification_key IN ('PUBLIC','INTERNAL')",
+  );
+  expect(authority).toHaveBeenLastCalledWith(manager, {}, "user", ["INTERNAL"]);
+  authority.mockResolvedValueOnce({ state: "DENIED" });
+  manager.query.mockClear();
+  expect(await resolveDevMmAssigneeTarget(manager as never, {}, "user", "QA-123")).toEqual({
+    state: "DENIED",
+  });
+  expect(manager.query).not.toHaveBeenCalled();
+});
+
 it("recognizes bounded read-only requests without extracting an assignee", () => {
   expect(parseDevMmPollRequest("@awp-bot мои запросы")).toEqual({ kind: "MINE" });
   expect(parseDevMmPollRequest("@awp-bot статус запроса QA-123")).toEqual({
@@ -21,6 +53,15 @@ it("recognizes bounded read-only requests without extracting an assignee", () =>
     key: "QA-123",
   });
   expect(parseDevMmPollRequest("@awp-bot сколько задач на Алисе?")).toEqual({ kind: "ASSIGNEE" });
+  expect(parseDevMmPollRequest("@awp-bot есть ли исполнитель у QA-123?")).toEqual({
+    kind: "TASK_ASSIGNEE",
+    key: "QA-123",
+  });
+  expect(devMmClassifiedIntent("кто работает над QA-123?", "ASSIGNEE")).toEqual({
+    kind: "TASK_ASSIGNEE",
+    key: "QA-123",
+  });
+  expect(devMmClassifiedIntent("QA-123 или QA-124", "ASSIGNEE")).toEqual({ kind: "ASSIGNEE" });
   expect(parseDevMmPollRequest("@awp-bot создать задачу")).toEqual({ kind: "UNKNOWN" });
   expect(parseDevMmPollRequest("статус QA-1; DROP TABLE work_items")).toEqual({ kind: "UNKNOWN" });
   expect(parseDevMmPollRequest("x".repeat(65_537))).toEqual({ kind: "UNKNOWN" });
@@ -132,7 +173,7 @@ it("denies a changed binding after classification", async () => {
 });
 
 it.each(["@awp-bot мои запросы", "@awp-bot статус QA-123"])(
-  "labels statuses as potentially stale AWP data: %s",
+  "returns the task status without a notice: %s",
   async (message) => {
     const authority = vi.mocked(currentDevMmPollReadAuthority);
     authority.mockReset().mockResolvedValue({ state: "ALLOWED", principalId: "principal" });
@@ -149,7 +190,7 @@ it.each(["@awp-bot мои запросы", "@awp-bot статус QA-123"])(
     };
     expect(await answerDevMmPollRequest(manager as never, {}, "user", message)).toEqual({
       state: "ANSWER",
-      text: "Статус по данным AWP; может быть устаревшим.\nQA-123: NEW",
+      text: "QA-123: NEW",
     });
     expect(authority).toHaveBeenCalledTimes(2);
   },
@@ -184,7 +225,7 @@ it("includes bounded plain-text titles without mentions or formatting", async ()
   };
   const result = await answerDevMmPollRequest(manager as never, {}, "user", "мои запросы");
   expect(result.text).toBe(
-    `Статус по данным AWP; может быть устаревшим.\nQA-123 — ${("Задача all важно https://example.com " + "x".repeat(200)).slice(0, 120)}: NEW`,
+    `QA-123 — ${("Задача all важно https://example.com " + "x".repeat(200)).slice(0, 120)}: NEW`,
   );
   expect(manager.query.mock.calls[0]![0]).toContain("w.title");
 });

@@ -6,6 +6,11 @@ import {
   Card,
   CardContent,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   formatRuDateTime,
   Stack,
   Typography,
@@ -34,6 +39,7 @@ export function OwnQaDrafts(props: {
   const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string>();
+  const [draftToHide, setDraftToHide] = useState<Draft>();
   const [statuses, setStatuses] = useState<
     Record<string, "ready" | "pending" | "unknown" | "missing" | "stalled" | "ambiguous">
   >({});
@@ -239,7 +245,33 @@ export function OwnQaDrafts(props: {
     },
     [accessToken, apiUrl, onConfirmed, request, workspaceId],
   );
-  if (!drafts.length && !error) {
+  const hideDraft = async () => {
+    if (!draftToHide || busy) return;
+    const draft = draftToHide;
+    setBusy(draft.draftId);
+    setError("");
+    try {
+      const response = await (request ?? fetch)(
+        `${apiUrl}/api/v1/workspaces/${workspaceId}/projects/${draft.projectId}/qa/drafts/${draft.draftId}/hide`,
+        {
+          method: "POST",
+          headers: request ? {} : { authorization: `Bearer ${accessToken}` },
+        },
+      );
+      if (!response.ok) throw new Error("hide");
+      setDrafts((items) =>
+        items.filter(
+          (item) => item.draftId !== draft.draftId || item.projectId !== draft.projectId,
+        ),
+      );
+      setDraftToHide(undefined);
+    } catch {
+      setError("Не удалось скрыть черновик. Попробуйте ещё раз.");
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  if (!drafts.length && !error && !draftToHide) {
     return null;
   }
   return (
@@ -250,10 +282,35 @@ export function OwnQaDrafts(props: {
         </Typography>
       )}
       {error && <Alert severity="error">{error}</Alert>}
+      <Dialog open={Boolean(draftToHide)} onClose={() => !busy && setDraftToHide(undefined)}>
+        <DialogTitle>Скрыть черновик?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            Черновик исчезнет из списка. Это не отменит уже запущенную обработку и не изменит задачу
+            в Jira.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={Boolean(busy)} onClick={() => setDraftToHide(undefined)}>
+            Отмена
+          </Button>
+          <Button disabled={Boolean(busy)} onClick={() => void hideDraft()}>
+            Скрыть
+          </Button>
+        </DialogActions>
+      </Dialog>
       {(showAll ? drafts : drafts.slice(0, 5)).map((draft) => (
         <Card key={`${draft.projectId}:${draft.draftId}`}>
           <CardContent>
             <Stack spacing={1}>
+              <Button
+                aria-label={`Скрыть черновик ${draft.title}`}
+                disabled={Boolean(busy)}
+                onClick={() => setDraftToHide(draft)}
+                sx={{ alignSelf: "flex-start", minWidth: 0 }}
+              >
+                ×
+              </Button>
               <Typography variant="h6">{draft.title}</Typography>
               <Typography>
                 {draft.projectKey} · {formatRuDateTime(draft.createdAt)}

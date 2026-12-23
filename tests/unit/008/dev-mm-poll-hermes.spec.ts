@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { DevMmTaskFacts } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
 import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 
@@ -68,8 +69,10 @@ describe("worker Hermes intent handling", () => {
   function setup(
     classify: (message: string) => Promise<unknown>,
     env: Readonly<Record<string, string | undefined>> = enabled,
-    chat?: (message: string) => Promise<unknown>,
+    chat?: (message: string, task?: DevMmTaskFacts) => Promise<unknown>,
     clock?: () => number,
+    readAssignee?: () => Promise<string | null>,
+    readTask?: () => Promise<DevMmTaskFacts>,
   ) {
     let transactionActive = false;
     const manager = { query: vi.fn().mockResolvedValue([]) };
@@ -90,21 +93,207 @@ describe("worker Hermes intent handling", () => {
       get: vi.fn(),
       post: vi.fn(),
       ...(clock ? { clock } : {}),
+      ...(readAssignee ? { readAssignee } : {}),
+      ...(readTask ? { readTask } : {}),
       classify: async (message) => {
         expect(transactionActive).toBe(false);
         return await classify(message);
       },
       ...(chat
         ? {
-            chat: async (message: string) => {
+            chat: async (message: string, task?: DevMmTaskFacts) => {
               expect(transactionActive).toBe(false);
-              return await chat(message);
+              return await chat(message, task);
             },
           }
         : {}),
     });
     return { worker, manager };
   }
+
+  it("answers a task description using authorized Jira facts only in a private message", async () => {
+    fixtures.message = "@awp-bot какое описание QA-123?";
+    const task = {
+      key: "QA-123",
+      title: "Тест",
+      status: "В работе",
+      description: "Проверить вход",
+      assignee: "user",
+    };
+    const readTask = vi.fn().mockResolvedValue(task);
+    const chat = vi.fn().mockResolvedValue({ answer: "Нужно проверить вход." });
+    const { worker, manager } = setup(
+      vi.fn(),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      readTask,
+    );
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(chat).toHaveBeenCalledWith(fixtures.message, task);
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Нужно проверить вход." }),
+    );
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver task data when access is revoked while the model answers", async () => {
+    fixtures.message = "@awp-bot описание QA-123";
+    const task = {
+      key: "QA-123",
+      title: "Тест",
+      status: "Новая",
+      description: "Текст",
+      assignee: null,
+    };
+    const chat = vi.fn(async () => {
+      vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" });
+      return { answer: "Текст" };
+    });
+    const { worker, manager } = setup(
+      vi.fn(),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      vi.fn().mockResolvedValue(task),
+    );
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not read or send task data without access", async () => {
+    fixtures.message = "@awp-bot описание QA-123";
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" });
+    const chat = vi.fn();
+    const readTask = vi.fn();
+    const { worker } = setup(
+      vi.fn(),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      readTask,
+    );
+    await worker.run();
+    expect(readTask).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+  });
+
+  it("uses verified Jira facts when the model is unavailable", async () => {
+    fixtures.message = "@awp-bot описание QA-123";
+    const task = {
+      key: "QA-123",
+      title: "Тест",
+      status: "Новая",
+      description: "Проверить вход",
+      assignee: null,
+    };
+    const { worker, manager } = setup(
+      vi.fn(),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      vi.fn().mockRejectedValue(new Error("unavailable")),
+      undefined,
+      undefined,
+      vi.fn().mockResolvedValue(task),
+    );
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "QA-123 — Тест. Описание: Проверить вход." }),
+    );
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["jira-user", "QA-123: исполнитель Jira — jira-user."],
+    [null, "QA-123: исполнитель не назначен."],
+  ])("reads the task assignee privately after rechecking access", async (assignee, expected) => {
+    fixtures.message = "@awp-bot исполнитель QA-123?";
+    const readAssignee = vi.fn().mockResolvedValue(assignee);
+    const { worker, manager } = setup(vi.fn(), enabled, undefined, undefined, readAssignee);
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(readAssignee).toHaveBeenCalledWith({
+      connectionId: "connection",
+      externalEntityId: "123",
+    });
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: expected }));
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver assignee data if access is revoked during the Jira read", async () => {
+    fixtures.message = "@awp-bot исполнитель QA-123?";
+    const readAssignee = vi.fn(async () => {
+      vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" });
+      return "jira-user";
+    });
+    const { worker, manager } = setup(vi.fn(), enabled, undefined, undefined, readAssignee);
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("reports an unavailable Jira read instead of saying the task is unassigned", async () => {
+    fixtures.message = "@awp-bot исполнитель QA-123?";
+    const readAssignee = vi.fn().mockRejectedValue(new Error("jira unavailable"));
+    const { worker, manager } = setup(vi.fn(), enabled, undefined, undefined, readAssignee);
+    manager.query.mockResolvedValue([
+      {
+        classification_key: "INTERNAL",
+        binding_id: "binding",
+        connection_header_id: "connection",
+        external_entity_id: "123",
+      },
+    ]);
+    await worker.run();
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Не удалось получить данные об исполнителе. Попробуйте позже.",
+      }),
+    );
+  });
 
   it("polls at most every five seconds and pauses the lease accordingly", async () => {
     let now = 1_000;

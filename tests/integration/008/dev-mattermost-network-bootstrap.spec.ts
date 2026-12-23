@@ -303,15 +303,15 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             );
           expect(await answer(devMmPollOperatorUserId, "@awp-bot мои запросы")).toEqual({
             state: "ANSWER",
-            text: `Статус по данным AWP; может быть устаревшим.\n${itemId} — private title: NEW`,
+            text: `${itemId} — private title: NEW`,
           });
           expect(await answer(devMmPollOperatorUserId, `@awp-bot статус ${itemId}`)).toEqual({
             state: "ANSWER",
-            text: `Статус по данным AWP; может быть устаревшим.\n${itemId} — private title: NEW`,
+            text: `${itemId} — private title: NEW`,
           });
           expect(await answer(devMmPollOperatorUserId, "@awp-bot сколько задач на Y?")).toEqual({
             state: "ANSWER",
-            text: "данных об исполнителе нет",
+            text: "Укажите номер задачи, чтобы узнать исполнителя. Подсчёт задач по исполнителю пока недоступен.",
           });
           expect(await answer(devMmPollOperatorUserId, "@awp-bot создать задачу")).toEqual({
             state: "ANSWER",

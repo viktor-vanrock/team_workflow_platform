@@ -2,7 +2,7 @@ import type { DataSource } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
-import { parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
+import { type DevMmTaskFacts, parseDevMmChatResponse } from "../hermes/dev-mm-chat.ts";
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import { readHermesJson } from "../hermes/service-client.ts";
 import { hermesServiceToken } from "../hermes/service-config.ts";
@@ -28,6 +28,14 @@ export async function createDevMmPollRuntime(input: {
   validUntil: string;
   deployment?: DeploymentPolicy;
   ca?: string;
+  readAssignee?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<string | null>;
+  readTask?: (target: {
+    connectionId: string;
+    externalEntityId: string;
+  }) => Promise<DevMmTaskFacts>;
 }) {
   const entries = input.config.connectors.filter(
     ({ grant }) => grant.binding.provider === "MATTERMOST",
@@ -152,7 +160,7 @@ export async function createDevMmPollRuntime(input: {
     const classification = parseDevMmClassifierResponse(await readHermesJson(response));
     return classification.intent === "SEARCH_TASKS" ? classification : classification.intent;
   };
-  const chat = async (message: string) => {
+  const chat = async (message: string, task?: DevMmTaskFacts) => {
     const { document, ref } = devMmHermesChatNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -177,13 +185,15 @@ export async function createDevMmPollRuntime(input: {
       redirect: "error",
       signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, ...(task ? { task } : {}) }),
     });
     return parseDevMmChatResponse(await readHermesJson(response));
   };
   return createDevMmPollLoop({
     source: input.source,
     env: input.env,
+    ...(input.readAssignee ? { readAssignee: input.readAssignee } : {}),
+    ...(input.readTask ? { readTask: input.readTask } : {}),
     authorization,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),

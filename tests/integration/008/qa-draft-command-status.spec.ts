@@ -25,17 +25,15 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
       postgres = await startPostgres(POSTGRES_TEST_IMAGES[0]!);
       source = createPlatformDataSource({ url: postgres.url, entities: [], migrations: [] });
       await source.initialize();
-      await source.query(`CREATE TABLE intake_drafts(id uuid, workspace_id uuid, project_id uuid, state text, row_version integer, intake_payload jsonb, created_by text, work_type_definition_id uuid);
+      await source.query(`CREATE TABLE intake_drafts(id uuid, workspace_id uuid, project_id uuid, state text, row_version integer, intake_payload jsonb, created_by text, work_type_definition_id uuid, hidden_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz);
       CREATE TABLE work_type_definitions(id uuid, work_type_key text);
       CREATE TABLE work_items(id uuid, workspace_id uuid, project_id uuid, source_draft_id uuid);
       CREATE TABLE connector_commands(id uuid, workspace_id uuid, project_id uuid, operation text, state text, payload jsonb, target jsonb)`);
       await source.query("INSERT INTO work_type_definitions VALUES ($1,'qa.validation')", [draft]);
-      await source.query("INSERT INTO intake_drafts VALUES ($1,$2,$3,'DRAFT',1,$4,'human',$1)", [
-        draft,
-        workspace,
-        project,
-        JSON.stringify({ requestedClassificationKey: "INTERNAL" }),
-      ]);
+      await source.query(
+        "INSERT INTO intake_drafts(id,workspace_id,project_id,state,row_version,intake_payload,created_by,work_type_definition_id) VALUES ($1,$2,$3,'DRAFT',1,$4,'human',$1)",
+        [draft, workspace, project, JSON.stringify({ requestedClassificationKey: "INTERNAL" })],
+      );
       await new QaSessionGuard({
         authenticate: async () => async (input) => ({
           actor: {
@@ -106,6 +104,45 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         command_id: "00000000-0000-4000-8000-000000000002",
         command_ambiguous: false,
       });
+    });
+    it("hides only the owner's draft without changing its state or Jira command", async () => {
+      const response = { setHeader: () => {} };
+      const foreignDraft = "00000000-0000-4000-8000-000000000010";
+      await source.query(
+        "INSERT INTO intake_drafts(id,workspace_id,project_id,state,row_version,intake_payload,created_by,work_type_definition_id) VALUES ($1,$2,$3,'DRAFT',1,$4,'other',$5)",
+        [
+          foreignDraft,
+          workspace,
+          project,
+          JSON.stringify({ requestedClassificationKey: "INTERNAL" }),
+          draft,
+        ],
+      );
+      await expect(
+        controller.hideOwnDraft(request, workspace, project, foreignDraft),
+      ).rejects.toThrow("QA_DRAFT_NOT_FOUND");
+      expect(
+        (await controller.ownDrafts(request, workspace, project, response)).items,
+      ).toHaveLength(1);
+      const before = await source.query("SELECT state FROM connector_commands ORDER BY id");
+      expect(await controller.hideOwnDraft(request, workspace, project, draft)).toEqual({
+        hidden: true,
+      });
+      expect(
+        (await controller.ownDrafts(request, workspace, project, response)).items,
+      ).toHaveLength(0);
+      expect(
+        await source.query(
+          "SELECT state, hidden_at IS NOT NULL AS hidden FROM intake_drafts WHERE id=$1",
+          [draft],
+        ),
+      ).toEqual([{ state: "DRAFT", hidden: true }]);
+      expect(await source.query("SELECT state FROM connector_commands ORDER BY id")).toEqual(
+        before,
+      );
+      await expect(controller.hideOwnDraft(request, workspace, project, draft)).rejects.toThrow(
+        "QA_DRAFT_NOT_FOUND",
+      );
     });
   },
 );
