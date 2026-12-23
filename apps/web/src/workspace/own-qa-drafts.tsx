@@ -282,7 +282,11 @@ export function OwnQaDrafts(props: {
         </Typography>
       )}
       {error && <Alert severity="error">{error}</Alert>}
-      <Dialog open={Boolean(draftToHide)} onClose={() => !busy && setDraftToHide(undefined)}>
+      <Dialog
+        open={Boolean(draftToHide)}
+        onClose={() => !busy && setDraftToHide(undefined)}
+        slotProps={{ paper: { sx: { minWidth: 300 } } }}
+      >
         <DialogTitle>Удалить черновик?</DialogTitle>
         <DialogContent>
           <DialogContentText>Черновик исчезнет из списка.</DialogContentText>

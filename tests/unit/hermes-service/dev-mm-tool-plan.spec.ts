@@ -66,3 +66,17 @@ it("asks the model to choose a tool and fails closed on malformed results or tim
     await planDevMmTools({ message: "привет" }, async () => await new Promise(() => {}), 5),
   ).toEqual({ intent: "UNKNOWN" });
 });
+
+it("reports an invalid model plan as a format error rather than a network error", async () => {
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(await planDevMmTools({ message: "привет" }, async () => ({ intent: "GENERAL" }))).toEqual({
+      intent: "UNKNOWN",
+    });
+    expect(warning).toHaveBeenCalledWith(
+      "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_FORMAT_ERROR httpStatus=0",
+    );
+  } finally {
+    warning.mockRestore();
+  }
+});
