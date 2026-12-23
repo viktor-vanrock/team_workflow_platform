@@ -119,3 +119,14 @@ it("does not send when access is revoked after selection", async () => {
   expect(await processDevMmClarification(input)).toBe(0);
   expect(deliverDevMmClarification).not.toHaveBeenCalled();
 });
+
+it("passes a verified count to Hermes after the user selects a person", async () => {
+  const chat = vi.fn().mockResolvedValue({ answer: "Результат:\nНайдено: 2" });
+  expect(await processDevMmClarification({ ...input, chat })).toBe(0);
+  expect(chat).toHaveBeenCalledWith(expect.any(String), undefined, {
+    lines: ["Найдено: 2"], hasMore: false, scope: "ASSIGNED",
+  });
+  expect(deliverDevMmClarification).toHaveBeenCalledWith(expect.objectContaining({
+    text: "Результат:\nНайдено: 2", verifiedText: "Найдено: 2",
+  }));
+});

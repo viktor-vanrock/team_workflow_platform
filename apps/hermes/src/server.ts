@@ -10,6 +10,7 @@ import {
   parseDevMmClassifierRequest,
   parseHermesContextRequest,
   parseHermesRequest,
+  planDevMmTools,
   runHermesContext,
   runProjectModel,
 } from "@awp/runtime-composition";
@@ -86,11 +87,27 @@ export function createHermesServer(config: HermesServiceConfig) {
             : send(response, 503, { code: "HERMES_CHAT_UNAVAILABLE" });
         }
         if (request.url === "/v1/dev/mm-classify") {
+          const input = await body(request);
+          if (input && typeof input === "object" && !Array.isArray(input) && "mode" in input) {
+            const candidate = input as Record<string, unknown>;
+            if (candidate.mode !== "TOOLS" || Object.keys(candidate).length !== 2)
+              return send(response, 400, { code: "DEV_MM_TOOL_PLAN_INVALID" });
+            return send(
+              response,
+              200,
+              await planDevMmTools(
+                parseDevMmClassifierRequest({ message: candidate.message }),
+                config.jsonModel,
+                config.modelTimeoutMs,
+                config.devMmChatEnabled,
+              ),
+            );
+          }
           return send(
             response,
             200,
             await classifyDevMmMessage(
-              parseDevMmClassifierRequest(await body(request)),
+              parseDevMmClassifierRequest(input),
               config.jsonModel,
               config.modelTimeoutMs,
               config.devMmChatEnabled,

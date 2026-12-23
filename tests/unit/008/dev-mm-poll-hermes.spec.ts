@@ -81,6 +81,7 @@ describe("worker Hermes intent handling", () => {
     readAssignee?: () => Promise<string | null>,
     readTask?: () => Promise<DevMmTaskFacts>,
     readAssigneeIdentity?: () => Promise<{ login: string; displayName: string | null } | null>,
+    toolPlan = false,
   ) {
     let transactionActive = false;
     const manager = { query: vi.fn().mockResolvedValue([]) };
@@ -98,6 +99,7 @@ describe("worker Hermes intent handling", () => {
       source: source as never,
       env,
       authorization: {} as never,
+      toolPlan,
       get: vi.fn(),
       post: vi.fn(),
       ...(clock ? { clock } : {}),
@@ -120,6 +122,65 @@ describe("worker Hermes intent handling", () => {
     return { worker, manager };
   }
 
+  it("uses the tool plan to answer a greeting publicly", async () => {
+    fixtures.message = "@awp-bot привет";
+    const chat = vi.fn().mockResolvedValue({ answer: "Привет!" });
+    const { worker } = setup(
+      vi.fn().mockResolvedValue("GENERAL"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    await worker.run();
+    expect(chat).toHaveBeenCalledWith(fixtures.message, undefined);
+    expect(fixtures.publicDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Привет" }),
+    );
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+  });
+
+  it("uses the self-assigned tool without trusting a model-provided identity", async () => {
+    fixtures.message = "@awp-bot есть ли на мне задачи?";
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue({ intent: "ASSIGNED_SELF", operation: "COUNT" }),
+      enabled,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    manager.query
+      .mockResolvedValueOnce([{ connection_header_id: "jira", external_principal_id: "me" }])
+      .mockResolvedValueOnce([]);
+    await worker.run();
+    expect(manager.query.mock.calls[0]![1]).toContain("principal");
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("найдено задач: 0");
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not replace an unknown tool plan with a local template or execute a fallback query", async () => {
+    fixtures.message = "@awp-bot мои запросы";
+    const { worker, manager } = setup(
+      vi.fn().mockResolvedValue("UNKNOWN"),
+      enabled,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    await worker.run();
+    expect(manager.query).not.toHaveBeenCalled();
+    expect(fixtures.deliver.mock.calls[0]![0].text).toContain("Не удалось понять запрос");
+  });
+
   it("sends a named-assignee result privately after Hermes classifies the question", async () => {
     fixtures.message = "@awp-bot сколько задач у Иван Петров?";
     const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
@@ -139,6 +200,58 @@ describe("worker Hermes intent handling", () => {
     );
     expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Найдено: 3" }));
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("lets Hermes phrase an authorized named-assignee count and rechecks it", async () => {
+    fixtures.message = "@awp-bot сколько задач у Иван Петров?";
+    const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
+    const fact = "По подтверждённой привязке Jira ivan: По данным AWP найдено задач: 3.";
+    vi.mocked(answerDevMmNamedAssignee).mockResolvedValue({ state: "ANSWER", text: fact });
+    const chat = vi.fn().mockResolvedValue({ answer: `Нашёл:\n${fact}` });
+    const { worker } = setup(
+      vi.fn().mockResolvedValue(classification),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      undefined,
+      vi.fn(),
+      true,
+    );
+    await worker.run();
+    expect(chat).toHaveBeenCalledWith(fixtures.message, undefined, {
+      lines: [fact],
+      hasMore: false,
+      scope: "ASSIGNED",
+    });
+    expect(answerDevMmNamedAssignee).toHaveBeenCalledTimes(2);
+    expect(fixtures.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ text: `Нашёл:\n${fact}` }),
+    );
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver a named-assignee result if it changes while Hermes responds", async () => {
+    fixtures.message = "@awp-bot сколько задач у Иван Петров?";
+    const classification = { intent: "ASSIGNED_PERSON", name: "Иван Петров", operation: "COUNT" };
+    const fact = "По подтверждённой привязке Jira ivan: По данным AWP найдено задач: 3.";
+    vi.mocked(answerDevMmNamedAssignee)
+      .mockResolvedValueOnce({ state: "ANSWER", text: fact })
+      .mockResolvedValueOnce({ state: "DENIED" });
+    const chat = vi.fn().mockResolvedValue({ answer: fact });
+    const { worker } = setup(
+      vi.fn().mockResolvedValue(classification),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" },
+      chat,
+      undefined,
+      undefined,
+      undefined,
+      vi.fn(),
+      true,
+    );
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
   });
 
   it("answers a task description using authorized Jira facts only in a private message", async () => {

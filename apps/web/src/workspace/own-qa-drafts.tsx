@@ -266,7 +266,7 @@ export function OwnQaDrafts(props: {
       );
       setDraftToHide(undefined);
     } catch {
-      setError("Не удалось скрыть черновик. Попробуйте ещё раз.");
+      setError("Не удалось удалить черновик. Попробуйте ещё раз.");
     } finally {
       setBusy(undefined);
     }
@@ -283,19 +283,16 @@ export function OwnQaDrafts(props: {
       )}
       {error && <Alert severity="error">{error}</Alert>}
       <Dialog open={Boolean(draftToHide)} onClose={() => !busy && setDraftToHide(undefined)}>
-        <DialogTitle>Скрыть черновик?</DialogTitle>
+        <DialogTitle>Удалить черновик?</DialogTitle>
         <DialogContent>
-          <DialogContentText>
-            Черновик исчезнет из списка. Это не отменит уже запущенную обработку и не изменит задачу
-            в Jira.
-          </DialogContentText>
+          <DialogContentText>Черновик исчезнет из списка.</DialogContentText>
         </DialogContent>
         <DialogActions>
           <Button disabled={Boolean(busy)} onClick={() => setDraftToHide(undefined)}>
             Отмена
           </Button>
           <Button disabled={Boolean(busy)} onClick={() => void hideDraft()}>
-            Скрыть
+            Ок
           </Button>
         </DialogActions>
       </Dialog>
@@ -304,7 +301,7 @@ export function OwnQaDrafts(props: {
           <CardContent>
             <Stack spacing={1}>
               <Button
-                aria-label={`Скрыть черновик ${draft.title}`}
+                aria-label={`Удалить черновик ${draft.title}`}
                 disabled={Boolean(busy)}
                 onClick={() => setDraftToHide(draft)}
                 sx={{ alignSelf: "flex-end", minWidth: 0, fontSize: "2.625rem", lineHeight: 1 }}

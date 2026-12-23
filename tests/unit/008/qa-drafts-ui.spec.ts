@@ -62,11 +62,18 @@ describe("QA drafts UI", () => {
     );
     await waitFor(() => expect(view.getByText("Мой запрос")).toBeTruthy());
     fireEvent.click(
-      view.container.querySelector('[aria-label="Скрыть черновик Мой запрос"]') as HTMLElement,
+      view.container.querySelector('[aria-label="Удалить черновик Мой запрос"]') as HTMLElement,
     );
-    expect(view.getByText("Скрыть черновик?")).toBeTruthy();
+    expect(view.getByText("Удалить черновик?")).toBeTruthy();
+    expect(view.getByText("Черновик исчезнет из списка.")).toBeTruthy();
     expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
-    fireEvent.click(view.getByText("Скрыть"));
+    fireEvent.click(view.getByText("Отмена"));
+    expect(view.getByText("Мой запрос")).toBeTruthy();
+    expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.click(
+      view.container.querySelector('[aria-label="Удалить черновик Мой запрос"]') as HTMLElement,
+    );
+    fireEvent.click(view.getByText("Ок"));
     await waitFor(() => expect(view.queryByText("Мой запрос")).toBeNull());
     expect(request.mock.calls.filter(([, init]) => init?.method === "POST")[0]?.[0]).toContain(
       "/qa/drafts/draft-id/hide",

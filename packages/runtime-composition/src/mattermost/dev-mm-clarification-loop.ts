@@ -1,5 +1,6 @@
 import type { DataSource } from "typeorm";
 
+import { type DevMmListFacts, parseDevMmListChatResponse } from "../hermes/dev-mm-chat.ts";
 import { readDevMmClarificationReply } from "./dev-mm-clarification-reply.ts";
 import { consumeDevMmClarification } from "./dev-mm-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
@@ -23,6 +24,7 @@ export async function processDevMmClarification(input: {
     target: DevMmPollClarification,
   ) => Promise<{ page: (page: number, perPage: number) => Promise<unknown>; close: () => void }>;
   post: (path: string, body: unknown) => Promise<Response>;
+  chat?: (message: string, task: undefined, list: DevMmListFacts) => Promise<unknown>;
   clock?: () => number;
 }): Promise<number> {
   const target = input.target;
@@ -74,12 +76,26 @@ export async function processDevMmClarification(input: {
     ),
   );
   if (answer.state !== "ANSWER" || !answer.text) return 0;
+  let text = answer.text;
+  if (input.chat && answer.text.length <= 256 && !/[\r\n]/u.test(answer.text)) {
+    const facts: DevMmListFacts = { lines: [answer.text], hasMore: false, scope: "ASSIGNED" };
+    try {
+      await input.store.renew(input.lease);
+      text = parseDevMmListChatResponse(
+        await input.chat("Ответь на вопрос о задачах выбранного исполнителя.", undefined, facts),
+        facts,
+      ).answer;
+    } catch {
+      text = answer.text;
+    }
+  }
   const delivery = await deliverDevMmClarification({
     store: input.store,
     lease: input.lease,
     authorization: input.authorization,
     clarification: { ...target, bindingId, replyPostId },
-    text: answer.text,
+    text,
+    verifiedText: answer.text,
     post: input.post,
     ...(input.clock ? { clock: input.clock } : {}),
   });

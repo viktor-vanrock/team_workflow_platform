@@ -89,7 +89,7 @@ it("uses the published policy and sends only the message to the exact classifier
     expect.objectContaining({
       method: "POST",
       redirect: "error",
-      body: JSON.stringify({ message: "мои обращения" }),
+      body: JSON.stringify({ message: "мои обращения", mode: "TOOLS" }),
       headers: {
         authorization: "Bearer test-token-not-a-real-secret",
         "content-type": "application/json",
@@ -118,6 +118,13 @@ it("preserves a validated person action for the worker", async () => {
   mocks.fetch.mockResolvedValue(Response.json(action));
   const classify = await classifier();
   expect(await classify("сколько задач на Иване")).toEqual(action);
+});
+
+it("preserves the self-assignment action for the worker", async () => {
+  const action = { intent: "ASSIGNED_SELF", operation: "COUNT" };
+  mocks.fetch.mockResolvedValue(Response.json(action));
+  const classify = await classifier();
+  expect(await classify("есть ли на мне задачи?")).toEqual(action);
 });
 
 it.each([

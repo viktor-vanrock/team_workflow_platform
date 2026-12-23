@@ -129,18 +129,31 @@ describe("dev polling at-most-once delivery", () => {
     const post = vi
       .fn()
       .mockResolvedValueOnce(Response.json({ id: channelId }))
-      .mockResolvedValueOnce(Response.json({
-        id: promptPostId,
-        user_id: devMattermostBotUserId,
-        channel_id: channelId,
-        message: "answer",
-        root_id: "",
-        type: "",
-        delete_at: 0,
-      }, { status: 201 }))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            id: promptPostId,
+            user_id: devMattermostBotUserId,
+            channel_id: channelId,
+            message: "answer",
+            root_id: "",
+            type: "",
+            delete_at: 0,
+          },
+          { status: 201 },
+        ),
+      )
       .mockResolvedValueOnce(new Response(null, { status: 201 }));
     const clarification = { id: "id", principalId: "principal" };
-    expect(await deliverDevMmPoll({ ...input, store: { ...store, recordClarificationDm }, clarification, beforeClarificationSend: async () => true, post })).toMatchObject({ code: "DELIVERED" });
+    expect(
+      await deliverDevMmPoll({
+        ...input,
+        store: { ...store, recordClarificationDm },
+        clarification,
+        beforeClarificationSend: async () => true,
+        post,
+      }),
+    ).toMatchObject({ code: "DELIVERED" });
     expect(recordClarificationDm).toHaveBeenCalledWith(lease, {
       postId,
       authorId,
@@ -155,10 +168,21 @@ describe("dev polling at-most-once delivery", () => {
   it("does not activate a clarification after an invalid DM response", async () => {
     const { input, store } = fixture();
     const recordClarificationDm = vi.fn();
-    const post = vi.fn()
+    const post = vi
+      .fn()
       .mockResolvedValueOnce(Response.json({ id: channelId }))
-      .mockResolvedValueOnce(Response.json({ id: "d".repeat(26), user_id: authorId }, { status: 201 }));
-    expect(await deliverDevMmPoll({ ...input, store: { ...store, recordClarificationDm }, clarification: { id: "id", principalId: "principal" }, beforeClarificationSend: async () => true, post })).toMatchObject({ code: "OTHER" });
+      .mockResolvedValueOnce(
+        Response.json({ id: "d".repeat(26), user_id: authorId }, { status: 201 }),
+      );
+    expect(
+      await deliverDevMmPoll({
+        ...input,
+        store: { ...store, recordClarificationDm },
+        clarification: { id: "id", principalId: "principal" },
+        beforeClarificationSend: async () => true,
+        post,
+      }),
+    ).toMatchObject({ code: "OTHER" });
     expect(recordClarificationDm).not.toHaveBeenCalled();
     expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
     expect(post).toHaveBeenCalledTimes(2);
@@ -166,7 +190,15 @@ describe("dev polling at-most-once delivery", () => {
 });
 
 it("never retries a clarification answer after an ambiguous POST or revoked access", async () => {
-  const target = { clarificationId: "id", principalId: "principal", authorId, channelId, promptPostId: "d".repeat(26), bindingId: "binding", replyPostId: "reply" };
+  const target = {
+    clarificationId: "id",
+    principalId: "principal",
+    authorId,
+    channelId,
+    promptPostId: "d".repeat(26),
+    bindingId: "binding",
+    replyPostId: "reply",
+  };
   const store = {
     renew: vi.fn(),
     reserveClarificationResponse: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
@@ -175,7 +207,10 @@ it("never retries a clarification answer after an ambiguous POST or revoked acce
   };
   const gate = { claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() };
   const authorization = { clarificationDelivery: () => gate } as never;
-  const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId })).mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ id: channelId }))
+    .mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
   const args = { store, lease, authorization, clarification: target, text: "answer", post };
   expect(await deliverDevMmClarification(args)).toMatchObject({ code: "TIMEOUT" });
   expect(store.finishClarificationResponse).toHaveBeenCalledWith(lease, "id", "UNKNOWN");
@@ -184,17 +219,76 @@ it("never retries a clarification answer after an ambiguous POST or revoked acce
 });
 
 it("does not send a clarification after access changes", async () => {
-  const target = { clarificationId: "id", principalId: "principal", authorId, channelId, promptPostId: "d".repeat(26), bindingId: "binding", replyPostId: "reply" };
+  const target = {
+    clarificationId: "id",
+    principalId: "principal",
+    authorId,
+    channelId,
+    promptPostId: "d".repeat(26),
+    bindingId: "binding",
+    replyPostId: "reply",
+  };
   const store = {
-    renew: vi.fn(), reserveClarificationResponse: vi.fn().mockResolvedValue(true),
+    renew: vi.fn(),
+    reserveClarificationResponse: vi.fn().mockResolvedValue(true),
     clarificationResponseAllowed: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
     finishClarificationResponse: vi.fn(),
   };
-  const authorization = { clarificationDelivery: () => ({ claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() }) } as never;
+  const authorization = {
+    clarificationDelivery: () => ({ claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() }),
+  } as never;
   const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }));
-  await deliverDevMmClarification({ store, lease, authorization, clarification: target, text: "answer", post });
+  await deliverDevMmClarification({
+    store,
+    lease,
+    authorization,
+    clarification: target,
+    text: "answer",
+    post,
+  });
   expect(post).toHaveBeenCalledOnce();
   expect(store.finishClarificationResponse).toHaveBeenCalledWith(lease, "id", "UNKNOWN");
+});
+
+it("checks the authoritative fact even when Hermes adds a response introduction", async () => {
+  const target = {
+    clarificationId: "id",
+    principalId: "principal",
+    authorId,
+    channelId,
+    promptPostId: "d".repeat(26),
+    bindingId: "binding",
+    replyPostId: "reply",
+  };
+  const store = {
+    renew: vi.fn(),
+    reserveClarificationResponse: vi.fn().mockResolvedValue(true),
+    clarificationResponseAllowed: vi.fn().mockResolvedValue(true),
+    finishClarificationResponse: vi.fn(),
+  };
+  const authorization = {
+    clarificationDelivery: () => ({ claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() }),
+  } as never;
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ id: channelId }))
+    .mockResolvedValueOnce(new Response(null, { status: 201 }));
+  const input = {
+    store,
+    lease,
+    authorization,
+    clarification: target,
+    verifiedText: "Найдено задач: 3",
+    text: "Вот результат:\nНайдено задач: 3",
+    post,
+  };
+  expect(await deliverDevMmClarification(input)).toMatchObject({ code: "DELIVERED" });
+  expect(store.clarificationResponseAllowed).toHaveBeenCalledWith(
+    lease,
+    target,
+    "Найдено задач: 3",
+  );
+  await expect(deliverDevMmClarification({ ...input, text: "Найдено задач: 4" })).rejects.toThrow();
 });
 
 it.each(["success", "timeout", "rate"])(

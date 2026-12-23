@@ -79,6 +79,16 @@ it("accepts only bounded model intents and extracts an unambiguous status key lo
 });
 
 it("recognizes assigned tasks without assuming a name is a Jira identity", () => {
+  expect(
+    devMmClassifiedIntent("есть ли на мне задачи?", {
+      intent: "ASSIGNED_SELF",
+      operation: "COUNT",
+    }),
+  ).toEqual({
+    kind: "ASSIGNED_TASKS",
+    target: "SELF",
+    count: true,
+  });
   expect(parseDevMmPollRequest("@awp-bot какие задачи назначены мне?")).toEqual({
     kind: "ASSIGNED_TASKS",
     target: "SELF",
@@ -115,7 +125,9 @@ it("lists only linked AWP tasks for the explicitly specified Jira login", async 
   const manager = {
     query: vi
       .fn()
-      .mockResolvedValueOnce([{ connection_header_id: "connection", classifications: ["INTERNAL"] }])
+      .mockResolvedValueOnce([
+        { connection_header_id: "connection", classifications: ["INTERNAL"] },
+      ])
       .mockResolvedValueOnce([
         {
           id: "id",
@@ -250,7 +262,12 @@ it("scopes a chosen verified Jira binding to its exact connection", async () => 
       .mockResolvedValueOnce([{ connection_header_id: "jira-one", external_principal_id: "ivan" }])
       .mockResolvedValueOnce([{ classification_key: "INTERNAL", total: "2" }]),
   };
-  const intent = { kind: "ASSIGNED_TASKS", target: "JIRA_BINDING", bindingId, count: true } as const;
+  const intent = {
+    kind: "ASSIGNED_TASKS",
+    target: "JIRA_BINDING",
+    bindingId,
+    count: true,
+  } as const;
   expect(
     (await answerDevMmPollRequest(manager as never, {}, "user", "задачи", intent)).text,
   ).toContain("найдено задач: 2");

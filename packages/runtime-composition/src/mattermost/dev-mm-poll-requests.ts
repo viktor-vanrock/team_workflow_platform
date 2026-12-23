@@ -76,15 +76,34 @@ function singleTaskKey(message: string): string | undefined {
   return keys?.length === 1 ? keys[0]!.toUpperCase() : undefined;
 }
 
-export function devMmClassifiedIntent(message: string, value: unknown): DevMmPollIntent {
+export function devMmClassifiedIntent(
+  message: string,
+  value: unknown,
+  allowFallback = true,
+): DevMmPollIntent {
   const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
   const assigned = parseAssignedTasks(text);
-  if (assigned) return assigned;
-  if (/^какие\s+сейчас\s+есть\s+(?:задачи|запросы|обращения)[?.!]*$/iu.test(text))
+  if (allowFallback && assigned) return assigned;
+  if (allowFallback && /^какие\s+сейчас\s+есть\s+(?:задачи|запросы|обращения)[?.!]*$/iu.test(text))
     return { kind: "LIST_TASKS", scope: "PROJECT" };
   if (value && typeof value === "object") {
     try {
       const action = parseDevMmClassifierResponse(value);
+      if (action.intent === "ASSIGNED_LOGIN") {
+        const logins = [
+          ...message.matchAll(/(?<![a-z0-9._-])jira:([a-z0-9][a-z0-9._-]{0,127})/giu),
+        ];
+        return logins.length === 1 && logins[0]?.[1]?.toLowerCase() === action.login.toLowerCase()
+          ? {
+              kind: "ASSIGNED_TASKS",
+              target: "JIRA_LOGIN",
+              login: action.login,
+              count: action.operation === "COUNT",
+            }
+          : { kind: "UNKNOWN" };
+      }
+      if (action.intent === "ASSIGNED_SELF")
+        return { kind: "ASSIGNED_TASKS", target: "SELF", count: action.operation === "COUNT" };
       if (action.intent === "ASSIGNED_PERSON") return { kind: "ASSIGNEE" };
       if (action.intent === "SEARCH_TASKS" || action.intent === "LIST_TASKS") {
         if (
@@ -291,26 +310,24 @@ export async function answerDevMmPollRequest(
       ...(rows[0]?.has_public ? ["PUBLIC"] : []),
       ...(rows[0]?.has_internal ? ["INTERNAL"] : []),
     ];
-    const rechecked = await currentDevMmPollReadAuthority(
-      manager,
-      env,
-      externalUserId,
-      [...new Set(classifications)],
-    );
+    const rechecked = await currentDevMmPollReadAuthority(manager, env, externalUserId, [
+      ...new Set(classifications),
+    ]);
     if (rechecked.state !== "ALLOWED" || rechecked.principalId !== authority.principalId)
       return { state: "DENIED" };
     const note = "Только задачи, связанные с AWP; данные могут быть неполными или устаревшими.";
     const total = rows[0]?.total ?? "0";
+    const countText = `По данным AWP найдено задач: ${total}. ${note}`;
     return {
       state: "ANSWER",
       text: intent.count
-        ? `По данным AWP найдено задач: ${total}. ${note}`
+        ? countText
         : `${rows.length ? rows.slice(0, 10).map(render).join("\n") : "В данных AWP задачи не найдены."}${rows.length > 10 ? "\nПоказаны первые 10 задач." : ""}\n${note}`,
-      ...(includeListFacts && !intent.count && rows.length
+      ...(includeListFacts && (intent.count || rows.length)
         ? {
             listFacts: {
-              lines: rows.slice(0, 10).map(render),
-              hasMore: rows.length > 10,
+              lines: intent.count ? [countText] : rows.slice(0, 10).map(render),
+              hasMore: !intent.count && rows.length > 10,
               scope: "ASSIGNED" as const,
             },
             listSnapshot: JSON.stringify({

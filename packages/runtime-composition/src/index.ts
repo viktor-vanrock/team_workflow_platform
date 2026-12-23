@@ -53,6 +53,7 @@ export * from "./hermes/agent-run-worker.ts";
 export * from "./hermes/composition.ts";
 export * from "./hermes/dev-mm-chat.ts";
 export * from "./hermes/dev-mm-classifier.ts";
+export * from "./hermes/dev-mm-tool-plan.ts";
 export * from "./hermes/evaluation.ts";
 export * from "./hermes/evaluation-policy.ts";
 export * from "./hermes/intake-assistance.ts";

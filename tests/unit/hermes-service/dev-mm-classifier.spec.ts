@@ -43,11 +43,20 @@ it("accepts an unfiltered task list without additional parameters", async () => 
   expect(() => parseDevMmClassifierResponse({ ...action, statuses: [] })).toThrow();
 });
 
+it("accepts a bounded request for tasks assigned to the speaker", async () => {
+  const action = { intent: "ASSIGNED_SELF", operation: "COUNT" };
+  expect(
+    await classifyDevMmMessage({ message: "есть ли на мне задачи?" }, async () => action),
+  ).toEqual(action);
+  expect(() => parseDevMmClassifierResponse({ ...action, principalId: "other" })).toThrow();
+  expect(() => parseDevMmClassifierResponse({ ...action, operation: "DELETE" })).toThrow();
+});
+
 it("accepts a bounded person only when the name occurs in the message", async () => {
   const action = { intent: "ASSIGNED_PERSON", name: "Иване", operation: "COUNT" };
-  expect(await classifyDevMmMessage({ message: "сколько задач на Иване?" }, async () => action)).toEqual(
-    action,
-  );
+  expect(
+    await classifyDevMmMessage({ message: "сколько задач на Иване?" }, async () => action),
+  ).toEqual(action);
   expect(
     await classifyDevMmMessage({ message: "сколько задач на Иване?" }, async () => ({
       ...action,
@@ -216,6 +225,19 @@ it("requires the service credential even when the classifier is enabled", async 
     });
     expect(authorized.status).toBe(200);
     expect(await authorized.json()).toEqual({ intent: "UNKNOWN" });
+    const toolPlan = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ message: "привет", mode: "TOOLS" }),
+    });
+    expect(toolPlan.status).toBe(200);
+    expect(await toolPlan.json()).toEqual({ intent: "UNKNOWN" });
+    const invalidToolPlan = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ message: "привет", mode: "TOOLS", principalId: "foreign" }),
+    });
+    expect(invalidToolPlan.status).toBe(400);
     const invalid = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
@@ -250,6 +272,40 @@ it("does not expose the classifier endpoint when disabled", async () => {
       body: JSON.stringify({ message: "мои запросы" }),
     });
     expect(response.status).toBe(404);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+it("routes authenticated tool planning through the model without accepting extra authority", async () => {
+  const jsonModel = vi.fn(async () => ({ tool: "assigned_to_me", operation: "COUNT" }));
+  const server = createHermesServer({
+    token: "a".repeat(32),
+    port: 3020,
+    mode: "deterministic",
+    ready: () => true,
+    devMmClassifierEnabled: true,
+    devMmChatEnabled: true,
+    jsonModel,
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("NO_ADDRESS");
+    const response = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ message: "есть ли на мне задачи?", mode: "TOOLS" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ intent: "ASSIGNED_SELF", operation: "COUNT" });
+    expect(jsonModel).toHaveBeenCalledOnce();
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {

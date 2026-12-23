@@ -141,7 +141,7 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
-  const classify = async (message: string) => {
+  const plan = async (message: string) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -166,12 +166,14 @@ export async function createDevMmPollRuntime(input: {
       redirect: "error",
       signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, mode: "TOOLS" }),
     });
     const classification = parseDevMmClassifierResponse(await readHermesJson(response));
     return classification.intent === "SEARCH_TASKS" ||
       classification.intent === "LIST_TASKS" ||
-      classification.intent === "ASSIGNED_PERSON"
+      classification.intent === "ASSIGNED_PERSON" ||
+      classification.intent === "ASSIGNED_LOGIN" ||
+      classification.intent === "ASSIGNED_SELF"
       ? classification
       : classification.intent;
   };
@@ -206,7 +208,11 @@ export async function createDevMmPollRuntime(input: {
       });
     const privateFetch = async (method: "GET" | "POST", path: string, body?: unknown) => {
       const signal = AbortSignal.timeout(10_000);
-      const lease = await resolver.resolve(mapping.secretRef, secretAllowedUseHash(mapping), signal);
+      const lease = await resolver.resolve(
+        mapping.secretRef,
+        secretAllowedUseHash(mapping),
+        signal,
+      );
       if (!(await assertActive())) throw new Error("DEV_MM_CLARIFICATION_ACCESS_DENIED");
       return await lease.withMaterial(new Date(), (bytes) => {
         const token = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -272,7 +278,8 @@ export async function createDevMmPollRuntime(input: {
     openClarification,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
-    classify,
+    classify: plan,
+    toolPlan: true,
     chat,
     ...(bindingOrigin ? { bindingOrigin } : {}),
   });
