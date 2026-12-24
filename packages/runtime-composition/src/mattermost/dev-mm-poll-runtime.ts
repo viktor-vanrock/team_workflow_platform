@@ -1,4 +1,4 @@
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
@@ -9,6 +9,7 @@ import {
   parseDevMmListChatResponse,
 } from "../hermes/dev-mm-chat.ts";
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
+import { type DevMmDirectMessage, parseDevMmDirectMessages, parseDevMmDirectPlan, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
 import { readHermesJson } from "../hermes/service-client.ts";
 import { hermesServiceToken } from "../hermes/service-config.ts";
 import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
@@ -21,6 +22,7 @@ import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { isDevMmClarificationActive } from "./dev-mm-clarifications.ts";
+import { isDevMmDirectChannelActive } from "./dev-mm-direct-authority.ts";
 import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
@@ -141,7 +143,7 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
-  const plan = async (message: string) => {
+  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] }) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -166,9 +168,12 @@ export async function createDevMmPollRuntime(input: {
       redirect: "error",
       signal: AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ message, mode: "TOOLS" }),
+      body: JSON.stringify(payload),
     });
-    const classification = parseDevMmClassifierResponse(await readHermesJson(response));
+    return await readHermesJson(response);
+  };
+  const plan = async (message: string) => {
+    const classification = parseDevMmClassifierResponse(await requestPlan({ message, mode: "TOOLS" }));
     return classification.intent === "SEARCH_TASKS" ||
       classification.intent === "LIST_TASKS" ||
       classification.intent === "ASSIGNED_PERSON" ||
@@ -177,13 +182,10 @@ export async function createDevMmPollRuntime(input: {
       ? classification
       : classification.intent;
   };
-  const openClarification = async (target: {
-    authorId: string;
-    principalId: string;
-    clarificationId: string;
-    channelId: string;
-    promptPostId: string;
-  }) => {
+  const openPrivateChannel = async (
+    target: { authorId: string; channelId: string },
+    active: (manager: EntityManager) => Promise<boolean>,
+  ) => {
     const { document: privateDocument, ref: privateRef } = devMmClarificationNetworkPolicy(
       input.validUntil,
     );
@@ -203,7 +205,7 @@ export async function createDevMmPollRuntime(input: {
           published.projectIds.length === 1 &&
           published.projectIds[0] === mapping.use.projectId &&
           published.validUntil === input.validUntil &&
-          (await isDevMmClarificationActive(manager, input.env, target))
+          (await active(manager))
         );
       });
     const privateFetch = async (method: "GET" | "POST", path: string, body?: unknown) => {
@@ -238,6 +240,17 @@ export async function createDevMmPollRuntime(input: {
       post: async (path, body) => await privateFetch("POST", path, body),
     });
   };
+  const openClarification = async (target: {
+    authorId: string;
+    principalId: string;
+    clarificationId: string;
+    channelId: string;
+    promptPostId: string;
+  }) => await openPrivateChannel(target, async (manager) =>
+    await isDevMmClarificationActive(manager, input.env, target));
+  const openDirect = async (target: { authorId: string; principalId: string; channelId: string }) =>
+    await openPrivateChannel(target, async (manager) =>
+      await isDevMmDirectChannelActive(manager, input.env, target));
   const chat = async (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => {
     const { document, ref } = devMmHermesChatNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
@@ -276,9 +289,15 @@ export async function createDevMmPollRuntime(input: {
     ...(input.readTask ? { readTask: input.readTask } : {}),
     authorization,
     openClarification,
+    openDirect,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
     classify: plan,
+    planThread: async (rootMessage, message, history) => parseDevMmThreadPlan(await requestPlan({ rootMessage, message, ...(history.length ? { history } : {}), mode: "THREAD" }), [message, ...history]),
+    planDirect: async (history) => {
+      const messages = parseDevMmDirectMessages(history);
+      return parseDevMmDirectPlan(await requestPlan({ mode: "DIRECT", messages }), messages);
+    },
     toolPlan: true,
     chat,
     ...(bindingOrigin ? { bindingOrigin } : {}),

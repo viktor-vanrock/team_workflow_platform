@@ -28,6 +28,7 @@ export async function processDevMmClarification(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   chat?: (message: string, task: undefined, list: DevMmListFacts) => Promise<unknown>;
   readIdentity?: (target: { connectionId: string; externalEntityId: string }) => Promise<{ login: string; displayName: string | null } | null>;
+  directContext?: boolean;
   clock?: () => number;
 }): Promise<number> {
   const target = input.target;
@@ -78,6 +79,7 @@ export async function processDevMmClarification(input: {
       store: input.store, lease: input.lease, authorization: input.authorization,
       clarification: { ...target, bindingId, replyPostId, live: true }, text,
       beforeLiveSend: async () => (await answerDevMmLiveClarification({ ...liveInput, responseState: "IN_FLIGHT" })) === text,
+      ...(input.directContext ? { directContext: true } : {}),
       post: input.post, ...(input.clock ? { clock: input.clock } : {}),
     });
     return delivery.retryAfterMs;
@@ -118,6 +120,7 @@ export async function processDevMmClarification(input: {
     clarification: { ...target, bindingId, replyPostId },
     text,
     verifiedText: answer.text,
+    ...(input.directContext ? { directContext: true } : {}),
     post: input.post,
     ...(input.clock ? { clock: input.clock } : {}),
   });

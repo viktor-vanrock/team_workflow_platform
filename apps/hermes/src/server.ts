@@ -10,6 +10,8 @@ import {
   parseDevMmClassifierRequest,
   parseHermesContextRequest,
   parseHermesRequest,
+  planDevMmDirect,
+  planDevMmThread,
   planDevMmTools,
   runHermesContext,
   runProjectModel,
@@ -90,6 +92,16 @@ export function createHermesServer(config: HermesServiceConfig) {
           const input = await body(request);
           if (input && typeof input === "object" && !Array.isArray(input) && "mode" in input) {
             const candidate = input as Record<string, unknown>;
+            if (candidate.mode === "DIRECT" && Object.keys(candidate).length === 2 && "messages" in candidate) {
+              return send(response, 200, await planDevMmDirect(candidate.messages, config.jsonModel, config.modelTimeoutMs));
+            }
+            if (candidate.mode === "THREAD" && Object.keys(candidate).every((key) => ["mode", "message", "rootMessage", "history"].includes(key))) {
+              const { message } = parseDevMmClassifierRequest({ message: candidate.message });
+              const { message: rootMessage } = parseDevMmClassifierRequest({ message: candidate.rootMessage });
+              if (candidate.history !== undefined && !Array.isArray(candidate.history))
+                return send(response, 400, { code: "DEV_MM_THREAD_PLAN_INVALID" });
+              return send(response, 200, await planDevMmThread({ rootMessage, message, ...(candidate.history ? { history: candidate.history as string[] } : {}) }, config.jsonModel, config.modelTimeoutMs));
+            }
             if (candidate.mode !== "TOOLS" || Object.keys(candidate).length !== 2)
               return send(response, 400, { code: "DEV_MM_TOOL_PLAN_INVALID" });
             return send(

@@ -182,6 +182,39 @@ export class DevMmPollAuthorization {
     };
   }
 
+  directDelivery(authorId: string, channelId: string, text: string) {
+    if (this.#closed || !devMmPollingEnabled(this.env) || !identifier.test(authorId) ||
+      authorId === devMattermostBotUserId || !identifier.test(channelId) || !text || text.length > 4096)
+      throw new Error("DEV_MM_POLL_AUTH_DENIED");
+    let phase: "DIRECT" | "DIRECT_IN_FLIGHT" | "POST" | "DONE" = "DIRECT";
+    const enabled = () => !this.#closed && devMmPollingEnabled(this.env);
+    return {
+      claim: (method: string, path: string, body: unknown) => {
+        if (!enabled() || method !== "POST") throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        if (phase === "DIRECT" && path === "/api/v4/channels/direct" && Array.isArray(body) &&
+          body.length === 2 && body[0] === devMattermostBotUserId && body[1] === authorId) {
+          phase = "DIRECT_IN_FLIGHT";
+          return;
+        }
+        if (phase !== "POST" || path !== "/api/v4/posts" || !body || typeof body !== "object" || Array.isArray(body))
+          throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        const post = body as Record<string, unknown>;
+        if (Object.keys(post).sort().join(",") !== "channel_id,message" || post.channel_id !== channelId || post.message !== text)
+          throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        phase = "DONE";
+      },
+      acceptDirectChannel: (value: unknown) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        const channel = value as Record<string, unknown>;
+        if (!enabled() || phase !== "DIRECT_IN_FLIGHT" || channel.id !== channelId || channel.type !== "D" ||
+          channel.name !== [devMattermostBotUserId, authorId].sort().join("__"))
+          throw new Error("DEV_MM_POLL_AUTH_DENIED");
+        phase = "POST";
+      },
+      close: () => { phase = "DONE"; },
+    };
+  }
+
   delivery(postId: string, authorId: string, text: string): DevMmPollDeliveryAuthorization {
     if (
       this.#closed ||

@@ -1,9 +1,60 @@
 import { expect, it, vi } from "vitest";
 
 import {
+  parseDevMmDirectMessages,
+  parseDevMmDirectPlan,
+  parseDevMmThreadAction,
+  parseDevMmThreadPlan,
   parseDevMmToolPlan,
+  planDevMmDirect,
+  planDevMmThread,
   planDevMmTools,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
+
+it("understands private follow-ups using role-labelled history without trusting the model's identifiers", async () => {
+  const messages = [
+    { role: "USER" as const, message: "какие задачи у Иванова?" },
+    { role: "BOT" as const, message: "Иванов: AWP-123 — сделано" },
+    { role: "USER" as const, message: "какой статус?" },
+  ];
+  const model = vi.fn().mockResolvedValue({ action: "STATUS", sourceIndex: 0, taskKey: "awp-123" });
+  expect(await planDevMmDirect(messages, model)).toEqual({ action: "STATUS", sourceIndex: 0, taskKey: "AWP-123" });
+  expect(model.mock.calls[0]?.[1]).toEqual({ messages });
+  expect(parseDevMmDirectPlan({ action: "STATUS", sourceIndex: 1 }, messages)).toEqual({ action: "STATUS", sourceIndex: 1 });
+  for (const response of [
+    { action: "STATUS", sourceIndex: 2 },
+    { action: "STATUS", sourceIndex: -1 }, { action: "STATUS", sourceIndex: 0, taskKey: "AWP-999" },
+    { action: "COUNT", sourceIndex: 0, taskKey: "AWP-123" }, { action: "INDEPENDENT", sourceIndex: 0 },
+    { action: "DELETE", sourceIndex: 0 },
+  ]) expect(() => parseDevMmDirectPlan(response, messages)).toThrow();
+  expect(await planDevMmDirect(messages, async () => ({ action: "DELETE" }))).toEqual({ action: "CLARIFY" });
+  expect(await planDevMmDirect(messages, async () => await new Promise(() => {}), 5)).toEqual({ action: "CLARIFY" });
+});
+
+it("strictly bounds private history and requires the current message to be from the user", () => {
+  const user = { role: "USER", message: "вопрос" };
+  for (const value of [[], Array.from({ length: 51 }, () => user), [{ role: "BOT", message: "ответ" }],
+    [{ ...user, authorId: "foreign" }], [{ role: "ADMIN", message: "текст" }],
+    [user, { ...user, message: "я".repeat(2001) }], Array.from({ length: 4 }, () => ({ ...user, message: "a".repeat(2000) }))])
+    expect(() => parseDevMmDirectMessages(value)).toThrow();
+  expect(parseDevMmDirectMessages([user])).toEqual([user]);
+});
+
+it("bounds the thread model to a single whitelisted action", async () => {
+  const request = { rootMessage: "Есть задачи на Иванове?", message: "А какие у них номера?" };
+  const model = vi.fn().mockResolvedValue({ action: "LIST" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "LIST" });
+  expect(model.mock.calls[0]?.[1]).toEqual(request);
+  expect(() => parseDevMmThreadAction({ action: "LIST", key: "QA-1" })).toThrow();
+  expect(await planDevMmThread(request, async () => ({ action: "DELETE" }))).toEqual({ action: "CLARIFY" });
+  expect(await planDevMmThread(request, async () => await new Promise(() => {}), 5)).toEqual({ action: "CLARIFY" });
+});
+
+it("accepts a task key only if it literally appears in the current or earlier user message", () => {
+  expect(parseDevMmThreadPlan({ action: "STATUS", taskKey: "qa-2" }, ["Покажи QA-2"])).toEqual({ action: "STATUS", taskKey: "QA-2" });
+  expect(() => parseDevMmThreadPlan({ action: "STATUS", taskKey: "QA-1" }, ["Покажи QA-2"])).toThrow();
+  expect(() => parseDevMmThreadPlan({ action: "STATUS", taskKey: "QA-1" }, ["Покажи X-QA-1"])).toThrow();
+});
 
 it.each([
   [{ tool: "chat" }, { intent: "GENERAL" }],

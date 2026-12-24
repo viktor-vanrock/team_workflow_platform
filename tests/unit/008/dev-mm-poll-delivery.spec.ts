@@ -48,6 +48,35 @@ function fixture() {
 }
 
 describe("dev polling at-most-once delivery", () => {
+  it("registers only a confirmed private bot post as dialogue origin", async () => {
+    const { input, store } = fixture();
+    const principalId = "11111111-1111-4111-8111-111111111111";
+    const botPostId = "d".repeat(26);
+    const registerDirectDelivery = vi.fn(async () => true);
+    const post = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(Response.json({ id: botPostId, channel_id: channelId, user_id: devMattermostBotUserId,
+        message: "answer", root_id: "", type: "", delete_at: 0 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    expect((await deliverDevMmPoll({ ...input, store: { ...store, registerDirectDelivery }, post,
+      directContextPrincipalId: principalId })).code).toBe("DELIVERED");
+    expect(registerDirectDelivery).toHaveBeenCalledWith(lease, { channelId, authorId, principalId,
+      anchorPostId: botPostId, botPostId, sourcePostId: postId });
+    expect(registerDirectDelivery.mock.invocationCallOrder[0]).toBeLessThan(store.recordDm.mock.invocationCallOrder[0]!);
+  });
+
+  it("does not register a private post with mismatched authorship", async () => {
+    const { input, store } = fixture();
+    const registerDirectDelivery = vi.fn(async () => true);
+    const post = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(Response.json({ id: "d".repeat(26), channel_id: channelId, user_id: authorId,
+        message: "answer", root_id: "", type: "", delete_at: 0 }));
+    expect((await deliverDevMmPoll({ ...input, store: { ...store, registerDirectDelivery }, post,
+      directContextPrincipalId: "11111111-1111-4111-8111-111111111111" })).code).toBe("OTHER");
+    expect(registerDirectDelivery).not.toHaveBeenCalled();
+    expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
+  });
   it("does not send private data when the final live check fails", async () => {
     const { input, store } = fixture();
     const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }));
@@ -210,6 +239,21 @@ it("rechecks live clarification facts before each network request", async () => 
   expect(beforeLiveSend).toHaveBeenCalledTimes(2);
   expect(post).toHaveBeenCalledOnce();
   expect(store.finishClarificationResponse).toHaveBeenCalledWith(lease, "id", "UNKNOWN");
+});
+
+it("records the validated clarification answer for later private context", async () => {
+  const target = { clarificationId: "id", principalId: "principal", authorId, channelId,
+    promptPostId: "d".repeat(26), bindingId: "binding", replyPostId: "reply" };
+  const store = { renew: vi.fn(), reserveClarificationResponse: vi.fn().mockResolvedValue(true),
+    clarificationResponseAllowed: vi.fn().mockResolvedValue(true), finishClarificationResponse: vi.fn() };
+  const authorization = { clarificationDelivery: () => ({ claim: vi.fn(), acceptDirectChannel: vi.fn(), close: vi.fn() }) } as never;
+  const postId = "e".repeat(26);
+  const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId })).mockResolvedValueOnce(Response.json({
+    id: postId, channel_id: channelId, user_id: devMattermostBotUserId, message: "answer",
+    root_id: target.promptPostId, type: "", delete_at: 0,
+  }));
+  expect((await deliverDevMmClarification({ store, lease, authorization, clarification: target, text: "answer", post, directContext: true })).code).toBe("DELIVERED");
+  expect(store.finishClarificationResponse).toHaveBeenCalledWith(lease, "id", "SENT", postId);
 });
 
 it("never retries a clarification answer after an ambiguous POST or revoked access", async () => {

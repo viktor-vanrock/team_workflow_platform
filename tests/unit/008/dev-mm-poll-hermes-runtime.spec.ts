@@ -99,6 +99,43 @@ it("uses the published policy and sends only the message to the exact classifier
   );
 });
 
+it("sends thread context through the same published policy and validates its action", async () => {
+  mocks.fetch.mockResolvedValue(Response.json({ action: "DESCRIPTION" }));
+  await classifier();
+  const loop = mocks.createLoop.mock.calls[0]![0] as {
+    planThread: (rootMessage: string, message: string, history: string[]) => Promise<unknown>;
+  };
+  expect(await loop.planThread("задачи Иванова", "а описание?", [])).toEqual({ action: "DESCRIPTION" });
+  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
+    body: JSON.stringify({ rootMessage: "задачи Иванова", message: "а описание?", mode: "THREAD" }),
+  }));
+  mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", taskKey: "QA-2" }));
+  expect(await loop.planThread("задачи Иванова", "какой статус?", ["расскажи про QA-2"]))
+    .toEqual({ action: "STATUS", taskKey: "QA-2" });
+  mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", taskKey: "QA-99" }));
+  await expect(loop.planThread("задачи Иванова", "какой статус?", ["расскажи про QA-2"])).rejects.toThrow();
+  mocks.fetch.mockResolvedValue(Response.json({ action: "DELETE" }));
+  await expect(loop.planThread("задачи Иванова", "а описание?", [])).rejects.toThrow();
+});
+
+it("bounds direct history before sending and rejects invented contextual keys", async () => {
+  await classifier();
+  const loop = mocks.createLoop.mock.calls[0]![0] as {
+    planDirect: (messages: { role: "USER" | "BOT"; message: string }[]) => Promise<unknown>;
+  };
+  const messages = [{ role: "BOT" as const, message: "Задача QA-2" }, { role: "USER" as const, message: "её статус?" }];
+  mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", sourceIndex: 0, taskKey: "QA-2" }));
+  expect(await loop.planDirect(messages)).toEqual({ action: "STATUS", sourceIndex: 0, taskKey: "QA-2" });
+  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
+    body: JSON.stringify({ mode: "DIRECT", messages }),
+  }));
+  mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", sourceIndex: 0, taskKey: "QA-99" }));
+  await expect(loop.planDirect(messages)).rejects.toThrow();
+  mocks.fetch.mockClear();
+  await expect(loop.planDirect(Array.from({ length: 51 }, () => messages[1]!))).rejects.toThrow();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
 it("preserves the validated task search action", async () => {
   const action = { intent: "SEARCH_TASKS", scope: "PROJECT", statuses: ["NEW", "IN_PROGRESS"] };
   mocks.fetch.mockResolvedValue(Response.json(action));

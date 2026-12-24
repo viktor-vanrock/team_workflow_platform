@@ -4,10 +4,12 @@ import type {
   DevMmListFacts,
   DevMmTaskFacts,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
+import type { DevMmThreadAction } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
 import { answerDevMmNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts";
 import { answerDevMmLiveNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+import * as threadAnswers from "../../../packages/runtime-composition/src/mattermost/dev-mm-thread-answer.ts";
 
 const fixtures = vi.hoisted(() => ({
   message: "@awp-bot покажи мои обращения",
@@ -15,6 +17,11 @@ const fixtures = vi.hoisted(() => ({
   deliver: vi.fn(),
   publicDeliver: vi.fn(),
   pause: vi.fn().mockResolvedValue(undefined),
+  root: vi.fn(),
+  rootDelivered: vi.fn(),
+  history: vi.fn(),
+  threadChoice: vi.fn(),
+  threadPlan: vi.fn<(rootMessage: string, message: string, history: string[]) => Promise<DevMmThreadAction>>(),
 }));
 
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
@@ -27,6 +34,8 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
       .mockResolvedValue({ postId: "post", authorId: "author", dmState: "NOT_STARTED" });
     finish = fixtures.finish;
     pause = fixtures.pause;
+    hasDeliveredThreadRoot = fixtures.rootDelivered;
+    threadChoice = fixtures.threadChoice;
   },
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts", () => ({
@@ -46,6 +55,8 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.t
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts", () => ({
   readDevMmPollInput: async () => fixtures.message,
   readDevMmPollPage: async () => "ACCEPTED",
+  readDevMmPollThreadRoot: fixtures.root,
+  readDevMmPollThreadHistory: fixtures.history,
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts", () => ({
   deliverDevMmPoll: fixtures.deliver,
@@ -69,6 +80,11 @@ describe("worker Hermes intent handling", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fixtures.message = "@awp-bot покажи мои обращения";
+    fixtures.root.mockResolvedValue(null);
+    fixtures.history.mockResolvedValue([]);
+    fixtures.rootDelivered.mockResolvedValue(true);
+    fixtures.threadChoice.mockResolvedValue({ state: "NONE" });
+    fixtures.threadPlan.mockResolvedValue("LIST");
     fixtures.deliver.mockResolvedValue({ code: "DELIVERED", httpStatus: 201, retryAfterMs: 0 });
     fixtures.publicDeliver.mockResolvedValue({
       code: "DELIVERED",
@@ -105,6 +121,10 @@ describe("worker Hermes intent handling", () => {
       env,
       authorization: {} as never,
       toolPlan,
+      planThread: async (rootMessage, message, history) => {
+        expect(transactionActive).toBe(false);
+        return await fixtures.threadPlan(rootMessage, message, history);
+      },
       get: vi.fn(),
       post: vi.fn(),
       ...(clock ? { clock } : {}),
@@ -244,6 +264,94 @@ describe("worker Hermes intent handling", () => {
     }));
     expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Иван Ивашкин: задач среди связанных с AWP — 1." }));
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("answers a task-number follow-up from a delivered same-author root and rechecks it", async () => {
+    fixtures.message = "@awp-bot а какой номер задачи";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    vi.mocked(answerDevMmLiveNamedAssignee).mockResolvedValue({ state: "ANSWER", text: "Ивашкин — связанные с AWP задачи:\nQA-1 — задача: NEW" });
+    const { worker } = setup(vi.fn().mockImplementation(async (message: string) => message.includes("Ивашкин") ? { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" } : "UNKNOWN"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(answerDevMmLiveNamedAssignee).toHaveBeenCalledWith(expect.objectContaining({
+      message: "@awp-bot есть задачи на Ивашкин",
+      classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" }, threadOperation: "LIST",
+    }));
+    const delivery = fixtures.deliver.mock.calls[0]![0] as { text: string; beforePrivateSend: () => Promise<boolean> };
+    expect(delivery.text).toContain("QA-1");
+    expect(await delivery.beforePrivateSend()).toBe(true);
+    fixtures.rootDelivered.mockResolvedValue(false);
+    expect(await delivery.beforePrivateSend()).toBe(false);
+    fixtures.rootDelivered.mockResolvedValue(true);
+    fixtures.root.mockResolvedValue(null);
+    expect(await delivery.beforePrivateSend()).toBe(false);
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("asks for a person again if the root was not successfully delivered", async () => {
+    fixtures.message = "@awp-bot а какой номер задачи";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    fixtures.rootDelivered.mockResolvedValue(false);
+    const { worker } = setup(vi.fn().mockResolvedValue("UNKNOWN"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(answerDevMmLiveNamedAssignee).not.toHaveBeenCalled();
+    expect(fixtures.threadPlan).not.toHaveBeenCalled();
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Не удалось понять запрос") }));
+  });
+
+  it("leaves an independent question on its ordinary path", async () => {
+    fixtures.message = "@awp-bot привет";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    fixtures.threadPlan.mockResolvedValue("INDEPENDENT");
+    const chat = vi.fn().mockResolvedValue({ answer: "Привет!" });
+    const classify = vi.fn().mockImplementation(async (message: string) => message.includes("Ивашкин") ? { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" } : "GENERAL");
+    const { worker } = setup(classify, { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(fixtures.publicDeliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Привет" }));
+    expect(answerDevMmLiveNamedAssignee).not.toHaveBeenCalled();
+  });
+
+  it("passes only delivered earlier questions in the same thread to the planner", async () => {
+    fixtures.message = "@awp-bot а какой статус?";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    fixtures.history.mockResolvedValue([{ postId: "valid", message: "@awp-bot описание QA-1" }, { postId: "undelivered", message: "@awp-bot QA-2" }]);
+    fixtures.rootDelivered.mockImplementation(async (_lease: unknown, postId: string) => postId !== "undelivered");
+    fixtures.threadPlan.mockResolvedValue("CLARIFY");
+    const classify = vi.fn().mockImplementation(async (message: string) => message.includes("Ивашкин") ? { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" } : "UNKNOWN");
+    const { worker } = setup(classify, enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(fixtures.threadPlan).toHaveBeenCalledWith("@awp-bot есть задачи на Ивашкин", fixtures.message, ["@awp-bot описание QA-1"]);
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("reuses the verified private choice and rechecks it immediately before delivery", async () => {
+    fixtures.message = "@awp-bot а какой статус?";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    const choice = { bindingId: "binding", connectionId: "connection", loginDigest: `sha256:${"a".repeat(64)}` };
+    fixtures.threadChoice.mockResolvedValue({ state: "SELECTED", choice });
+    fixtures.threadPlan.mockResolvedValue("STATUS");
+    const answer = vi.spyOn(threadAnswers, "answerDevMmThread").mockResolvedValue({ state: "ANSWER", text: "QA-1: BLOCKED" });
+    const classify = vi.fn().mockImplementation(async (message: string) => message.includes("Ивашкин") ? { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" } : "UNKNOWN");
+    try {
+      const { worker } = setup(classify, enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+      await worker.run();
+      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ selectedChoice: choice, action: "STATUS" }));
+      const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
+      expect(await delivery.beforePrivateSend()).toBe(true);
+      fixtures.threadChoice.mockResolvedValue({ state: "UNAVAILABLE" });
+      expect(await delivery.beforePrivateSend()).toBe(false);
+    } finally {
+      answer.mockRestore();
+    }
+  });
+
+  it("does not deliver a follow-up if access to the current tasks is denied", async () => {
+    fixtures.message = "@awp-bot а какой номер задачи";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
+    vi.mocked(answerDevMmLiveNamedAssignee).mockResolvedValue({ state: "DENIED" });
+    const { worker } = setup(vi.fn().mockImplementation(async (message: string) => message.includes("Ивашкин") ? { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" } : "UNKNOWN"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(fixtures.finish).toHaveBeenCalledWith(expect.anything(), "post", "DENIED");
   });
 
   it("rejects a named-assignee result if access changes before delivery", async () => {

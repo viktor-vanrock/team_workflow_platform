@@ -58,6 +58,13 @@ it("accepts only the latest choice and rejects missing or altered prompts", asyn
   expect(await run([reply, { ...prompt, delete_at: 1 }])).toEqual({ state: "PROMPT_MISSING" });
 });
 
+it("accepts an unambiguous written ordinal without guessing on negation or multiple choices", async () => {
+  expect(await run([{ ...reply, message: "у первого Иванова" }, prompt])).toEqual({ state: "CHOICE", postId: replyId, candidateIndex: 0 });
+  expect(await run([{ ...reply, message: "второго, пожалуйста" }, prompt])).toEqual({ state: "CHOICE", postId: replyId, candidateIndex: 1 });
+  expect(await run([{ ...reply, message: "не первого" }, prompt])).toEqual({ state: "INVALID" });
+  expect(await run([{ ...reply, message: "первого или второго" }, prompt])).toEqual({ state: "INVALID" });
+});
+
 it("rejects a foreign channel and duplicate ids and caps page reads", async () => {
   await expect(run([{ ...reply, channel_id: "e".repeat(26) }, prompt])).rejects.toThrow(
     "DEV_MM_CLARIFICATION_PAGE_INVALID",

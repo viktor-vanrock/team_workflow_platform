@@ -8,12 +8,15 @@ import {
   parseDevMmChatResponse,
   parseDevMmListChatResponse,
 } from "../hermes/dev-mm-chat.ts";
+import { type DevMmDirectMessage, type DevMmDirectPlan, type DevMmThreadAction, type DevMmThreadPlan, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
 import { answerDevMmNamedAssignee } from "./dev-mm-assignee-answer.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
+import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
+import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
 import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "./dev-mm-live-assignee-flow.ts";
 import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
@@ -25,7 +28,7 @@ import {
   logDevMmPollLoop,
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
-import { readDevMmPollInput, readDevMmPollPage } from "./dev-mm-poll-page.ts";
+import { readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
 import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
@@ -35,6 +38,7 @@ import {
   resolveDevMmAssigneeTarget,
 } from "./dev-mm-poll-requests.ts";
 import { DevMmPollStore } from "./dev-mm-poll-store.ts";
+import { answerDevMmThread } from "./dev-mm-thread-answer.ts";
 
 const unboundMessage = "Привязка вашего аккаунта не настроена. Обратитесь к администратору AWP.";
 const privateQuestion =
@@ -48,6 +52,8 @@ export function createDevMmPollLoop(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
   classify?: (message: string) => Promise<unknown>;
+  planThread?: (rootMessage: string, message: string, history: string[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
+  planDirect?: (history: DevMmDirectMessage[]) => Promise<DevMmDirectPlan>;
   toolPlan?: boolean;
   chat?: (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => Promise<unknown>;
   readAssignee?: (target: {
@@ -68,6 +74,11 @@ export function createDevMmPollLoop(input: {
     clarificationId: string;
     channelId: string;
     promptPostId: string;
+  }) => ReturnType<typeof openDevMmClarificationHttp>;
+  openDirect?: (target: {
+    authorId: string;
+    principalId: string;
+    channelId: string;
   }) => ReturnType<typeof openDevMmClarificationHttp>;
   clock?: () => number;
 }) {
@@ -92,6 +103,7 @@ export function createDevMmPollLoop(input: {
         lease = await store.acquire(owner);
         if (!lease) return;
         if (input.openClarification) await store.recoverClarifications(lease);
+        if (input.openDirect && input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") await store.recoverDirectInbox(lease);
         if (input.openClarification) {
           const pending = await store.nextClarification(lease);
           if (pending) {
@@ -105,6 +117,8 @@ export function createDevMmPollLoop(input: {
               open: input.openClarification,
               post: input.post,
               ...(input.readAssigneeIdentity ? { readIdentity: input.readAssigneeIdentity } : {}),
+              ...(input.openDirect && input.planDirect && input.readAssigneeIdentity && input.toolPlan &&
+                input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" ? { directContext: true } : {}),
               ...(input.toolPlan && input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" && input.chat
                 ? { chat: input.chat }
                 : {}),
@@ -122,6 +136,33 @@ export function createDevMmPollLoop(input: {
         };
         await store.renew(lease);
         await http.verifyBot();
+        if (input.openDirect && input.planDirect && input.classify && input.readAssigneeIdentity && input.toolPlan &&
+          input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") {
+          await store.cleanupDirect(lease);
+          try {
+            await pollDevMmDirectChannel({ store, lease, open: input.openDirect });
+          } catch (error) {
+            if (error instanceof DevMmPollHttpError && error.retryAfterMs) {
+              pauseMs = error.retryAfterMs;
+              nextAt = clock() + pauseMs;
+              return;
+            }
+            logDevMmPoll("FAILED", "OTHER", 0);
+          }
+          const direct = await store.claimDirect(lease);
+          if (direct) {
+            pauseMs = await processDevMmDirect({
+              source: input.source, env: input.env, store, lease, item: direct, authorization: input.authorization,
+              open: input.openDirect, fetchPublicPage: fetchPage, classify: input.classify, planDirect: input.planDirect,
+              readIdentity: input.readAssigneeIdentity, ...(input.readTask ? { readTask: input.readTask } : {}),
+              post: input.post, clock,
+            });
+            if (pauseMs) {
+              nextAt = clock() + pauseMs;
+              return;
+            }
+          }
+        }
         const page = await readDevMmPollPage({ lease, store, fetchPage });
         if (page === "ANCHOR_MISSING") {
           anchorMissing = true;
@@ -484,6 +525,78 @@ export function createDevMmPollLoop(input: {
             }
           }
         }
+        if (
+          input.toolPlan && input.classify && input.planThread && expectedPrincipalId && input.readAssigneeIdentity &&
+          answer.state === "ANSWER"
+        ) {
+          const readRoot = async () => await readDevMmPollThreadRoot({
+            postId: item.postId, authorId: item.authorId, message, fetchPage,
+          });
+          const root = await readRoot();
+          if (root && await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) {
+            let plan: DevMmThreadPlan = { action: "CLARIFY" };
+            let rootClassification: unknown;
+            const history: { postId: string; message: string }[] = [];
+            const choice = await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId);
+            try {
+              await store.renew(lease);
+              const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+              for (const candidate of candidates) {
+                if (await store.hasDeliveredThreadRoot(lease, candidate.postId, item.authorId)) history.push(candidate);
+              }
+              while (history.length && (history.reduce((total, entry) => total + entry.message.length, 0) > 6000 ||
+                Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message) }), "utf8") > 16000)) history.shift();
+              const authority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
+              if (authority.state !== "ALLOWED" || authority.principalId !== expectedPrincipalId)
+                throw new Error("DEV_MM_POLL_AUTH_DENIED");
+              rootClassification = await input.classify(root.message);
+              if (rootClassification === "ASSIGNEE") rootClassification = parseDevMmNamedExistenceQuestion(root.message);
+              const currentAuthority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
+              if (currentAuthority.state !== "ALLOWED" || currentAuthority.principalId !== expectedPrincipalId)
+                throw new Error("DEV_MM_POLL_AUTH_DENIED");
+              const proposed = choice.state === "UNAVAILABLE" ? "CLARIFY" : await input.planThread(root.message, message, history.map((entry) => entry.message));
+              plan = parseDevMmThreadPlan(typeof proposed === "string" ? { action: proposed } : proposed, [message, ...history.map((entry) => entry.message)]);
+            } catch {
+              plan = { action: "CLARIFY" };
+            }
+            if (plan.action !== "INDEPENDENT") {
+              chatAnswer = undefined;
+              clarification = undefined;
+              beforePrivateSend = undefined;
+              const threadInput = {
+                source: input.source, env: input.env, authorId: item.authorId,
+                principalId: expectedPrincipalId, rootMessage: root.message, message,
+                classification: rootClassification, action: plan.action,
+                ...(plan.taskKey ? { contextTaskKey: plan.taskKey } : {}),
+                ...(choice.state === "SELECTED" ? { selectedChoice: choice.choice } : {}),
+                readIdentity: input.readAssigneeIdentity,
+                ...(input.readTask ? { readTask: input.readTask } : {}),
+                renew: async () => { await store.renew(lease!); },
+              };
+              const threadAnswer = await answerDevMmThread(threadInput);
+              answer = threadAnswer;
+              if (threadAnswer.state === "ANSWER") {
+                const sameRoot = async () => {
+                  const current = await readRoot();
+                  if (current?.postId !== root.postId || current.message !== root.message ||
+                    !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId))) return false;
+                  if (JSON.stringify(await store.threadChoice(lease!, root.postId, item.authorId, expectedPrincipalId)) !== JSON.stringify(choice)) return false;
+                  const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+                  for (const entry of history) {
+                    if (!currentHistory.some((item) => item.postId === entry.postId && item.message === entry.message) ||
+                      !(await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId))) return false;
+                  }
+                  return true;
+                };
+                beforePrivateSend = async () => {
+                  if (!(await sameRoot())) return false;
+                  const current = await answerDevMmThread(threadInput);
+                  return current.state === "ANSWER" && current.text === threadAnswer.text && await sameRoot();
+                };
+              }
+            }
+          }
+        }
         if (answer.state === "DENIED") {
           await store.finish(lease, item.postId, "DENIED");
           logDevMmPoll("SKIPPED", "AUTH_DENIED", 0);
@@ -524,6 +637,9 @@ export function createDevMmPollLoop(input: {
                         }
                       : unboundMessage,
                 bound: answer.state === "ANSWER",
+                ...(answer.state === "ANSWER" && expectedPrincipalId && input.openDirect && input.planDirect &&
+                  input.readAssigneeIdentity && input.toolPlan && input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true"
+                  ? { directContextPrincipalId: expectedPrincipalId } : {}),
                 ...(beforePrivateSend ? { beforePrivateSend } : {}),
                 ...(clarification
                   ? {

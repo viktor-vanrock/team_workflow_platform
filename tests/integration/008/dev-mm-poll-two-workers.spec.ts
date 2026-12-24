@@ -52,6 +52,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("polling with two
           devQaProjectId,
         ]);
         await new M0260DevMmPoll1700000000260().up(source.createQueryRunner());
+        await source.query("CREATE TABLE dev_mm_direct_inbox(workspace_id uuid,project_id uuid,author_mm_user_id text,delivery_attempted_at timestamptz)");
         const store = new DevMmPollStore(source, env);
         const lease = (await store.acquire("11111111-1111-4111-8111-111111111111"))!;
         await source.query(
@@ -96,6 +97,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("polling with two
             [nextPost],
           ),
         ).toEqual([{ dm_state: "SKIPPED", thread_state: "SENT", result_code: "DELIVERED" }]);
+        await source.query("CREATE TABLE dev_mm_clarifications(id uuid,workspace_id uuid,project_id uuid,author_mm_user_id text,source_post_id text,principal_id uuid,selected_binding_id uuid,state text,response_state text); CREATE TABLE dev_mm_dialogue_choices(clarification_id uuid,workspace_id uuid,project_id uuid,author_mm_user_id text,source_post_id text,principal_id uuid,binding_id uuid,created_at timestamptz)");
+        expect(await store.hasDeliveredThreadRoot(restarted, nextPost, author)).toBe(false);
+        await source.query("UPDATE dev_mm_poll_inbox SET dm_state='SENT',dm_attempted_at=clock_timestamp() WHERE post_id=$1", [nextPost]);
+        expect(await store.hasDeliveredThreadRoot(restarted, nextPost, author)).toBe(true);
+        expect(await store.hasDeliveredThreadRoot(restarted, nextPost, "f".repeat(26))).toBe(false);
+        expect(await store.hasDeliveredThreadRoot(restarted, postId, author)).toBe(false);
+        await source.query("INSERT INTO dev_mm_clarifications(workspace_id,project_id,author_mm_user_id,source_post_id) VALUES($1,$2,$3,$4)", [devQaWorkspaceId, devQaProjectId, author, nextPost]);
+        expect(await store.hasDeliveredThreadRoot(restarted, nextPost, author)).toBe(false);
       } finally {
         await source.destroy();
         await postgres.stop();
@@ -122,6 +131,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("polling with two
           devQaProjectId,
         ]);
         await new M0260DevMmPoll1700000000260().up(source.createQueryRunner());
+        await source.query("CREATE TABLE dev_mm_direct_inbox(workspace_id uuid,project_id uuid,author_mm_user_id text,delivery_attempted_at timestamptz)");
         const makePost = (id: string) => ({
           id,
           user_id: author,

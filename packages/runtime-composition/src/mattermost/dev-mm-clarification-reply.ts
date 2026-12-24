@@ -3,6 +3,29 @@ import { devMattermostBotUserId } from "./dev-mattermost-policy.ts";
 const identifier = /^[a-z0-9]{26}$/u;
 const pageSize = 50;
 const maximumPages = 10;
+const ordinalWords = [
+  /перв(?:ый|ого|ому|ым|ом|ая|ой|ую|ое|ые|ых|ыми)/iu,
+  /втор(?:ой|ого|ому|ым|ом|ая|ую|ое|ые|ых|ыми)/iu,
+  /трет(?:ий|ьего|ьему|ьим|ьем|ья|ьей|ью|ье|ьи|ьих|ьими)/iu,
+  /четв[её]рт(?:ый|ого|ому|ым|ом|ая|ой|ую|ое|ые|ых|ыми)/iu,
+  /пят(?:ый|ого|ому|ым|ом|ая|ой|ую|ое|ые|ых|ыми)/iu,
+  /шест(?:ой|ого|ому|ым|ом|ая|ую|ое|ые|ых|ыми)/iu,
+  /седьм(?:ой|ого|ому|ым|ом|ая|ую|ое|ые|ых|ыми)/iu,
+  /восьм(?:ой|ого|ому|ым|ом|ая|ую|ое|ые|ых|ыми)/iu,
+  /девят(?:ый|ого|ому|ым|ом|ая|ой|ую|ое|ые|ых|ыми)/iu,
+  /десят(?:ый|ого|ому|ым|ом|ая|ой|ую|ое|ые|ых|ыми)/iu,
+];
+
+function selectedOrdinal(message: string): number {
+  const text = message.trim();
+  if (/^(?:[1-9]|10)$/u.test(text)) return Number(text);
+  if (text.length > 1000 || /(?<![\p{L}\p{N}])не(?![\p{L}\p{N}])/iu.test(text)) return 0;
+  const words = text.match(/[\p{L}]+/gu) ?? [];
+  const matches = words.flatMap((word) => ordinalWords.flatMap((pattern, index) =>
+    new RegExp(`^(?:${pattern.source})$`, "iu").test(word) ? [index + 1] : [],
+  ));
+  return matches.length === 1 ? matches[0]! : 0;
+}
 
 type Post = {
   id: string;
@@ -91,9 +114,7 @@ export async function readDevMmClarificationReply(input: {
           return { state: "PROMPT_MISSING" };
         if (replies.length === 0) return { state: "WAIT" };
         const reply = replies[0]!;
-        const choice = /^(?:[1-9]|10)$/u.test(reply.message.trim())
-          ? Number(reply.message.trim())
-          : 0;
+        const choice = selectedOrdinal(reply.message);
         return choice > 0 && choice <= input.candidateCount
           ? { state: "CHOICE", postId: reply.id, candidateIndex: choice - 1 }
           : { state: "INVALID" };

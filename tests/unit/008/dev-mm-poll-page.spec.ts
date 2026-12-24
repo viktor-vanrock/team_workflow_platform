@@ -7,6 +7,9 @@ import {
 import {
   readDevMmPollInput,
   readDevMmPollPage,
+  readDevMmPollThreadHistory,
+  readDevMmPollThreadRoot,
+  readDevMmPollVerifiedSource,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts";
 
 const anchor = "a".repeat(26);
@@ -28,6 +31,45 @@ const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: anc
 const store = () => ({ initialize: vi.fn(), accept: vi.fn(), stopMissingAnchor: vi.fn() });
 
 describe("dev MM channel polling page", () => {
+  it("only restores an unedited public source belonging to the same author", async () => {
+    const source = { ...post(anchor, "@awp-bot задачи Иванова"), root_id: "", edit_at: 0 };
+    const read = async (entry: typeof source) => await readDevMmPollVerifiedSource({ postId: anchor, authorId: author, fetchPage: async () => page([entry]) });
+    expect(await read(source)).toEqual({ postId: anchor, message: source.message, rootId: "" });
+    expect(await read({ ...source, edit_at: 1 })).toBeNull();
+    expect(await read({ ...source, user_id: "x".repeat(26) })).toBeNull();
+    expect(await read({ ...source, root_id: anchor })).toBeNull();
+    expect(await read({ ...source, delete_at: 1 })).toBeNull();
+  });
+  it("collects only earlier unedited messages from the same author and thread", async () => {
+    const replyId = "r".repeat(26);
+    const earlierId = "e".repeat(26);
+    const thread = [
+      post("z".repeat(26), "@awp-bot будущий ответ", { root_id: anchor, edit_at: 0 }),
+      post(replyId, "@awp-bot статус?", { root_id: anchor, edit_at: 0 }),
+      post(earlierId, "@awp-bot покажи QA-2", { root_id: anchor, edit_at: 0 }),
+      post("f".repeat(26), "@awp-bot чужой", { root_id: anchor, edit_at: 0, user_id: "c".repeat(26) }),
+      post("g".repeat(26), "@awp-bot изменён", { root_id: anchor, edit_at: 1 }),
+      post(anchor, "@awp-bot задачи Иванова", { root_id: "", edit_at: 0 }),
+    ];
+    expect(await readDevMmPollThreadHistory({ postId: replyId, rootId: anchor, authorId: author, fetchPage: async () => page(thread) }))
+      .toEqual([{ postId: earlierId, message: "@awp-bot покажи QA-2" }]);
+  });
+  it("reads only the same author's unedited root for a number follow-up", async () => {
+    const replyId = "r".repeat(26);
+    const message = "@awp-bot а какой номер задачи";
+    const reply = post(replyId, message, { root_id: anchor });
+    const root = post(anchor, "@awp-bot есть задачи на Иванов", { root_id: "", edit_at: 0 });
+    const input = { postId: replyId, authorId: author, message, fetchPage: async () => page([reply, root]) };
+    expect(await readDevMmPollThreadRoot(input)).toEqual({ postId: anchor, message: root.message });
+    for (const changed of [
+      { user_id: "c".repeat(26) }, { edit_at: 1 }, { delete_at: 1 },
+      { root_id: "d".repeat(26) }, { message: "не вопрос боту" },
+    ]) {
+      expect(await readDevMmPollThreadRoot({ ...input, fetchPage: async () => page([reply, { ...root, ...changed }]) })).toBeNull();
+    }
+    expect(await readDevMmPollThreadRoot({ ...input, message: "@awp-bot другой вопрос" })).toBeNull();
+    expect(await readDevMmPollThreadRoot({ ...input, fetchPage: async () => page([post(replyId, message, { root_id: "" }), root]) })).toBeNull();
+  });
   it("rereads only the claimed live mention and rejects altered or missing input", async () => {
     const input = {
       postId: anchor,

@@ -71,6 +71,24 @@ export function formatDevMmLiveAssigneeAnswer(input: {
   return { state: "ANSWER", text: formatDevMmSelectedAssignee(assignee, input.operation) };
 }
 
+export function findDevMmLiveAssignee(input: {
+  message: string;
+  name: string;
+  assignees: readonly DevMmLiveAssignee[];
+}): DevMmLiveAssignee | null {
+  const formatted = formatDevMmLiveAssigneeAnswer({ ...input, operation: "COUNT" });
+  if (formatted.state !== "ANSWER") return null;
+  const names = input.assignees.map((assignee) => ({
+    bindingId: assignee.tasks[0]!.binding_id,
+    login: assignee.login,
+    displayName: assignee.displayName,
+  }));
+  const matches = /^[a-z0-9][a-z0-9._-]*$/iu.test(input.name)
+    ? names.filter((candidate) => candidate.login.toLowerCase() === input.name.toLowerCase())
+    : matchDevMmAssigneeNameParts(input.message, input.name, names);
+  return input.assignees.find((assignee) => assignee.tasks[0]!.binding_id === matches[0]?.bindingId) ?? null;
+}
+
 export function formatDevMmSelectedAssignee(assignee: DevMmLiveAssignee, operation: "COUNT" | "LIST"): string {
   if (operation === "COUNT")
     return `${assignee.displayName}: задач среди связанных с AWP — ${assignee.tasks.length}.`;

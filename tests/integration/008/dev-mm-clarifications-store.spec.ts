@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { M0275DevMmClarifications1700000000275 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0275-dev-mm-clarifications.ts";
 import { M0280DevMmAssigneeOptions1700000000280 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0280-dev-mm-assignee-options.ts";
+import { M0285DevMmDialogueChoice1700000000285 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0285-dev-mm-dialogue-choice.ts";
 import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
@@ -54,7 +55,8 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
           );
           CREATE TABLE dev_mm_poll_inbox(
             workspace_id uuid,project_id uuid,channel_id text,post_id text,author_mm_user_id text,
-            processing_state text,processing_fence bigint,dm_state text,updated_at timestamptz
+            processing_state text,processing_fence bigint,dm_state text,updated_at timestamptz,
+            dm_attempted_at timestamptz,thread_state text,result_code text
           );
           INSERT INTO platform_schema_versions VALUES('core',270,clock_timestamp());
         `);
@@ -63,6 +65,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
         try {
           await new M0275DevMmClarifications1700000000275().up(runner);
           await new M0280DevMmAssigneeOptions1700000000280().up(runner);
+          await new M0285DevMmDialogueChoice1700000000285().up(runner);
         } finally {
           await runner.release();
         }
@@ -130,7 +133,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
           [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, owner],
         );
         await source.query(
-          "INSERT INTO dev_mm_poll_inbox VALUES($1,$2,$3,$4,$5,'PROCESSING',1,'IN_FLIGHT',clock_timestamp())",
+          "INSERT INTO dev_mm_poll_inbox(workspace_id,project_id,channel_id,post_id,author_mm_user_id,processing_state,processing_fence,dm_state,updated_at) VALUES($1,$2,$3,$4,$5,'PROCESSING',1,'IN_FLIGHT',clock_timestamp())",
           [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, "b".repeat(26), authorId],
         );
         const store = new DevMmPollStore(source, {
@@ -157,6 +160,28 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
         expect(await source.query("SELECT dm_state FROM dev_mm_poll_inbox")).toEqual([
           { dm_state: "SENT" },
         ]);
+        const direct = { channelId: prompt.channelId, authorId, principalId, anchorPostId: prompt.promptPostId };
+        expect(await store.registerDirectDelivery(lease, { ...direct, botPostId: prompt.promptPostId, sourcePostId: prompt.postId })).toBe(true);
+        expect(await store.acceptDirectPage(lease, direct, "j".repeat(26), ["h".repeat(26), "i".repeat(26)])).toBe(true);
+        await expect(store.acceptDirectPage(lease, direct, "k".repeat(26), [])).rejects.toThrow("DEV_MM_DIRECT_CURSOR_CONFLICT");
+        expect(await store.registerDirectDelivery(lease, { ...direct, botPostId: prompt.promptPostId, sourcePostId: prompt.postId })).toBe(true);
+        expect(await source.query("SELECT anchor_post_id FROM dev_mm_direct_channels")).toEqual([{ anchor_post_id: "j".repeat(26) }]);
+        const claimed = await store.claimDirect(lease);
+        expect(claimed).toMatchObject({ authorId, principalId, channelId: prompt.channelId, postId: "h".repeat(26) });
+        expect(await store.reserveDirectDelivery(lease, claimed!)).toBe(true);
+        expect(await store.reserveDirectDelivery(lease, claimed!)).toBe(false);
+        await store.recoverDirectInbox(lease);
+        expect(await source.query("SELECT post_id,processing_state,delivery_state FROM dev_mm_direct_inbox ORDER BY sequence_id")).toEqual([
+          { post_id: "h".repeat(26), processing_state: "FINISHED", delivery_state: "UNKNOWN" },
+          { post_id: "i".repeat(26), processing_state: "PENDING", delivery_state: "NOT_STARTED" },
+        ]);
+        const secondDirect = await store.claimDirect(lease);
+        expect(secondDirect).toMatchObject({ postId: "i".repeat(26) });
+        expect(await store.reserveDirectDelivery(lease, secondDirect!)).toBe(false);
+        await source.query("UPDATE dev_mm_direct_inbox SET delivery_attempted_at=clock_timestamp()-interval '16 seconds' WHERE post_id=$1", ["h".repeat(26)]);
+        expect(await store.reserveDirectDelivery(lease, secondDirect!)).toBe(true);
+        await store.finishDirect(lease, secondDirect!, "SENT", { botPostId: "k".repeat(26), sourcePostId: secondDirect!.postId, sourceKind: "DIRECT" });
+        expect(await store.resolveDirectOrigin(lease, direct, "k".repeat(26))).toEqual({ sourcePostId: secondDirect!.postId, sourceKind: "DIRECT" });
         expect(
           await source.query("SELECT dm_channel_id,prompt_post_id FROM dev_mm_clarifications"),
         ).toEqual([{ dm_channel_id: prompt.channelId, prompt_post_id: prompt.promptPostId }]);
@@ -227,6 +252,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
         expect(await store.clarificationResponseAllowed(lease, liveResponse, "answer")).toBe(true);
         expect(await store.clarificationResponseAllowed(lease, { ...liveResponse, live: undefined } as never, "answer")).toBe(false);
         await store.finishClarificationResponse(lease, liveId!, "SENT");
+        const saved = await source.query("SELECT binding_id::text,connection_id::text,login_digest FROM dev_mm_dialogue_choices WHERE clarification_id=$1", [liveId]) as { binding_id: string; connection_id: string; login_digest: string }[];
+        expect(saved).toEqual([{ binding_id: candidates[0]!.bindingId, connection_id: connectionId, login_digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u) }]);
+        expect(JSON.stringify(saved)).not.toContain(candidates[0]!.login);
+        expect(await store.threadChoice(lease, "g".repeat(26), authorId, principalId)).toEqual({
+          state: "SELECTED", choice: { bindingId: candidates[0]!.bindingId, connectionId, loginDigest: saved[0]!.login_digest },
+        });
       } finally {
         await source.destroy();
         await postgres.stop();

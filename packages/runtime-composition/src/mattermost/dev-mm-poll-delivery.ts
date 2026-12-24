@@ -37,6 +37,7 @@ export async function deliverDevMmClarification(input: {
   text: string;
   verifiedText?: string;
   beforeLiveSend?: () => Promise<boolean>;
+  directContext?: boolean;
   post: (path: string, body: unknown) => Promise<Response>;
   clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -100,8 +101,19 @@ export async function deliverDevMmClarification(input: {
       root_id: target.promptPostId,
       message: input.text,
     });
-    await sent.body?.cancel();
-    await input.store.finishClarificationResponse(input.lease, target.clarificationId, "SENT");
+    let directBotPostId: string | undefined;
+    if (input.directContext) {
+      const value: unknown = await sent.json();
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
+      const created = value as Record<string, unknown>;
+      if (typeof created.id !== "string" || !/^[a-z0-9]{26}$/u.test(created.id) ||
+        created.channel_id !== target.channelId || created.user_id !== devMattermostBotUserId ||
+        created.message !== input.text || created.root_id !== target.promptPostId || created.type !== "" || created.delete_at !== 0)
+        throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
+      directBotPostId = created.id;
+    } else await sent.body?.cancel();
+    if (directBotPostId) await input.store.finishClarificationResponse(input.lease, target.clarificationId, "SENT", directBotPostId);
+    else await input.store.finishClarificationResponse(input.lease, target.clarificationId, "SENT");
     return { code: "DELIVERED", httpStatus: status, retryAfterMs: 0 };
   } catch (error) {
     await input.store.finishClarificationResponse(input.lease, target.clarificationId, "UNKNOWN");
@@ -190,13 +202,14 @@ export async function deliverDevMmPoll(input: {
     DevMmPollStore,
     "reserveDm" | "recordDm" | "reserveThread" | "recordThread" | "renew" | "finish" | "defer"
   > &
-    Partial<Pick<DevMmPollStore, "recordClarificationDm">>;
+    Partial<Pick<DevMmPollStore, "recordClarificationDm" | "registerDirectDelivery">>;
   readonly lease: DevMmPollLease;
   readonly authorization: DevMmPollAuthorization;
   readonly postId: string;
   readonly authorId: string;
   readonly text: string | (() => Promise<string>);
   readonly bound: boolean;
+  readonly directContextPrincipalId?: string;
   readonly clarification?: { readonly id: string; readonly principalId: string };
   readonly beforeClarificationSend?: () => Promise<boolean>;
   readonly beforePrivateSend?: () => Promise<boolean>;
@@ -256,8 +269,9 @@ export async function deliverDevMmPoll(input: {
       message: text,
     });
     if (!dm) throw new Error("DEV_MM_POLL_POST_FAILED");
-    if (input.clarification) {
-      if (!input.bound || !input.store.recordClarificationDm)
+    if (input.clarification || input.directContextPrincipalId) {
+      if (!input.bound || (input.clarification && !input.store.recordClarificationDm) ||
+        (input.directContextPrincipalId && !input.store.registerDirectDelivery))
         throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
       const value: unknown = await dm.json();
       if (!value || typeof value !== "object" || Array.isArray(value))
@@ -274,14 +288,30 @@ export async function deliverDevMmPoll(input: {
         created.delete_at !== 0
       )
         throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
-      await input.store.recordClarificationDm(input.lease, {
-        postId: input.postId,
-        authorId: input.authorId,
-        principalId: input.clarification.principalId,
-        clarificationId: input.clarification.id,
-        channelId: (channel as { id: string }).id,
-        promptPostId: created.id,
-      });
+      if (input.clarification) {
+        await input.store.recordClarificationDm!(input.lease, {
+          postId: input.postId,
+          authorId: input.authorId,
+          principalId: input.clarification.principalId,
+          clarificationId: input.clarification.id,
+          channelId: (channel as { id: string }).id,
+          promptPostId: created.id,
+        });
+      }
+      if (input.directContextPrincipalId) {
+        if (input.clarification && input.clarification.principalId !== input.directContextPrincipalId)
+          throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
+        const recorded = await input.store.registerDirectDelivery!(input.lease, {
+          channelId: (channel as { id: string }).id,
+          authorId: input.authorId,
+          principalId: input.directContextPrincipalId,
+          anchorPostId: created.id,
+          botPostId: created.id,
+          sourcePostId: input.postId,
+        });
+        if (!recorded) throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
+      }
+      if (!input.clarification) await input.store.recordDm(input.lease, input.postId, "SENT");
     } else {
       await dm.body?.cancel();
       await input.store.recordDm(input.lease, input.postId, "SENT");

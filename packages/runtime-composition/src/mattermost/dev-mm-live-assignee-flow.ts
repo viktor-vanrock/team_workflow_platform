@@ -24,6 +24,7 @@ export async function answerDevMmLiveNamedAssignee(input: {
   postId?: string;
   message: string;
   classification: unknown;
+  threadOperation?: "COUNT" | "LIST";
   readIdentity: (target: { connectionId: string; externalEntityId: string }) => Promise<{ login: string; displayName: string | null } | null>;
   renew?: () => Promise<void>;
 }): Promise<
@@ -55,7 +56,7 @@ export async function answerDevMmLiveNamedAssignee(input: {
   if (first.state !== "OK")
     return { state: "ANSWER", text: "Не удалось проверить исполнителей задач AWP. Попробуйте позже." };
   const answer = formatDevMmLiveAssigneeAnswer({
-    message: input.message, name, operation: classification.operation, assignees: first.assignees,
+    message: input.message, name, operation: input.threadOperation ?? classification.operation, assignees: first.assignees,
   });
   if (answer.state === "INVALID") return null;
   if (answer.state === "TOO_MANY")

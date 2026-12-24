@@ -39,6 +39,22 @@ const mapping: VaultSecretMapping = {
   },
 };
 
+it("permits one exact private reply only after confirming the user's direct channel", () => {
+  const authorization = new DevMmPollAuthorization(env, "worker", mapping);
+  const author = "a".repeat(26);
+  const channel = "c".repeat(26);
+  const gate = authorization.directDelivery(author, channel, "answer");
+  const body = { channel_id: channel, message: "answer" };
+  expect(() => gate.claim("POST", "/api/v4/posts", body)).toThrow();
+  gate.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  expect(() => gate.acceptDirectChannel({ id: "d".repeat(26), type: "D", name: [devMattermostBotUserId, author].sort().join("__") })).toThrow();
+  gate.acceptDirectChannel({ id: channel, type: "D", name: [devMattermostBotUserId, author].sort().join("__") });
+  expect(() => gate.claim("POST", "/api/v4/posts", { ...body, root_id: "e".repeat(26) })).toThrow();
+  expect(() => gate.claim("POST", "/api/v4/posts", { ...body, channel_id: "d".repeat(26) })).toThrow();
+  gate.claim("POST", "/api/v4/posts", body);
+  expect(() => gate.claim("POST", "/api/v4/posts", body)).toThrow();
+});
+
 it("requires every dev gate, exact scope, component and secret", () => {
   for (const key of Object.keys(env))
     expect(

@@ -77,6 +77,98 @@ export async function readDevMmPollInput(input: {
   return null;
 }
 
+export async function readDevMmPollVerifiedSource(input: {
+  readonly postId: string;
+  readonly authorId: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<{ postId: string; message: string; rootId: string } | null> {
+  if (!identifier.test(input.postId) || !identifier.test(input.authorId))
+    throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  for (let pageNumber = 0; pageNumber < maximumPages; pageNumber += 1) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    const post = posts.find((candidate) => candidate.id === input.postId) as (Post & { root_id?: unknown; edit_at?: unknown }) | undefined;
+    if (post) {
+      if (post.user_id !== input.authorId || post.user_id === devMattermostBotUserId || post.delete_at !== 0 ||
+        post.type !== "" || post.edit_at !== 0 || !mention.test(post.message) || typeof post.root_id !== "string" ||
+        (post.root_id !== "" && (!identifier.test(post.root_id) || post.root_id === post.id))) return null;
+      return { postId: post.id, message: post.message, rootId: post.root_id };
+    }
+    if (posts.length < pageSize) break;
+  }
+  return null;
+}
+
+export async function readDevMmPollThreadRoot(input: {
+  readonly postId: string;
+  readonly authorId: string;
+  readonly message: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<{ postId: string; message: string } | null> {
+  if (!identifier.test(input.postId) || !identifier.test(input.authorId))
+    throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  let rootId: string | undefined;
+  const seen = new Map<string, Post>();
+  for (let pageNumber = 0; pageNumber < maximumPages; pageNumber += 1) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    for (const post of posts) {
+      seen.set(post.id, post);
+      if (post.id !== input.postId) continue;
+      const reply = post as Post & { root_id?: unknown };
+      if (reply.user_id !== input.authorId || reply.delete_at !== 0 || reply.type !== "" ||
+          reply.message !== input.message || !mention.test(reply.message) ||
+          typeof reply.root_id !== "string" || !identifier.test(reply.root_id) || reply.root_id === input.postId)
+        return null;
+      rootId = reply.root_id;
+    }
+    const root = rootId ? seen.get(rootId) as (Post & { root_id?: unknown; edit_at?: unknown }) | undefined : undefined;
+    if (root) {
+      if (root.user_id !== input.authorId || root.user_id === devMattermostBotUserId || root.delete_at !== 0 ||
+          root.type !== "" || root.root_id !== "" || root.edit_at !== 0 || !mention.test(root.message))
+        return null;
+      return { postId: root.id, message: root.message };
+    }
+    if (posts.length < pageSize) break;
+  }
+  return null;
+}
+
+export async function readDevMmPollThreadHistory(input: {
+  readonly postId: string;
+  readonly rootId: string;
+  readonly authorId: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<{ postId: string; message: string }[]> {
+  if (!identifier.test(input.postId) || !identifier.test(input.rootId) || !identifier.test(input.authorId))
+    throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  const messages: { postId: string; message: string }[] = [];
+  const seen = new Set<string>();
+  let foundReply = false;
+  let foundRoot = false;
+  for (let pageNumber = 0; pageNumber < maximumPages && !foundRoot; pageNumber += 1) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    for (const post of posts) {
+      if (seen.has(post.id)) throw new Error("DEV_MM_POLL_RESPONSE_INVALID");
+      seen.add(post.id);
+      if (post.id === input.postId) {
+        foundReply = true;
+        continue;
+      }
+      if (!foundReply) continue;
+      if (post.id === input.rootId) {
+        foundRoot = true;
+        break;
+      }
+      const reply = post as Post & { root_id?: unknown; edit_at?: unknown };
+      if (reply.user_id === input.authorId && reply.root_id === input.rootId && reply.type === "" &&
+          reply.delete_at === 0 && reply.edit_at === 0 && mention.test(reply.message) &&
+          reply.message.length <= 1000 && messages.length < 48)
+        messages.push({ postId: reply.id, message: reply.message });
+    }
+    if (posts.length < pageSize) break;
+  }
+  return foundReply && foundRoot ? messages.reverse() : [];
+}
+
 export async function readDevMmPollPage(input: {
   readonly lease: DevMmPollLease;
   readonly store: Pick<DevMmPollStore, "initialize" | "accept" | "stopMissingAnchor">;
