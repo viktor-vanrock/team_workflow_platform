@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
-it("only runs the synthetic Hermes model probe on request and only emits safe codes", () => {
+it("reports a disabled synthetic Hermes model probe and only emits safe codes", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-model-"));
   try {
     writeFileSync(join(directory, "oc"), `#!/bin/sh
@@ -24,7 +24,9 @@ esac
     const run = (enabled: string) => execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, DIAG_HERMES_MODEL_PROBE: enabled },
     });
-    expect(run("false")).not.toContain("DEV_HERMES_MODEL_PROBE");
+    const skipped = run("false");
+    expect(skipped).toContain("DEV_HERMES_MODEL_PROBE state=SKIPPED_FLAG");
+    expect(skipped).not.toContain("DEV_HERMES_MODEL_PROBE case=");
     const output = run("true");
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0");
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500");

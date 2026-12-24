@@ -43,6 +43,7 @@ diag_dev:
   after_script: []
   variables:
     DIAG_HOSTS: llm-router-dev.apps.advosd.sberdevices.ru
+    DIAG_HERMES_MODEL_PROBE: "true"
   script:
     - sh tools/deploy/diag-dev.sh || true
 

@@ -337,6 +337,8 @@ try {
   else
     echo 'DEV_HERMES_MODEL_PROBE state=EXEC_UNAVAILABLE'
   fi
+else
+  echo 'DEV_HERMES_MODEL_PROBE state=SKIPPED_FLAG'
 fi
 
 echo '=== Model router diagnostics (last 60m, aggregate only) ==='
