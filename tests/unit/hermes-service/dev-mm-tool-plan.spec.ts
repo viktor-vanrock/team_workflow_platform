@@ -68,7 +68,7 @@ it("bounds the thread model to a single whitelisted action", async () => {
   const request = { rootMessage: "Есть задачи на Иванове?", message: "А какие у них номера?" };
   const model = vi.fn().mockResolvedValue({ action: "LIST" });
   expect(await planDevMmThread(request, model)).toEqual({ action: "LIST" });
-  expect(model.mock.calls[0]?.[1]).toEqual(request);
+  expect(model.mock.calls[0]?.[1]).toEqual({ message: "История:\nПользователь: Есть задачи на Иванове?\n\nТекущий вопрос пользователя: А какие у них номера?" });
   expect(() => parseDevMmThreadAction({ action: "LIST", key: "QA-1" })).toThrow();
   expect(await planDevMmThread(request, async () => ({ action: "DELETE" }))).toEqual({ action: "UNAVAILABLE" });
   expect(await planDevMmThread(request, async () => await new Promise(() => {}), 5)).toEqual({ action: "UNAVAILABLE" });
@@ -83,6 +83,21 @@ it("accepts a general thread answer in the same model response", async () => {
   expect(model).toHaveBeenCalledOnce();
   expect(() => parseDevMmThreadPlan({ action: "CHAT" }, [])).toThrow();
   expect(() => parseDevMmThreadPlan({ action: "CHAT", answer: "6", taskKey: "QA-1" }, [])).toThrow();
+});
+
+it("puts a chronological transcript in one model message without duplicating the root or history", async () => {
+  const model = vi.fn().mockResolvedValue({ action: "CHAT", answer: "Тебя зовут Саша" });
+  await expect(planDevMmThread({
+    rootMessage: "Привет, я Саша", message: "Как меня зовут?", history: ["Сегодня пятница"], dialogue: [
+      { role: "USER", message: "Привет, я Саша" }, { role: "BOT", message: "Привет" },
+      { role: "USER", message: "Сегодня пятница" }, { role: "BOT", message: "Да.\nХорошего дня!" },
+    ],
+  }, model)).resolves.toEqual({ action: "CHAT", answer: "Тебя зовут Саша" });
+  expect(model).toHaveBeenCalledOnce();
+  expect(model.mock.calls[0]?.[1]).toEqual({ message: [
+    "История:", "Пользователь: Привет, я Саша", "Бот: Привет", "Пользователь: Сегодня пятница",
+    "Бот: Да.", "  Хорошего дня!", "", "Текущий вопрос пользователя: Как меня зовут?",
+  ].join("\n") });
 });
 
 it("accepts harmless optional nulls and a general chat classification without retrying", async () => {
@@ -111,7 +126,7 @@ it("retries one invalid thread plan without trusting an invented task key", asyn
     .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1" });
   expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
   expect(model).toHaveBeenCalledTimes(2);
-  expect(model.mock.calls[1]?.[1]).toEqual(request);
+  expect(model.mock.calls[1]?.[1]).toEqual(model.mock.calls[0]?.[1]);
   expect(model.mock.calls[1]?.[0]).not.toContain("QA-999");
 });
 
@@ -167,7 +182,7 @@ it("uses confirmed role-labelled bot replies as task-key context without accepti
   ] };
   const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1" });
   expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
-  expect(model.mock.calls[0]?.[1]).toEqual(request);
+  expect(model.mock.calls[0]?.[1]).toEqual({ message: "История:\nПользователь: Какие задачи у Иванова?\nБот: Иванов: QA-1\n\nТекущий вопрос пользователя: Какой статус?" });
   expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-9" }))).toEqual({ action: "UNAVAILABLE" });
   await expect(planDevMmThread({ ...request, dialogue: [{ role: "ADMIN" as never, message: "x" }] }, model)).rejects.toThrow();
 });
