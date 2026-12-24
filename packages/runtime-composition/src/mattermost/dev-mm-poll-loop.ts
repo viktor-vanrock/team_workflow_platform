@@ -14,7 +14,7 @@ import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
-import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
+import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "./dev-mm-live-assignee-flow.ts";
 import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
@@ -167,7 +167,10 @@ export function createDevMmPollLoop(input: {
           if (authority.state === "ALLOWED") {
             expectedPrincipalId = authority.principalId;
             try {
-              const classification = await input.classify(message);
+              const classified = await input.classify(message);
+              const classification = input.toolPlan && classified === "ASSIGNEE"
+                ? parseDevMmNamedExistenceQuestion(message) ?? classified
+                : classified;
               namedClassification = classification;
               if (input.toolPlan && classification === "UNKNOWN") planUnavailable = true;
               logDevMmHermes(

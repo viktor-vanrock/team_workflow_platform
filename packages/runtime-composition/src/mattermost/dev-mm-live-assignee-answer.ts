@@ -1,7 +1,6 @@
 import { devMmLoginInMessage } from "../hermes/dev-mm-classifier.ts";
 import {
-  matchDevMmAssigneeCandidates,
-  suggestDevMmAssigneeCandidates,
+  matchDevMmAssigneeNameParts,
 } from "./dev-mm-assignee-candidates.ts";
 import type { DevMmLiveTask } from "./dev-mm-live-assignees.ts";
 import type { DevMmLiveClarificationCandidate } from "./dev-mm-live-clarifications.ts";
@@ -51,9 +50,7 @@ export function formatDevMmLiveAssigneeAnswer(input: {
     return { state: "INVALID" };
   const matches = isLogin
     ? names.filter((candidate) => candidate.login.toLowerCase() === input.name.toLowerCase())
-    : input.name.includes(" ")
-      ? matchDevMmAssigneeCandidates(input.message, input.name, names)
-      : suggestDevMmAssigneeCandidates(input.message, input.name, names);
+    : matchDevMmAssigneeNameParts(input.message, input.name, names);
   if (!matches.length)
     return { state: "NOT_FOUND", text: `Не нашёл задач на ${input.name} среди задач AWP.` };
   if (matches.length > 10) return { state: "TOO_MANY" };

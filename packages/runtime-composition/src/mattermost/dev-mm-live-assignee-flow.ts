@@ -5,6 +5,17 @@ import { formatDevMmLiveAssigneeAnswer } from "./dev-mm-live-assignee-answer.ts"
 import { readDevMmLiveAssignees } from "./dev-mm-live-assignees.ts";
 import { createDevMmLiveClarification } from "./dev-mm-live-clarifications.ts";
 
+export function parseDevMmNamedExistenceQuestion(message: string):
+  | { intent: "ASSIGNED_PERSON"; name: string; operation: "COUNT" }
+  | undefined {
+  const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
+  const match = /^есть\s+(?:ли\s+)?задачи\s+на\s+([а-яё][а-яё'’-]{1,99}(?:\s+[а-яё][а-яё'’-]{1,99}){0,2})[?.!]*$/iu.exec(text);
+  if (!match) return undefined;
+  const name = match[1]!;
+  if (name.length > 100 || (name.includes(" ") && !name.split(/\s+/u).every((word) => /^[А-ЯЁ][а-яё'’-]+$/u.test(word)))) return undefined;
+  return { intent: "ASSIGNED_PERSON", name: name.replace(/\s+/gu, " "), operation: "COUNT" };
+}
+
 export async function answerDevMmLiveNamedAssignee(input: {
   source: DataSource;
   env: Readonly<Record<string, string | undefined>>;
@@ -26,11 +37,14 @@ export async function answerDevMmLiveNamedAssignee(input: {
   } catch {
     return null;
   }
+  const asksCount = /сколько|число|количество/iu.test(input.message);
+  const asksExistence = /(?<![\p{L}\p{N}])есть(?![\p{L}\p{N}])/iu.test(input.message);
   if (
     (classification.intent !== "ASSIGNED_PERSON" && classification.intent !== "ASSIGNED_LOGIN") ||
     !/задач|обращени|запрос/iu.test(input.message) ||
     /\b[A-Z][A-Z0-9_]*-\d+\b/iu.test(input.message) ||
-    (classification.operation === "COUNT") !== /сколько|число|количество/iu.test(input.message)
+    (classification.operation === "COUNT" && !asksCount && !asksExistence) ||
+    (classification.operation === "LIST" && asksCount)
   )
     return null;
   const name = classification.intent === "ASSIGNED_LOGIN" ? classification.login : classification.name;

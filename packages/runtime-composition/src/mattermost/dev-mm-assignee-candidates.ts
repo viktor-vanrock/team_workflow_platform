@@ -103,15 +103,37 @@ export function suggestDevMmAssigneeCandidates(
   const requested = name.toLocaleLowerCase("ru");
   return candidates.filter((candidate) => {
     const words = candidate.displayName.toLocaleLowerCase("ru").match(/[\p{L}'’-]+/gu) ?? [];
-    return words.some((word) => {
-      if (word === requested) return true;
-      if (!/^[а-яё]{3,}$/u.test(word)) return false;
-      if (/[ая]$/u.test(word)) {
-        const stem = word.slice(0, -1);
-        return ["ы", "и", "е", "у", "ю", "ой", "ей"].some((ending) => requested === stem + ending);
-      }
-      return ["а", "я", "у", "ю", "е", "ом", "ем"].some((ending) => requested === word + ending);
-    });
+    return words.some((word) => matchesDevMmNameWord(word, requested));
+  });
+}
+
+function matchesDevMmNameWord(word: string, requested: string): boolean {
+  if (word === requested) return true;
+  if (!/^[а-яё]{3,}$/u.test(word)) return false;
+  if (/[ая]$/u.test(word)) {
+    const stem = word.slice(0, -1);
+    return ["ы", "и", "е", "у", "ю", "ой", "ей"].some((ending) => requested === stem + ending);
+  }
+  return ["а", "я", "у", "ю", "е", "ом", "ем"].some((ending) => requested === word + ending);
+}
+
+export function matchDevMmAssigneeNameParts(
+  message: string,
+  name: string,
+  candidates: readonly NamedCandidate[],
+): NamedCandidate[] {
+  if (!validNameQuery(message, name, candidates)) return [];
+  const requested = name.toLocaleLowerCase("ru").split(" ");
+  return candidates.filter((candidate) => {
+    const words = candidate.displayName.toLocaleLowerCase("ru").match(/[\p{L}'’-]+/gu) ?? [];
+    const matchParts = (index: number, used: ReadonlySet<number>): boolean => {
+      if (index === requested.length) return true;
+      return words.some((word, wordIndex) =>
+        !used.has(wordIndex) && matchesDevMmNameWord(word, requested[index]!) &&
+        matchParts(index + 1, new Set([...used, wordIndex])),
+      );
+    };
+    return matchParts(0, new Set());
   });
 }
 

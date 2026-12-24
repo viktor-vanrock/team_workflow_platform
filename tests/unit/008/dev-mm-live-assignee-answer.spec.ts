@@ -28,6 +28,23 @@ it("keeps same-surname people separate for a numbered clarification", () => {
   });
 });
 
+it("matches first name, surname and patronymic in any order and supported cases", () => {
+  const person = { ...assignee, displayName: "Ивашкин Александр Владимирович" };
+  for (const name of ["Александр", "Владимирович", "Александр Ивашкин", "Ивашкин Александр Владимирович", "Александра Владимировича Ивашкина"]) {
+    expect(formatDevMmLiveAssigneeAnswer({ ...input, message: `Сколько задач на ${name}?`, name, assignees: [person] })).toMatchObject({
+      state: "ANSWER", text: expect.stringContaining(person.displayName),
+    });
+  }
+});
+
+it("requires every requested name component and clarifies ambiguous matches", () => {
+  const person = { ...assignee, displayName: "Ивашкин Александр Владимирович" };
+  const other = { ...person, login: "other", displayName: "Ивашкин Александр Сергеевич", tasks: [{ ...task, binding_id: "second" }] };
+  expect(formatDevMmLiveAssigneeAnswer({ ...input, message: "Задачи Александр Ивашкин", name: "Александр Ивашкин", assignees: [person, other] })).toMatchObject({ state: "OPTIONS", candidates: [{ login: "ivashkin" }, { login: "other" }] });
+  expect(formatDevMmLiveAssigneeAnswer({ ...input, message: "Задачи Александр Александр", name: "Александр Александр", assignees: [person] })).toMatchObject({ state: "NOT_FOUND" });
+  expect(formatDevMmLiveAssigneeAnswer({ ...input, message: "Задачи Александр Сергеевич", name: "Александр Владимирович", assignees: [person] })).toEqual({ state: "INVALID" });
+});
+
 it("limits the list and strips formatting characters from task titles", () => {
   expect(formatDevMmLiveAssigneeAnswer({
     ...input, operation: "LIST", assignees: [{ ...assignee, tasks: Array.from({ length: 11 }, () => ({ ...task, title: "@all *тест*" })) }],

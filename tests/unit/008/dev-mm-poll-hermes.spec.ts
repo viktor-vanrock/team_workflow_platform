@@ -32,7 +32,10 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts", () => ({
   answerDevMmNamedAssignee: vi.fn(),
 }));
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts", () => ({ answerDevMmLiveNamedAssignee: vi.fn() }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts")>(),
+  answerDevMmLiveNamedAssignee: vi.fn(),
+}));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.ts", () => ({
   DevMmPollHttp: class {
     verifyBot = vi.fn().mockResolvedValue(undefined);
@@ -228,6 +231,18 @@ describe("worker Hermes intent handling", () => {
     const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
     expect(await delivery.beforePrivateSend()).toBe(true);
     expect(answerDevMmLiveNamedAssignee).toHaveBeenCalledTimes(2);
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
+  it("recognizes an exact existence question even if Hermes selects the assignee tool", async () => {
+    fixtures.message = "@awp-bot есть задачи на Ивашкин";
+    vi.mocked(answerDevMmLiveNamedAssignee).mockResolvedValue({ state: "ANSWER", text: "Иван Ивашкин: задач среди связанных с AWP — 1." });
+    const { worker } = setup(vi.fn().mockResolvedValue("ASSIGNEE"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(answerDevMmLiveNamedAssignee).toHaveBeenCalledWith(expect.objectContaining({
+      classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT" },
+    }));
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Иван Ивашкин: задач среди связанных с AWP — 1." }));
     expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 

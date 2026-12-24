@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { answerDevMmLiveNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
+import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { readDevMmLiveAssignees } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignees.ts";
 import { createDevMmLiveClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts";
 
@@ -25,6 +25,35 @@ it("answers a unique inflected surname only after a repeated live read", async (
     state: "ANSWER", text: "Иван Ивашкин: задач среди связанных с AWP — 1.",
   });
   expect(readDevMmLiveAssignees).toHaveBeenCalledTimes(2);
+});
+
+it.each(["COUNT", "LIST"] as const)("answers existence questions classified as %s", async (operation) => {
+  expect(await answerDevMmLiveNamedAssignee({
+    ...input,
+    message: "@awp-bot есть задачи на Ивашкин",
+    classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation },
+  })).toMatchObject({ state: "ANSWER", text: expect.stringContaining("Иван Ивашкин") });
+});
+
+it("recognizes only an unfiltered explicit existence question for fallback", () => {
+  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин?")).toEqual({
+    intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT",
+  });
+  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин в работе?")).toBeUndefined();
+  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на QA-123?")).toBeUndefined();
+  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин Александр Владимирович?")).toEqual({
+    intent: "ASSIGNED_PERSON", name: "Ивашкин Александр Владимирович", operation: "COUNT",
+  });
+});
+
+it("does not accept a list for an explicit count question or invent a count for a list", async () => {
+  expect(await answerDevMmLiveNamedAssignee({
+    ...input, classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "LIST" },
+  })).toBeNull();
+  expect(await answerDevMmLiveNamedAssignee({
+    ...input, message: "Покажи задачи на Ивашкине", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "COUNT" },
+  })).toBeNull();
+  expect(readDevMmLiveAssignees).not.toHaveBeenCalled();
 });
 
 it("finds a bare Jira login among live assignees", async () => {
