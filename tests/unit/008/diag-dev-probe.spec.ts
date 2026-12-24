@@ -5,6 +5,36 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it("only runs the synthetic Hermes model probe on request and only emits safe codes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-model-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/hermes-demo ;;
+  *"get pod hermes-demo"*status.phase*) echo Running ;;
+  *"exec hermes-demo -c hermes -- node --import tsx"*)
+    echo 'DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0'
+    echo 'DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500'
+    echo 'DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=WRONG_ANSWER httpStatus=0'
+    echo 'DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=OK httpStatus=0 arbitrary-secret'
+    echo 'arbitrary-stderr-secret' >&2
+    ;;
+esac
+`, { mode: 0o755 });
+    const run = (enabled: string) => execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, DIAG_HERMES_MODEL_PROBE: enabled },
+    });
+    expect(run("false")).not.toContain("DEV_HERMES_MODEL_PROBE");
+    const output = run("true");
+    expect(output).toContain("DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0");
+    expect(output).toContain("DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500");
+    expect(output).toContain("DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=WRONG_ANSWER httpStatus=0");
+    expect(output).not.toContain("arbitrary-");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("summarizes router errors without exposing log content", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-router-"));
   try {

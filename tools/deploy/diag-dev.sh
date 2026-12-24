@@ -293,6 +293,52 @@ for pod in $pods; do
   done
 done
 
+if [ "${DIAG_HERMES_MODEL_PROBE:-false}" = true ]; then
+  echo '=== Hermes model probe (synthetic input only) ==='
+  if [ -z "$hermes_pod" ]; then
+    echo 'DEV_HERMES_MODEL_PROBE state=POD_NOT_FOUND'
+  elif probe_output=$(oc -n "$namespace" exec "$hermes_pod" -c hermes -- node --import tsx --input-type=module -e '
+const { loadHermesServiceConfig } = await import("file:///workspace/packages/runtime-composition/src/hermes/service-config.ts");
+const { modelFailure } = await import("file:///workspace/packages/runtime-composition/src/hermes/failure.ts");
+try {
+  const { jsonModel, modelTimeoutMs, devMmClassifierEnabled } = loadHermesServiceConfig();
+  if (!jsonModel || !devMmClassifierEnabled) {
+    console.log("DEV_HERMES_MODEL_PROBE state=DISABLED");
+  } else {
+    const instruction = "Read the current user question and any earlier turns. Return one JSON object with answer set to just the name that the user gave for themselves. Do not use a name absent from the input.";
+    const rootMessage = "Привет, я Саша";
+    const message = "Как меня зовут?";
+    const cases = [
+      ["SINGLE", { message: `${rootMessage}. ${message}` }],
+      ["STRUCTURED", { rootMessage, message, dialogue: [{ role: "USER", message: rootMessage }, { role: "BOT", message: "Привет" }] }],
+      ["TRANSCRIPT", { message: `История:\nПользователь: ${rootMessage}\nБот: Привет\n\nТекущий вопрос пользователя: ${message}` }],
+    ];
+    for (const [label, input] of cases) {
+      const signal = AbortSignal.timeout(modelTimeoutMs);
+      try {
+        const result = await jsonModel(instruction, input, signal);
+        const state = typeof result?.answer === "string" && /^Саша[.!]?$/iu.test(result.answer.trim()) ? "OK" : "WRONG_ANSWER";
+        console.log(`DEV_HERMES_MODEL_PROBE case=${label} state=${state} httpStatus=0`);
+      } catch (error) {
+        const failure = modelFailure(error, signal.aborted);
+        console.log(`DEV_HERMES_MODEL_PROBE case=${label} state=${failure.reasonCode} httpStatus=${failure.httpStatus ?? 0}`);
+      }
+    }
+  }
+} catch {
+  console.log("DEV_HERMES_MODEL_PROBE state=CONFIG_UNAVAILABLE");
+}
+' 2>/dev/null); then
+    printf '%s\n' "$probe_output" | awk '
+      /^DEV_HERMES_MODEL_PROBE state=(DISABLED|CONFIG_UNAVAILABLE)$/ ||
+      /^DEV_HERMES_MODEL_PROBE case=(SINGLE|STRUCTURED|TRANSCRIPT) state=(OK|WRONG_ANSWER|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_NETWORK_ERROR|MODEL_FORMAT_ERROR|MODEL_POLICY_DENIED|MODEL_UNAVAILABLE|SERVICE_UNAVAILABLE) httpStatus=(0|[45][0-9][0-9])$/ { print; found=1 }
+      END { if (!found) print "DEV_HERMES_MODEL_PROBE state=RESULT_UNAVAILABLE" }
+    '
+  else
+    echo 'DEV_HERMES_MODEL_PROBE state=EXEC_UNAVAILABLE'
+  fi
+fi
+
 echo '=== Model router diagnostics (last 60m, aggregate only) ==='
 router_pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/litellm-router-[a-z0-9-]+$' | sed 's|^pod/||' || true)
 if [ -z "$router_pods" ]; then
