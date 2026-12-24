@@ -100,3 +100,9 @@ export function formatDevMmSelectedAssignee(assignee: DevMmLiveAssignee, operati
   });
   return `${assignee.displayName} — связанные с AWP задачи:\n${lines.join("\n")}${assignee.tasks.length > 10 ? "\nПоказаны первые 10 задач." : ""}`;
 }
+
+export function formatDevMmSelectedKeys(assignee: DevMmLiveAssignee): string | undefined {
+  const keys = assignee.tasks.slice(0, 10).map((task) => task.external_key);
+  if (!keys.length || keys.some((key) => !key || !safeKey.test(key))) return undefined;
+  return `${keys.join("\n")}${assignee.tasks.length > 10 ? "\nПоказаны первые 10 задач." : ""}`;
+}

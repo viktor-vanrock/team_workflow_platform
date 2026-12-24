@@ -28,6 +28,13 @@ it("reads description and status for the unique task and rechecks assignments", 
   expect(await answerDevMmThread({ ...input, message: "А каков её статус?", action: "STATUS" })).toEqual({ state: "ANSWER", text: "QA-1 — Задача: BLOCKED." });
 });
 
+it("returns only verified task numbers when requested", async () => {
+  vi.mocked(readDevMmLiveAssignees).mockResolvedValue({ state: "OK", assignees: [{ ...assignee, tasks: [task, { ...task, binding_id: "other", external_key: "QA-2" }] }] });
+  expect(await answerDevMmThread({ ...input, action: "KEYS" })).toEqual({ state: "ANSWER", text: "QA-1\nQA-2" });
+  vi.mocked(readDevMmLiveAssignees).mockResolvedValue({ state: "OK", assignees: [{ ...assignee, tasks: [{ ...task, external_key: null }] }] });
+  expect(await answerDevMmThread({ ...input, action: "KEYS" })).toMatchObject({ text: expect.stringContaining("Не удалось") });
+});
+
 it("asks to choose instead of guessing a person or task", async () => {
   vi.mocked(readDevMmLiveAssignees).mockResolvedValueOnce({ state: "OK", assignees: [assignee, { ...assignee, login: "petr", displayName: "Пётр Ивашкин", tasks: [{ ...task, binding_id: "other" }] }] });
   expect(await answerDevMmThread(input)).toMatchObject({ text: expect.stringContaining("Уточните исполнителя") });

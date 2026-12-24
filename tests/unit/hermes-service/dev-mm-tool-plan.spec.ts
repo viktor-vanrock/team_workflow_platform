@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import {
+  parseDevMmContextClassification,
   parseDevMmDirectMessages,
   parseDevMmDirectPlan,
   parseDevMmThreadAction,
@@ -11,6 +12,15 @@ import {
   planDevMmTools,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
 import { HermesModelFailure } from "../../../packages/runtime-composition/src/hermes/failure.ts";
+
+it("accepts contextual identities only when literally present in their source question", () => {
+  const name = { intent: "ASSIGNED_PERSON", name: "Иванова", operation: "LIST" };
+  expect(parseDevMmContextClassification(name, "какие задачи у Иванова?")).toEqual(name);
+  expect(() => parseDevMmContextClassification(name, "какие задачи у Петрова?")).toThrow();
+  const login = { intent: "ASSIGNED_LOGIN", login: "ivanov", operation: "COUNT" };
+  expect(parseDevMmContextClassification(login, "сколько задач jira:ivanov?")).toEqual(login);
+  expect(() => parseDevMmContextClassification(login, "сколько задач jira:petrov?")).toThrow();
+});
 
 it("understands private follow-ups using role-labelled history without trusting the model's identifiers", async () => {
   const messages = [
@@ -28,8 +38,21 @@ it("understands private follow-ups using role-labelled history without trusting 
     { action: "COUNT", sourceIndex: 0, taskKey: "AWP-123" }, { action: "INDEPENDENT", sourceIndex: 0 },
     { action: "DELETE", sourceIndex: 0 },
   ]) expect(() => parseDevMmDirectPlan(response, messages)).toThrow();
-  expect(await planDevMmDirect(messages, async () => ({ action: "DELETE" }))).toEqual({ action: "CLARIFY" });
-  expect(await planDevMmDirect(messages, async () => await new Promise(() => {}), 5)).toEqual({ action: "CLARIFY" });
+  expect(await planDevMmDirect(messages, async () => ({ action: "DELETE" }))).toEqual({ action: "UNAVAILABLE" });
+  expect(await planDevMmDirect(messages, async () => await new Promise(() => {}), 5)).toEqual({ action: "UNAVAILABLE" });
+});
+
+it("preserves a person classification in the same private dialogue plan", async () => {
+  const messages = [
+    { role: "USER" as const, message: "какие задачи у Иванова?" },
+    { role: "BOT" as const, message: "Иванов: AWP-123" },
+    { role: "USER" as const, message: "какой статус?" },
+  ];
+  const classification = { intent: "ASSIGNED_PERSON", name: "Иванова", operation: "LIST" };
+  const model = vi.fn().mockResolvedValue({ action: "STATUS", sourceIndex: 1, taskKey: "AWP-123", classification });
+  expect(await planDevMmDirect(messages, model)).toEqual({ action: "STATUS", sourceIndex: 1, taskKey: "AWP-123", classification });
+  expect(model).toHaveBeenCalledOnce();
+  expect(() => parseDevMmDirectPlan({ action: "STATUS", sourceIndex: 0, classification: { ...classification, name: "@everyone" } }, messages)).toThrow();
 });
 
 it("strictly bounds private history and requires the current message to be from the user", () => {
@@ -69,15 +92,26 @@ it("uses confirmed role-labelled bot replies as task-key context without accepti
   await expect(planDevMmThread({ ...request, dialogue: [{ role: "ADMIN" as never, message: "x" }] }, model)).rejects.toThrow();
 });
 
-it("retries one transient thread model server error within the deadline", async () => {
+it("returns the thread action and source classification together", async () => {
+  const classification = { intent: "ASSIGNED_PERSON", name: "Иванова", operation: "LIST" };
+  const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1", classification });
+  const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой статус?", dialogue: [
+    { role: "USER" as const, message: "Какие задачи у Иванова?" },
+    { role: "BOT" as const, message: "Иванов: QA-1" },
+  ] };
+  expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1", classification });
+  expect(model).toHaveBeenCalledOnce();
+});
+
+it("does not repeat a thread model request after a server error", async () => {
   const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой номер?" };
   const failure = new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 500 });
   const model = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce({ action: "LIST" });
-  expect(await planDevMmThread(request, model)).toEqual({ action: "LIST" });
-  expect(model).toHaveBeenCalledTimes(2);
+  expect(await planDevMmThread(request, model)).toEqual({ action: "UNAVAILABLE" });
+  expect(model).toHaveBeenCalledOnce();
   const unavailable = vi.fn().mockRejectedValue(failure);
   expect(await planDevMmThread(request, unavailable)).toEqual({ action: "UNAVAILABLE" });
-  expect(unavailable).toHaveBeenCalledTimes(2);
+  expect(unavailable).toHaveBeenCalledOnce();
   const denied = vi.fn().mockRejectedValue(new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 401 }));
   expect(await planDevMmThread(request, denied)).toEqual({ action: "UNAVAILABLE" });
   expect(denied).toHaveBeenCalledOnce();

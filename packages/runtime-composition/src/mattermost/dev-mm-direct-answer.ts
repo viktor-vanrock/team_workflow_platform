@@ -1,11 +1,9 @@
 import type { DataSource } from "typeorm";
 
 import { type DevMmTaskFacts } from "../hermes/dev-mm-chat.ts";
-import { devMmLoginInMessage, parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
-import { type DevMmDirectMessage, type DevMmDirectPlan, parseDevMmDirectPlan } from "../hermes/dev-mm-tool-plan.ts";
+import { type DevMmDirectMessage, type DevMmDirectPlan, parseDevMmContextClassification, parseDevMmDirectPlan } from "../hermes/dev-mm-tool-plan.ts";
 import { isDevMmDirectChannelActive } from "./dev-mm-direct-authority.ts";
 import type { DevMmDirectContextEntry } from "./dev-mm-direct-context.ts";
-import { parseDevMmNamedExistenceQuestion } from "./dev-mm-live-assignee-flow.ts";
 import { readDevMmPollThreadRoot, readDevMmPollVerifiedSource } from "./dev-mm-poll-page.ts";
 import type { DevMmDirectChannel, DevMmDirectOrigin, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 import { answerDevMmThread } from "./dev-mm-thread-answer.ts";
@@ -35,17 +33,6 @@ export async function answerDevMmDirect(input: {
     const allowed = await input.source.transaction((manager) => isDevMmDirectChannelActive(manager, input.env, input.item));
     if (!allowed) throw new Error("DEV_MM_DIRECT_ACCESS_DENIED");
   };
-  const classification = async (message: string) => {
-    await requireActive();
-    let value = await input.classify(message);
-    if (value === "ASSIGNEE") value = parseDevMmNamedExistenceQuestion(message);
-    const parsed = parseDevMmClassifierResponse(value);
-    if (parsed.intent === "ASSIGNED_PERSON" &&
-      !new RegExp(`(?<![\\p{L}\\p{N}_])${parsed.name}(?![\\p{L}\\p{N}_])`, "iu").test(message)) throw new Error("DEV_MM_DIRECT_CLASSIFICATION_INVALID");
-    if (parsed.intent === "ASSIGNED_LOGIN" && !devMmLoginInMessage(message, parsed.login))
-      throw new Error("DEV_MM_DIRECT_CLASSIFICATION_INVALID");
-    return parsed;
-  };
   const answerFrom = async (rootMessage: string, action: DevMmDirectPlan["action"],
     rootClassification: unknown, choice?: Awaited<ReturnType<DevMmPollStore["threadChoice"]>>, taskKey?: string) => {
     if (choice?.state === "UNAVAILABLE") return clarify;
@@ -58,12 +45,10 @@ export async function answerDevMmDirect(input: {
       renew: async () => await input.store.renew(input.lease),
     });
   };
-  const selfContained = async () => {
-    const classified = await classification(current.message);
-    let parsed: ReturnType<typeof parseDevMmClassifierResponse>;
-    try { parsed = parseDevMmClassifierResponse(classified); } catch { return clarify; }
+  const selfContained = async (plan: DevMmDirectPlan) => {
+    const parsed = parseDevMmContextClassification(plan.classification, current.message);
     if (parsed.intent !== "ASSIGNED_PERSON" && parsed.intent !== "ASSIGNED_LOGIN") return clarify;
-    const result = await answerFrom(current.message, parsed.operation, classified);
+    const result = await answerFrom(current.message, parsed.operation, parsed);
     return result.state === "ANSWER"
       ? { ...result, origin: { sourceKind: "DIRECT" as const, sourcePostId: current.postId } }
       : result;
@@ -72,13 +57,14 @@ export async function answerDevMmDirect(input: {
     await requireActive();
     const messages = input.context.map(({ role, message }) => ({ role, message }));
     const plan = parseDevMmDirectPlan(await input.planDirect(messages), messages);
-    if (plan.action === "INDEPENDENT") return await selfContained();
+    if (plan.action === "UNAVAILABLE") return { state: "ANSWER", text: "Не удалось обработать продолжение диалога. Попробуйте ещё раз позже." };
+    if (plan.action === "INDEPENDENT") return await selfContained(plan);
     if (plan.action === "CLARIFY" || plan.sourceIndex === undefined) return clarify;
     const selected = input.context[plan.sourceIndex];
     if (!selected || selected.postId === current.postId) return clarify;
-    const origin: DevMmDirectOrigin = selected.role === "BOT"
-      ? selected.origin ?? { sourceKind: "DIRECT", sourcePostId: "" }
-      : { sourceKind: "DIRECT", sourcePostId: selected.postId };
+    const origin: DevMmDirectOrigin = selected.origin ?? (selected.role === "BOT"
+      ? { sourceKind: "DIRECT", sourcePostId: "" }
+      : { sourceKind: "DIRECT", sourcePostId: selected.postId });
     if (!origin.sourcePostId) return clarify;
     let rootMessage: string;
     let evidence: string | undefined;
@@ -99,7 +85,8 @@ export async function answerDevMmDirect(input: {
       evidence = JSON.stringify({ source, root, choice });
     }
     let rootClassification: unknown;
-    try { rootClassification = await classification(rootMessage); } catch { rootClassification = undefined; }
+    try { rootClassification = parseDevMmContextClassification(plan.classification, rootMessage); } catch { rootClassification = undefined; }
+    if (!rootClassification && choice?.state !== "SELECTED") return clarify;
     const result = await answerFrom(rootMessage, plan.action, rootClassification, choice, plan.taskKey);
     return result.state === "ANSWER" ? { ...result, origin, ...(evidence ? { evidence } : {}) } : result;
   } catch {

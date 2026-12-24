@@ -1,12 +1,14 @@
 import type { DataSource } from "typeorm";
 
 import type { DevMmTaskFacts } from "../hermes/dev-mm-chat.ts";
-import type { DevMmDirectMessage, DevMmDirectPlan } from "../hermes/dev-mm-tool-plan.ts";
+import { type DevMmDirectMessage, type DevMmDirectPlan, parseDevMmDirectMessages } from "../hermes/dev-mm-tool-plan.ts";
 import { answerDevMmDirect } from "./dev-mm-direct-answer.ts";
 import { readDevMmDirectContext } from "./dev-mm-direct-context.ts";
 import { deliverDevMmDirect } from "./dev-mm-direct-delivery.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
+import { readDevMmPollThreadRoot, readDevMmPollVerifiedSource } from "./dev-mm-poll-page.ts";
 import type { DevMmDirectChannel, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
+import { verifyDevMmThreadReplies } from "./dev-mm-thread-verified-replies.ts";
 
 export async function processDevMmDirect(input: {
   source: DataSource;
@@ -26,7 +28,42 @@ export async function processDevMmDirect(input: {
 }): Promise<number> {
   const reader = await input.open(input.item);
   try {
-    const readContext = async () => await readDevMmDirectContext({ ...input, fetchPage: reader.page });
+    const readContext = async () => {
+      const context = await readDevMmDirectContext({ ...input, fetchPage: reader.page });
+      if (!context) return null;
+      const replies = context.filter((entry) => entry.role === "BOT").map((entry) => ({
+        postId: entry.postId, sourcePostId: entry.origin?.sourcePostId ?? "", message: entry.message,
+      }));
+      const verified = await verifyDevMmThreadReplies({ source: input.source, env: input.env,
+        authorId: input.item.authorId, principalId: input.item.principalId, replies, readIdentity: input.readIdentity,
+        renew: async () => await input.store.renew(input.lease) });
+      const ids = new Set(verified.map((entry) => entry.postId));
+      const filtered = context.filter((entry) => entry.role !== "BOT" || ids.has(entry.postId));
+      const augmented: typeof filtered = [];
+      const publicRoots = new Set<string>();
+      for (const entry of filtered) {
+        if (entry.role === "BOT" && entry.origin?.sourceKind === "PUBLIC" &&
+          await input.store.hasDeliveredThreadRoot(input.lease, entry.origin.sourcePostId, input.item.authorId)) {
+          const source = await readDevMmPollVerifiedSource({ postId: entry.origin.sourcePostId,
+            authorId: input.item.authorId, fetchPage: input.fetchPublicPage });
+          const root = source?.rootId ? await readDevMmPollThreadRoot({ postId: source.postId,
+            authorId: input.item.authorId, message: source.message, fetchPage: input.fetchPublicPage }) : source;
+          if (root && !publicRoots.has(root.postId) &&
+            await input.store.hasDeliveredThreadRoot(input.lease, root.postId, input.item.authorId)) {
+            publicRoots.add(root.postId);
+            augmented.push({ postId: root.postId, role: "USER", message: root.message, rootId: "",
+              origin: { sourceKind: "PUBLIC", sourcePostId: root.postId } });
+          }
+        }
+        augmented.push(entry);
+      }
+      while (augmented.length > 1) {
+        try { parseDevMmDirectMessages(augmented.map(({ role, message }) => ({ role, message }))); break; }
+        catch { augmented.shift(); }
+      }
+      parseDevMmDirectMessages(augmented.map(({ role, message }) => ({ role, message })));
+      return augmented;
+    };
     const context = await readContext();
     if (!context) {
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");
@@ -42,7 +79,11 @@ export async function processDevMmDirect(input: {
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");
       return 0;
     }
-    const answerInput = { ...input, context };
+    let planned: Promise<DevMmDirectPlan> | undefined;
+    const answerInput = { ...input, context, planDirect: async (messages: DevMmDirectMessage[]) => {
+      planned ??= Promise.resolve().then(async () => await input.planDirect(messages));
+      return await planned;
+    } };
     const answer = await answerDevMmDirect(answerInput);
     if (answer.state === "DENIED") {
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");

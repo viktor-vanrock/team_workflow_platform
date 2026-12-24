@@ -1,24 +1,29 @@
 import { expect, it, vi } from "vitest";
 
+import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { answerDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-answer.ts";
 import { readDevMmDirectContext } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-context.ts";
 import { deliverDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-delivery.ts";
 import { processDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-loop.ts";
+import { verifyDevMmThreadReplies } from "../../../packages/runtime-composition/src/mattermost/dev-mm-thread-verified-replies.ts";
 
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-answer.ts", () => ({ answerDevMmDirect: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-context.ts", () => ({ readDevMmDirectContext: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-delivery.ts", () => ({ deliverDevMmDirect: vi.fn() }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-thread-verified-replies.ts", () => ({ verifyDevMmThreadReplies: vi.fn() }));
 
 function fixture() {
   const principalId = "11111111-1111-4111-8111-111111111111";
   const item = { authorId: "a".repeat(26), channelId: "b".repeat(26), principalId, postId: "c".repeat(26), anchorPostId: "d".repeat(26) };
   const lease = { owner: principalId, fence: "1", initialized: true, anchorPostId: null };
   const context = [{ postId: item.postId, role: "USER" as const, message: "статус?", rootId: "" }];
-  const store = { finishDirect: vi.fn(async () => {}), deferDirect: vi.fn(async () => {}), directClarificationState: vi.fn(async () => "NONE") };
+  const store = { finishDirect: vi.fn(async () => {}), deferDirect: vi.fn(async () => {}), directClarificationState: vi.fn(async () => "NONE"),
+    renew: vi.fn(async () => {}), hasDeliveredThreadRoot: vi.fn(async () => true) };
   const reader = { page: vi.fn(), close: vi.fn() };
   vi.mocked(readDevMmDirectContext).mockReset().mockResolvedValue(context);
   vi.mocked(answerDevMmDirect).mockReset().mockResolvedValue({ state: "ANSWER", text: "ответ" });
   vi.mocked(deliverDevMmDirect).mockReset().mockResolvedValue({ code: "DELIVERED", retryAfterMs: 0 });
+  vi.mocked(verifyDevMmThreadReplies).mockReset().mockImplementation(async (args) => args.replies);
   return { item, lease, context, store, reader, input: { source: {} as never, env: {}, store: store as never, lease, item,
     authorization: {} as never, open: vi.fn(async () => reader), fetchPublicPage: vi.fn(), classify: vi.fn(), planDirect: vi.fn(),
     readIdentity: vi.fn(), post: vi.fn() } };
@@ -31,6 +36,29 @@ it("defers an active clarification and does not send a duplicate response", asyn
   expect(store.deferDirect).toHaveBeenCalledWith(lease, item);
   expect(deliverDevMmDirect).not.toHaveBeenCalled();
   expect(reader.close).toHaveBeenCalledOnce();
+});
+
+it("includes the confirmed public source with its verified private response and rechecks it", async () => {
+  const { input, context, item } = fixture();
+  const rootId = "e".repeat(26);
+  const botId = "f".repeat(26);
+  vi.mocked(readDevMmDirectContext).mockResolvedValue([
+    { postId: botId, role: "BOT", rootId: "", message: "QA-1", origin: { sourceKind: "PUBLIC", sourcePostId: rootId } },
+    context[0]!,
+  ]);
+  const post = { id: rootId, user_id: item.authorId, channel_id: devMattermostChannelId,
+    type: "", message: "@awp-bot задачи Иванова?", delete_at: 0, edit_at: 0, root_id: "" };
+  input.fetchPublicPage.mockResolvedValue({ order: [rootId], posts: { [rootId]: post } } as never);
+  await processDevMmDirect(input);
+  expect(answerDevMmDirect).toHaveBeenCalledWith(expect.objectContaining({ context: [
+    expect.objectContaining({ role: "USER", message: post.message, origin: { sourceKind: "PUBLIC", sourcePostId: rootId } }),
+    expect.objectContaining({ role: "BOT", message: "QA-1" }),
+    context[0],
+  ] }));
+  const delivery = vi.mocked(deliverDevMmDirect).mock.calls[0]![0];
+  expect(await delivery.beforeSend()).toBe(true);
+  post.message = "@awp-bot изменённый вопрос";
+  expect(await delivery.beforeSend()).toBe(false);
 });
 
 it("skips a consumed choice without treating it as a new request", async () => {
@@ -49,6 +77,33 @@ it("rechecks context and answer before sending and refuses changed messages", as
   vi.mocked(readDevMmDirectContext).mockResolvedValue([{ ...context[0]!, message: "изменено" }]);
   expect(await delivery.beforeSend()).toBe(false);
   expect(reader.close).toHaveBeenCalledOnce();
+});
+
+it("reuses the model plan while rechecking the answer", async () => {
+  const { input } = fixture();
+  input.planDirect.mockResolvedValue({ action: "CLARIFY" });
+  vi.mocked(answerDevMmDirect).mockImplementation(async (args) => {
+    await args.planDirect([{ role: "USER", message: "статус?" }]);
+    return { state: "ANSWER", text: "ответ" };
+  });
+  await processDevMmDirect(input);
+  const delivery = vi.mocked(deliverDevMmDirect).mock.calls[0]![0];
+  expect(await delivery.beforeSend()).toBe(true);
+  expect(input.planDirect).toHaveBeenCalledOnce();
+  expect(answerDevMmDirect).toHaveBeenCalledTimes(2);
+});
+
+it("does not retry a failed model plan during the final check", async () => {
+  const { input } = fixture();
+  input.planDirect.mockRejectedValue(new Error("unavailable"));
+  vi.mocked(answerDevMmDirect).mockImplementation(async (args) => {
+    await args.planDirect([{ role: "USER", message: "статус?" }]).catch(() => undefined);
+    return { state: "ANSWER", text: "не удалось" };
+  });
+  await processDevMmDirect(input);
+  const delivery = vi.mocked(deliverDevMmDirect).mock.calls[0]![0];
+  expect(await delivery.beforeSend()).toBe(true);
+  expect(input.planDirect).toHaveBeenCalledOnce();
 });
 
 it("defers a rate-limited response instead of dropping the user's message", async () => {

@@ -4,7 +4,7 @@ import { type DevMmTaskFacts, parseDevMmChatRequest } from "../hermes/dev-mm-cha
 import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import type { DevMmThreadAction } from "../hermes/dev-mm-tool-plan.ts";
 import { type DevMmDialogueChoice, devMmDialogueLoginDigest } from "./dev-mm-dialogue-choice.ts";
-import { findDevMmLiveAssignee, formatDevMmLiveAssigneeAnswer, formatDevMmSelectedAssignee } from "./dev-mm-live-assignee-answer.ts";
+import { findDevMmLiveAssignee, formatDevMmLiveAssigneeAnswer, formatDevMmSelectedAssignee, formatDevMmSelectedKeys } from "./dev-mm-live-assignee-answer.ts";
 import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
 import { readDevMmLiveAssignees } from "./dev-mm-live-assignees.ts";
 
@@ -36,7 +36,7 @@ export async function answerDevMmThread(input: {
       ...input, message: input.rootMessage, classification, threadOperation: input.action,
     }) ?? clarify;
   }
-  if (input.action !== "STATUS" && input.action !== "DESCRIPTION" && input.action !== "COUNT" && input.action !== "LIST") return clarify;
+  if (input.action !== "STATUS" && input.action !== "DESCRIPTION" && input.action !== "COUNT" && input.action !== "LIST" && input.action !== "KEYS") return clarify;
   if ((input.action === "STATUS" || input.action === "DESCRIPTION") && !input.readTask) return clarify;
   const name = classification?.intent === "ASSIGNED_PERSON" ? classification.name : classification?.intent === "ASSIGNED_LOGIN" ? classification.login : "";
   const read = async () => await readDevMmLiveAssignees(input);
@@ -52,11 +52,14 @@ export async function answerDevMmThread(input: {
       devMmDialogueLoginDigest(candidate.connectionId, candidate.login) === input.selectedChoice!.loginDigest)
     : findDevMmLiveAssignee({ message: input.rootMessage, name, assignees: initial.assignees });
   if (!assignee) return clarify;
-  if (input.action === "COUNT" || input.action === "LIST") {
+  if (input.action === "COUNT" || input.action === "LIST" || input.action === "KEYS") {
     const current = await read();
     if (current.state === "DENIED") return { state: "DENIED" };
     if (current.state !== "OK" || JSON.stringify(current.assignees) !== JSON.stringify(initial.assignees))
       return { state: "ANSWER", text: "Данные задач изменились или недоступны. Попробуйте позже." };
+    if (input.action === "KEYS") {
+      return { state: "ANSWER", text: formatDevMmSelectedKeys(assignee) ?? "Не удалось определить номера задач. Попробуйте позже." };
+    }
     return { state: "ANSWER", text: formatDevMmSelectedAssignee(assignee, input.action) };
   }
   const keys = [...input.message.matchAll(/(?<![A-Z0-9_-])[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,15}(?![A-Z0-9_-])/giu)].map((match) => match[0]!.toUpperCase());
