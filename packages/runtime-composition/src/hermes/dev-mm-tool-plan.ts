@@ -149,12 +149,11 @@ function threadFormatReason(value: unknown, messages: readonly string[]): string
 function normalizeThreadModelPlan(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
-  for (const key of ["taskKey", "classification", "answer"]) {
-    if (result[key] === null) delete result[key];
-  }
-  if (result.action === "CHAT" && result.classification && typeof result.classification === "object" &&
+  if (result.taskKey === null) delete result.taskKey;
+  if (result.answer === null) delete result.answer;
+  if (result.classification === null || (result.action === "CHAT" && result.classification && typeof result.classification === "object" &&
     !Array.isArray(result.classification) && Object.keys(result.classification).length === 1 &&
-    (result.classification as Record<string, unknown>).intent === "GENERAL") delete result.classification;
+    (result.classification as Record<string, unknown>).intent === "GENERAL")) delete result.classification;
   return result;
 }
 
