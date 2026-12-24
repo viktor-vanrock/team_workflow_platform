@@ -381,7 +381,7 @@ describe("worker Hermes intent handling", () => {
 
   it("uses a delivered earlier person lookup when the person is absent from the thread root", async () => {
     const personLookup = "@awp-bot найди Ивашкина в Jira";
-    const classification = { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT" };
+    const classification = { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT" } as const;
     fixtures.message = "@awp-bot сколько задач на нём?";
     fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot привет" });
     fixtures.history.mockResolvedValue([
