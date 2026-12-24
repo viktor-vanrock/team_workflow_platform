@@ -162,6 +162,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("dev MM clarifica
         ]);
         const direct = { channelId: prompt.channelId, authorId, principalId, anchorPostId: prompt.promptPostId };
         expect(await store.registerDirectDelivery(lease, { ...direct, botPostId: prompt.promptPostId, sourcePostId: prompt.postId })).toBe(true);
+        expect(await store.directChannelForAuthor(lease, direct.authorId, direct.principalId)).toEqual(direct);
         expect(await store.acceptDirectPage(lease, direct, "j".repeat(26), ["h".repeat(26), "i".repeat(26)])).toBe(true);
         await expect(store.acceptDirectPage(lease, direct, "k".repeat(26), [])).rejects.toThrow("DEV_MM_DIRECT_CURSOR_CONFLICT");
         expect(await store.registerDirectDelivery(lease, { ...direct, botPostId: prompt.promptPostId, sourcePostId: prompt.postId })).toBe(true);

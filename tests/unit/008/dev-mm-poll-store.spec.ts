@@ -13,6 +13,23 @@ const env = {
 };
 
 describe("dev MM polling store guard", () => {
+  it("opens only the active private channel bound to the current principal", async () => {
+    const principalId = "11111111-1111-4111-8111-111111111111";
+    const authorId = "b".repeat(26);
+    const channelId = "a".repeat(26);
+    const anchorPostId = "c".repeat(26);
+    const lease = { owner: principalId, fence: "2", initialized: true, anchorPostId: null };
+    const query = vi.fn().mockResolvedValue([{ ok: 1 }]);
+    const source = { transaction: async (callback: (manager: { query: typeof query }) => Promise<unknown>) => await callback({ query }) };
+    const store = new DevMmPollStore(source as never, env);
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" } as never);
+    expect(await store.directChannelForAuthor(lease, authorId, principalId)).toBeNull();
+    query.mockClear().mockResolvedValueOnce([{ ok: 1 }]).mockResolvedValueOnce([{ channel_id: channelId, anchor_post_id: anchorPostId }]);
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId } as never);
+    expect(await store.directChannelForAuthor(lease, authorId, principalId)).toEqual({ authorId, principalId, channelId, anchorPostId });
+    expect(query.mock.calls[1]![0]).toContain("polling_state='ACTIVE'");
+    expect(query.mock.calls[1]![1]).toContain(principalId);
+  });
   it("fences direct cursor updates and refuses to read or accept for a changed principal", async () => {
     const principalId = "11111111-1111-4111-8111-111111111111";
     const channel = { channelId: "a".repeat(26), authorId: "b".repeat(26), principalId, anchorPostId: "c".repeat(26) };

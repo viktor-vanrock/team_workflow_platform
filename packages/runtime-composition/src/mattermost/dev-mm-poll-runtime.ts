@@ -143,7 +143,7 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
-  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] }) => {
+  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; dialogue?: DevMmDirectMessage[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] }) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -293,7 +293,7 @@ export async function createDevMmPollRuntime(input: {
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
     classify: plan,
-    planThread: async (rootMessage, message, history) => parseDevMmThreadPlan(await requestPlan({ rootMessage, message, ...(history.length ? { history } : {}), mode: "THREAD" }), [message, ...history]),
+    planThread: async (rootMessage, message, history, dialogue = []) => parseDevMmThreadPlan(await requestPlan({ rootMessage, message, ...(history.length ? { history } : {}), ...(dialogue.length ? { dialogue } : {}), mode: "THREAD" }), [message, ...history, ...dialogue.map((entry) => entry.message)]),
     planDirect: async (history) => {
       const messages = parseDevMmDirectMessages(history);
       return parseDevMmDirectPlan(await requestPlan({ mode: "DIRECT", messages }), messages);

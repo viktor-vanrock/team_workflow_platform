@@ -103,7 +103,7 @@ it("sends thread context through the same published policy and validates its act
   mocks.fetch.mockResolvedValue(Response.json({ action: "DESCRIPTION" }));
   await classifier();
   const loop = mocks.createLoop.mock.calls[0]![0] as {
-    planThread: (rootMessage: string, message: string, history: string[]) => Promise<unknown>;
+    planThread: (rootMessage: string, message: string, history: string[], dialogue?: { role: "USER" | "BOT"; message: string }[]) => Promise<unknown>;
   };
   expect(await loop.planThread("задачи Иванова", "а описание?", [])).toEqual({ action: "DESCRIPTION" });
   expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
@@ -112,6 +112,12 @@ it("sends thread context through the same published policy and validates its act
   mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", taskKey: "QA-2" }));
   expect(await loop.planThread("задачи Иванова", "какой статус?", ["расскажи про QA-2"]))
     .toEqual({ action: "STATUS", taskKey: "QA-2" });
+  mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", taskKey: "QA-2" }));
+  expect(await loop.planThread("задачи Иванова", "какой статус?", [], [{ role: "BOT", message: "QA-2" }]))
+    .toEqual({ action: "STATUS", taskKey: "QA-2" });
+  expect(mocks.fetch).toHaveBeenLastCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
+    body: JSON.stringify({ rootMessage: "задачи Иванова", message: "какой статус?", dialogue: [{ role: "BOT", message: "QA-2" }], mode: "THREAD" }),
+  }));
   mocks.fetch.mockResolvedValue(Response.json({ action: "STATUS", taskKey: "QA-99" }));
   await expect(loop.planThread("задачи Иванова", "какой статус?", ["расскажи про QA-2"])).rejects.toThrow();
   mocks.fetch.mockResolvedValue(Response.json({ action: "DELETE" }));

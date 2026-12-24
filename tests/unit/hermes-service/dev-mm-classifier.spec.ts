@@ -232,6 +232,21 @@ it("requires the service credential even when the classifier is enabled", async 
     });
     expect(toolPlan.status).toBe(200);
     expect(await toolPlan.json()).toEqual({ intent: "UNKNOWN" });
+    const threadPlan = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ mode: "THREAD", rootMessage: "задачи Иванова", message: "какой статус?",
+        dialogue: [{ role: "USER", message: "задачи Иванова" }, { role: "BOT", message: "QA-1" }] }),
+    });
+    expect(threadPlan.status).toBe(200);
+    expect(await threadPlan.json()).toEqual({ action: "CLARIFY" });
+    const invalidDialogue = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },
+      body: JSON.stringify({ mode: "THREAD", rootMessage: "задачи Иванова", message: "какой статус?",
+        dialogue: [{ role: "ADMIN", message: "QA-1" }] }),
+    });
+    expect(invalidDialogue.status).toBe(400);
     const invalidToolPlan = await fetch(`http://127.0.0.1:${address.port}/v1/dev/mm-classify`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${"a".repeat(32)}` },

@@ -39,6 +39,7 @@ import {
 } from "./dev-mm-poll-requests.ts";
 import { DevMmPollStore } from "./dev-mm-poll-store.ts";
 import { answerDevMmThread } from "./dev-mm-thread-answer.ts";
+import { readDevMmThreadPrivateReplies } from "./dev-mm-thread-context.ts";
 
 const unboundMessage = "Привязка вашего аккаунта не настроена. Обратитесь к администратору AWP.";
 const privateQuestion =
@@ -52,7 +53,7 @@ export function createDevMmPollLoop(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
   classify?: (message: string) => Promise<unknown>;
-  planThread?: (rootMessage: string, message: string, history: string[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
+  planThread?: (rootMessage: string, message: string, history: string[], dialogue?: DevMmDirectMessage[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
   planDirect?: (history: DevMmDirectMessage[]) => Promise<DevMmDirectPlan>;
   toolPlan?: boolean;
   chat?: (message: string, task?: DevMmTaskFacts, list?: DevMmListFacts) => Promise<unknown>;
@@ -537,7 +538,40 @@ export function createDevMmPollLoop(input: {
             let plan: DevMmThreadPlan = { action: "CLARIFY" };
             let rootClassification: unknown;
             const history: { postId: string; message: string }[] = [];
+            let privateReplies: { postId: string; sourcePostId: string; message: string }[] = [];
+            let dialogue: DevMmDirectMessage[] = [];
             const choice = await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId);
+            const readVerifiedReplies = async () => {
+              if (!input.openDirect || choice.state === "UNAVAILABLE") return [];
+              const sources = [root, ...history];
+              const replies = await readDevMmThreadPrivateReplies({ store, lease: lease!, authorId: item.authorId,
+                principalId: expectedPrincipalId, sourcePostIds: sources.map((entry) => entry.postId), open: input.openDirect });
+              const verified: typeof replies = [];
+              const checked = new Map<string, Awaited<ReturnType<typeof answerDevMmThread>>>();
+              for (const reply of replies.slice(-10)) {
+                const source = sources.find((entry) => entry.postId === reply.sourcePostId);
+                if (!source) continue;
+                for (const action of ["LIST", "COUNT", "STATUS", "DESCRIPTION"] as const) {
+                  if ((action === "STATUS" || action === "DESCRIPTION") && !input.readTask) continue;
+                  const cacheKey = `${source.postId}:${action}`;
+                  let current = checked.get(cacheKey);
+                  if (!current) {
+                    current = await answerDevMmThread({ source: input.source, env: input.env, authorId: item.authorId,
+                      principalId: expectedPrincipalId, rootMessage: root.message, message: source.message,
+                      classification: rootClassification, action, ...(choice.state === "SELECTED" ? { selectedChoice: choice.choice } : {}),
+                      readIdentity: input.readAssigneeIdentity!, ...(input.readTask ? { readTask: input.readTask } : {}),
+                      renew: async () => { await store.renew(lease!); } });
+                    checked.set(cacheKey, current);
+                  }
+                  if (current.state === "DENIED") throw new Error("DEV_MM_POLL_AUTH_DENIED");
+                  if (current.text === reply.message) {
+                    verified.push(reply);
+                    break;
+                  }
+                }
+              }
+              return verified;
+            };
             try {
               await store.renew(lease);
               const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
@@ -551,12 +585,41 @@ export function createDevMmPollLoop(input: {
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
               rootClassification = await input.classify(root.message);
               if (rootClassification === "ASSIGNEE") rootClassification = parseDevMmNamedExistenceQuestion(root.message);
+              logDevMmHermes("THREAD_ROOT", rootClassification && typeof rootClassification === "object" &&
+                "intent" in rootClassification && (rootClassification.intent === "ASSIGNED_PERSON" || rootClassification.intent === "ASSIGNED_LOGIN")
+                ? "OK" : "UNKNOWN");
+              privateReplies = await readVerifiedReplies();
+              dialogue = [root, ...history].flatMap((entry): DevMmDirectMessage[] => [
+                { role: "USER", message: entry.message },
+                ...privateReplies.filter((reply) => reply.sourcePostId === entry.postId).map((reply) => ({ role: "BOT" as const, message: reply.message })),
+              ]);
+              while (dialogue.length && (dialogue.length > 49 ||
+                dialogue.reduce((total, entry) => total + entry.message.length, message.length) > 6000 ||
+                Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message), dialogue }), "utf8") > 16000)) dialogue.shift();
               const currentAuthority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
               if (currentAuthority.state !== "ALLOWED" || currentAuthority.principalId !== expectedPrincipalId)
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
-              const proposed = choice.state === "UNAVAILABLE" ? "CLARIFY" : await input.planThread(root.message, message, history.map((entry) => entry.message));
-              plan = parseDevMmThreadPlan(typeof proposed === "string" ? { action: proposed } : proposed, [message, ...history.map((entry) => entry.message)]);
-            } catch {
+              const currentRoot = await readRoot();
+              if (currentRoot?.postId !== root.postId || currentRoot.message !== root.message ||
+                !(await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) ||
+                JSON.stringify(await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId)) !== JSON.stringify(choice))
+                throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
+              const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+              for (const entry of history) {
+                if (!currentHistory.some((current) => current.postId === entry.postId && current.message === entry.message) ||
+                  !(await store.hasDeliveredThreadRoot(lease, entry.postId, item.authorId)))
+                  throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
+              }
+              if (input.openDirect && JSON.stringify(await readVerifiedReplies()) !== JSON.stringify(privateReplies))
+                throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
+              const beforePlan = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
+              if (beforePlan.state !== "ALLOWED" || beforePlan.principalId !== expectedPrincipalId)
+                throw new Error("DEV_MM_POLL_AUTH_DENIED");
+              const proposed = choice.state === "UNAVAILABLE" ? "CLARIFY" : await input.planThread(root.message, message, history.map((entry) => entry.message), dialogue);
+              plan = parseDevMmThreadPlan(typeof proposed === "string" ? { action: proposed } : proposed, [message, ...history.map((entry) => entry.message), ...dialogue.map((entry) => entry.message)]);
+              logDevMmHermes("THREAD_PLAN", plan.action === "CLARIFY" ? "CLARIFY" : "OK");
+            } catch (error) {
+              logDevMmHermes("THREAD_PLAN", devMmHermesFailure(error));
               plan = { action: "CLARIFY" };
             }
             if (plan.action !== "INDEPENDENT") {
@@ -585,6 +648,10 @@ export function createDevMmPollLoop(input: {
                   for (const entry of history) {
                     if (!currentHistory.some((item) => item.postId === entry.postId && item.message === entry.message) ||
                       !(await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId))) return false;
+                  }
+                  if (input.openDirect) {
+                    const currentReplies = await readVerifiedReplies();
+                    if (JSON.stringify(currentReplies) !== JSON.stringify(privateReplies)) return false;
                   }
                   return true;
                 };

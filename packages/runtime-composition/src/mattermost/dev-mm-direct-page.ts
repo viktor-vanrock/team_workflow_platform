@@ -110,3 +110,23 @@ export async function readDevMmDirectHistory(input: {
   }
   return found ? history.reverse() : null;
 }
+
+export async function readDevMmDirectBotPosts(input: {
+  channelId: string;
+  authorId: string;
+  fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<{ postId: string; message: string }[]> {
+  if (!identifier.test(input.channelId) || !identifier.test(input.authorId) || input.authorId === devMattermostBotUserId)
+    throw new Error("DEV_MM_DIRECT_INPUT_INVALID");
+  const seen = new Set<string>();
+  const result: { postId: string; message: string }[] = [];
+  const posts = parsePage(await input.fetchPage(0, pageSize), input.channelId, input.authorId);
+  for (const post of posts) {
+    if (seen.has(post.id)) throw new Error("DEV_MM_DIRECT_PAGE_INVALID");
+    seen.add(post.id);
+    if (post.authorId === devMattermostBotUserId && post.type === "" && !post.deleted && !post.edited &&
+      post.message.trim() && post.message.length <= 2000)
+      result.push({ postId: post.id, message: post.message });
+  }
+  return result.reverse();
+}

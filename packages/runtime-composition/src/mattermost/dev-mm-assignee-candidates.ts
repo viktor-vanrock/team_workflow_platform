@@ -109,6 +109,7 @@ export function suggestDevMmAssigneeCandidates(
 
 function matchesDevMmNameWord(word: string, requested: string): boolean {
   if (word === requested) return true;
+  if (requested.length >= 3 && word.startsWith(requested)) return true;
   if (!/^[а-яё]{3,}$/u.test(word)) return false;
   if (/[ая]$/u.test(word)) {
     const stem = word.slice(0, -1);

@@ -31,12 +31,13 @@ export function logDevMmPollLoop(state: DevMmPollLoopState, code: DevMmPollLoopC
 }
 
 export function logDevMmHermes(
-  stage: "CLASSIFIER" | "CHAT",
+  stage: "CLASSIFIER" | "CHAT" | "THREAD_ROOT" | "THREAD_PLAN",
   code:
     | "DISABLED"
     | "GENERAL"
     | "UNKNOWN"
     | "OTHER_INTENT"
+    | "CLARIFY"
     | "OK"
     | "TIMEOUT"
     | "POLICY_MISSING"

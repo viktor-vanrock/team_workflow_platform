@@ -56,6 +56,18 @@ it("accepts a task key only if it literally appears in the current or earlier us
   expect(() => parseDevMmThreadPlan({ action: "STATUS", taskKey: "QA-1" }, ["Покажи X-QA-1"])).toThrow();
 });
 
+it("uses confirmed role-labelled bot replies as task-key context without accepting invented keys", async () => {
+  const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой статус?", dialogue: [
+    { role: "USER" as const, message: "Какие задачи у Иванова?" },
+    { role: "BOT" as const, message: "Иванов: QA-1" },
+  ] };
+  const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
+  expect(model.mock.calls[0]?.[1]).toEqual(request);
+  expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-9" }))).toEqual({ action: "CLARIFY" });
+  await expect(planDevMmThread({ ...request, dialogue: [{ role: "ADMIN" as never, message: "x" }] }, model)).rejects.toThrow();
+});
+
 it.each([
   [{ tool: "chat" }, { intent: "GENERAL" }],
   [

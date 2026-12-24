@@ -45,6 +45,17 @@ it("requires every requested name component and clarifies ambiguous matches", ()
   expect(formatDevMmLiveAssigneeAnswer({ ...input, message: "Задачи Александр Сергеевич", name: "Александр Владимирович", assignees: [person] })).toEqual({ state: "INVALID" });
 });
 
+it("matches name prefixes and clarifies when several people match", () => {
+  const person = { ...assignee, displayName: "Ивашкин Александр Владимирович" };
+  const other = { ...person, login: "other", displayName: "Ивашкин Пётр Сергеевич", tasks: [{ ...task, binding_id: "second" }] };
+  const partial = { ...input, message: "Какие задачи у Ивашки?", name: "Ивашки" };
+  expect(formatDevMmLiveAssigneeAnswer({ ...partial, assignees: [person] })).toMatchObject({ state: "ANSWER" });
+  expect(formatDevMmLiveAssigneeAnswer({ ...partial, assignees: [person, other] })).toMatchObject({
+    state: "OPTIONS", candidates: [{ login: "ivashkin" }, { login: "other" }],
+  });
+  expect(formatDevMmLiveAssigneeAnswer({ ...partial, name: "Ив", message: "Задачи у Ив", assignees: [person] })).toMatchObject({ state: "NOT_FOUND" });
+});
+
 it("limits the list and strips formatting characters from task titles", () => {
   expect(formatDevMmLiveAssigneeAnswer({
     ...input, operation: "LIST", assignees: [{ ...assignee, tasks: Array.from({ length: 11 }, () => ({ ...task, title: "@all *тест*" })) }],

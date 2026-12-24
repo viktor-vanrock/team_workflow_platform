@@ -55,6 +55,24 @@ export class DevMmPollStore {
     if (!devMmPollingEnabled(this.env)) throw new Error("DEV_MM_POLL_STORE_DENIED");
   }
 
+  async directChannelForAuthor(lease: DevMmPollLease, authorId: string, principalId: string): Promise<DevMmDirectChannel | null> {
+    if (!mmId.test(authorId) || !uuid.test(principalId)) throw new Error("DEV_MM_DIRECT_INPUT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollReadAuthority(manager, this.env, authorId);
+      if (authority.state !== "ALLOWED" || authority.principalId !== principalId) return null;
+      const rows = await manager.query(
+        `SELECT channel_id,anchor_post_id FROM dev_mm_direct_channels
+         WHERE workspace_id=$1 AND project_id=$2 AND author_mm_user_id=$3 AND principal_id=$4
+           AND polling_state='ACTIVE' FOR SHARE`,
+        [devQaWorkspaceId, devQaProjectId, authorId, principalId],
+      ) as { channel_id: string; anchor_post_id: string }[];
+      const row = rows[0];
+      return rows.length === 1 && row && mmId.test(row.channel_id) && mmId.test(row.anchor_post_id)
+        ? { authorId, principalId, channelId: row.channel_id, anchorPostId: row.anchor_post_id } : null;
+    });
+  }
+
   private async assertLease(manager: EntityManager, lease: DevMmPollLease): Promise<void> {
     this.assertEnabled();
     const rows = (await manager.query(
