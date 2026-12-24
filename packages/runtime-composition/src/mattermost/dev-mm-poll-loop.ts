@@ -28,7 +28,7 @@ import {
   logDevMmPollLoop,
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
-import { readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
+import { readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
 import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
@@ -183,6 +183,13 @@ export function createDevMmPollLoop(input: {
         }
         const message = await readDevMmPollInput({ ...item, fetchPage });
         if (message === null) {
+          await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
+          logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
+          return;
+        }
+        const readDeliveryRoot = async () => await readDevMmPollDeliveryRoot({ ...item, message, fetchPage });
+        const deliveryRoot = await readDeliveryRoot();
+        if (!deliveryRoot) {
           await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
           return;
@@ -678,6 +685,8 @@ export function createDevMmPollLoop(input: {
                 lease,
                 authorization: input.authorization,
                 postId: item.postId,
+                threadRootId: deliveryRoot,
+                beforeThreadSend: async () => await readDeliveryRoot() === deliveryRoot,
                 text: chatAnswer,
                 post: input.post,
                 clock,
@@ -687,6 +696,8 @@ export function createDevMmPollLoop(input: {
                 lease,
                 authorization: input.authorization,
                 postId: item.postId,
+                threadRootId: deliveryRoot,
+                beforeThreadSend: async () => await readDeliveryRoot() === deliveryRoot,
                 authorId: item.authorId,
                 text:
                   answer.state !== "UNBOUND"
@@ -707,7 +718,8 @@ export function createDevMmPollLoop(input: {
                 ...(answer.state === "ANSWER" && expectedPrincipalId && input.openDirect && input.planDirect &&
                   input.readAssigneeIdentity && input.toolPlan && input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true"
                   ? { directContextPrincipalId: expectedPrincipalId } : {}),
-                ...(beforePrivateSend ? { beforePrivateSend } : {}),
+                beforePrivateSend: async () => await readDeliveryRoot() === deliveryRoot &&
+                  (!beforePrivateSend || await beforePrivateSend()),
                 ...(clarification
                   ? {
                       clarification,

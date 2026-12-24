@@ -5,6 +5,7 @@ import {
   devMattermostChannelId,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
+  readDevMmPollDeliveryRoot,
   readDevMmPollInput,
   readDevMmPollPage,
   readDevMmPollThreadHistory,
@@ -31,6 +32,18 @@ const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: anc
 const store = () => ({ initialize: vi.fn(), accept: vi.fn(), stopMissingAnchor: vi.fn() });
 
 describe("dev MM channel polling page", () => {
+  it("finds the original thread root without trusting changed or foreign messages", async () => {
+    const replyId = "r".repeat(26);
+    const message = "@awp-bot какой номер?";
+    const reply = { ...post(replyId, message), root_id: anchor };
+    const read = async (entry: typeof reply) => await readDevMmPollDeliveryRoot({ postId: replyId, authorId: author, message, fetchPage: async () => page([entry]) });
+    expect(await read(reply)).toBe(anchor);
+    expect(await read({ ...reply, root_id: "" })).toBe(replyId);
+    expect(await read({ ...reply, root_id: replyId })).toBeNull();
+    expect(await read({ ...reply, user_id: "x".repeat(26) })).toBeNull();
+    expect(await read({ ...reply, message: "изменено" })).toBeNull();
+    expect(await read({ ...reply, delete_at: 1 })).toBeNull();
+  });
   it("only restores an unedited public source belonging to the same author", async () => {
     const source = { ...post(anchor, "@awp-bot задачи Иванова"), root_id: "", edit_at: 0 };
     const read = async (entry: typeof source) => await readDevMmPollVerifiedSource({ postId: anchor, authorId: author, fetchPage: async () => page([entry]) });

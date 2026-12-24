@@ -77,6 +77,29 @@ export async function readDevMmPollInput(input: {
   return null;
 }
 
+export async function readDevMmPollDeliveryRoot(input: {
+  readonly postId: string;
+  readonly authorId: string;
+  readonly message: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<string | null> {
+  if (!identifier.test(input.postId) || !identifier.test(input.authorId))
+    throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  for (let pageNumber = 0; pageNumber < maximumPages; pageNumber += 1) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    const post = posts.find((candidate) => candidate.id === input.postId) as (Post & { root_id?: unknown }) | undefined;
+    if (post) {
+      if (post.user_id !== input.authorId || post.user_id === devMattermostBotUserId || post.delete_at !== 0 ||
+        post.type !== "" || post.message !== input.message || !mention.test(post.message) ||
+        typeof post.root_id !== "string" || (post.root_id !== "" &&
+          (!identifier.test(post.root_id) || post.root_id === post.id))) return null;
+      return post.root_id || post.id;
+    }
+    if (posts.length < pageSize) break;
+  }
+  return null;
+}
+
 export async function readDevMmPollVerifiedSource(input: {
   readonly postId: string;
   readonly authorId: string;

@@ -8,6 +8,11 @@ import { devMmPollRetryAfter } from "./dev-mm-poll-http.ts";
 import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import type { DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 
+function logDeliveryHttpFailure(stage: "DIRECT" | "DM" | "THREAD", status: number): void {
+  if (Number.isInteger(status) && status >= 400 && status <= 599)
+    console.log(`DEV_MM_DELIVERY stage=${stage} httpStatus=${status}`);
+}
+
 export type DevMmPollDeliveryResult = Readonly<{
   code: "DELIVERED" | "RATE_LIMITED" | "HTTP_ERROR" | "TIMEOUT" | "OTHER" | "AMBIGUOUS";
   httpStatus: number;
@@ -144,11 +149,13 @@ export async function deliverDevMmPublic(input: {
   readonly lease: DevMmPollLease;
   readonly authorization: DevMmPollAuthorization;
   readonly postId: string;
+  readonly threadRootId?: string;
   readonly text: string;
+  readonly beforeThreadSend?: () => Promise<boolean>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
-  const gate = input.authorization.publicDelivery(input.postId, input.text);
+  const gate = input.authorization.publicDelivery(input.postId, input.text, input.threadRootId);
   await input.store.renew(input.lease);
   if (!(await input.store.reservePublic(input.lease, input.postId))) {
     gate.close();
@@ -159,7 +166,8 @@ export async function deliverDevMmPublic(input: {
   let retryAfterMs = 0;
   try {
     await input.store.renew(input.lease);
-    const body = { channel_id: devMattermostChannelId, root_id: input.postId, message: input.text };
+    if (input.beforeThreadSend && !(await input.beforeThreadSend())) throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
+    const body = { channel_id: devMattermostChannelId, root_id: input.threadRootId ?? input.postId, message: input.text };
     gate.claim("POST", "/api/v4/posts", body);
     const response = await input.post("/api/v4/posts", body);
     status = response.status;
@@ -169,7 +177,10 @@ export async function deliverDevMmPublic(input: {
         (input.clock ?? Date.now)(),
       );
     await response.body?.cancel();
-    if (!response.ok) throw new Error("DEV_MM_POLL_POST_FAILED");
+    if (!response.ok) {
+      logDeliveryHttpFailure("THREAD", status);
+      throw new Error("DEV_MM_POLL_POST_FAILED");
+    }
     await input.store.recordThread(input.lease, input.postId, "SENT");
     await input.store.finish(input.lease, input.postId, "DELIVERED");
     return { code: "DELIVERED", httpStatus: status, retryAfterMs: 0 };
@@ -206,6 +217,7 @@ export async function deliverDevMmPoll(input: {
   readonly lease: DevMmPollLease;
   readonly authorization: DevMmPollAuthorization;
   readonly postId: string;
+  readonly threadRootId?: string;
   readonly authorId: string;
   readonly text: string | (() => Promise<string>);
   readonly bound: boolean;
@@ -213,6 +225,7 @@ export async function deliverDevMmPoll(input: {
   readonly clarification?: { readonly id: string; readonly principalId: string };
   readonly beforeClarificationSend?: () => Promise<boolean>;
   readonly beforePrivateSend?: () => Promise<boolean>;
+  readonly beforeThreadSend?: () => Promise<boolean>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -223,7 +236,7 @@ export async function deliverDevMmPoll(input: {
   ): DevMmPollDeliveryResult => ({ code, httpStatus, retryAfterMs });
   let gate =
     typeof input.text === "string"
-      ? input.authorization.delivery(input.postId, input.authorId, input.text)
+      ? input.authorization.delivery(input.postId, input.authorId, input.text, input.threadRootId)
       : undefined;
   await input.store.renew(input.lease);
   if (!(await input.store.reserveDm(input.lease, input.postId, input.bound))) {
@@ -235,14 +248,15 @@ export async function deliverDevMmPoll(input: {
   let retry = 0;
   try {
     const text = typeof input.text === "string" ? input.text : await input.text();
-    gate ??= input.authorization.delivery(input.postId, input.authorId, text);
-    const send = async (path: string, body: unknown): Promise<Response | null> => {
+    gate ??= input.authorization.delivery(input.postId, input.authorId, text, input.threadRootId);
+    const send = async (stage: "DIRECT" | "DM" | "THREAD", path: string, body: unknown): Promise<Response | null> => {
       await input.store.renew(input.lease);
       gate!.claim("POST", path, body);
       status = 0;
       const response = await input.post(path, body);
       status = response.status;
       if (!response.ok) {
+        logDeliveryHttpFailure(stage, status);
         if (status === 429)
           retry = devMmPollRetryAfter(
             response.headers.get("retry-after"),
@@ -253,7 +267,7 @@ export async function deliverDevMmPoll(input: {
       }
       return response;
     };
-    const direct = await send("/api/v4/channels/direct", [devMattermostBotUserId, input.authorId]);
+    const direct = await send("DIRECT", "/api/v4/channels/direct", [devMattermostBotUserId, input.authorId]);
     if (!direct) throw new Error("DEV_MM_POLL_POST_FAILED");
     const channel: unknown = await direct.json();
     gate.acceptDirectChannel(channel);
@@ -264,7 +278,7 @@ export async function deliverDevMmPoll(input: {
       throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
     if (input.beforePrivateSend && !(await input.beforePrivateSend()))
       throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
-    const dm = await send("/api/v4/posts", {
+    const dm = await send("DM", "/api/v4/posts", {
       channel_id: (channel as { id: string }).id,
       message: text,
     });
@@ -319,9 +333,10 @@ export async function deliverDevMmPoll(input: {
     gate.confirmDm();
     if (!(await input.store.reserveThread(input.lease, input.postId)))
       throw new Error("DEV_MM_POLL_STATE_CONFLICT");
-    const thread = await send("/api/v4/posts", {
+    if (input.beforeThreadSend && !(await input.beforeThreadSend())) throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
+    const thread = await send("THREAD", "/api/v4/posts", {
       channel_id: devMattermostChannelId,
-      root_id: input.postId,
+      root_id: input.threadRootId ?? input.postId,
       message: devMmPollThreadMessage,
     });
     if (!thread) throw new Error("DEV_MM_POLL_POST_FAILED");

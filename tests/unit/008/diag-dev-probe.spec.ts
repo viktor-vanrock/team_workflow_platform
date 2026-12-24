@@ -15,7 +15,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/hermes-demo ;;
   *"get pod hermes-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod hermes-demo -o jsonpath={.spec.containers"*) echo hermes ;;
-  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
+  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -27,6 +27,7 @@ esac
     expect(output).toContain(
       "DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0",
     );
+    expect(output).toContain("DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0");
     expect(output).not.toContain("private-data");
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -43,7 +44,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers"*) echo worker ;;
-  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
+  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=THREAD_ROOT code=OK'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY'; echo 'DEV_MM_DELIVERY stage=THREAD httpStatus=400'; echo 'DEV_MM_DELIVERY stage=DM httpStatus=400 secret=private-data'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -53,6 +54,9 @@ esac
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
     expect(output).toContain("DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN");
+    expect(output).toContain("DEV_MM_HERMES stage=THREAD_ROOT code=OK");
+    expect(output).toContain("DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY");
+    expect(output).toContain("DEV_MM_DELIVERY stage=THREAD httpStatus=400");
     expect(output).not.toContain("private-data");
   } finally {
     rmSync(directory, { recursive: true, force: true });

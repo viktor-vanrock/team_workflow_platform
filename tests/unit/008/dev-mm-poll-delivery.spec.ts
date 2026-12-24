@@ -102,6 +102,43 @@ describe("dev polling at-most-once delivery", () => {
     expect(store.finish).toHaveBeenCalledWith(lease, postId, "DELIVERED");
   });
 
+  it("posts a notification to the original root when the input is a thread reply", async () => {
+    const { input, store } = fixture();
+    const rootId = "d".repeat(26);
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockImplementationOnce(async (_path, body: { root_id: string }) =>
+        new Response(null, { status: body.root_id === rootId ? 201 : 400 }));
+    expect(await deliverDevMmPoll({ ...input, post, threadRootId: rootId, beforeThreadSend: async () => true }))
+      .toMatchObject({ code: "DELIVERED" });
+    expect(post.mock.calls[2]![1]).toMatchObject({ root_id: rootId });
+    expect(store.finish).toHaveBeenCalledWith(lease, postId, "DELIVERED");
+  });
+
+  it("logs only the failed delivery stage and HTTP status", async () => {
+    const { input } = fixture();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+        .mockResolvedValueOnce(new Response(null, { status: 201 }))
+        .mockResolvedValueOnce(new Response("private response", { status: 400 }));
+      expect(await deliverDevMmPoll({ ...input, post })).toMatchObject({ code: "HTTP_ERROR", httpStatus: 400 });
+      expect(log).toHaveBeenCalledWith("DEV_MM_DELIVERY stage=THREAD httpStatus=400");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("does not post a thread notification if the source changed", async () => {
+    const { input, store } = fixture();
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    expect(await deliverDevMmPoll({ ...input, post, threadRootId: "d".repeat(26), beforeThreadSend: async () => false }))
+      .toMatchObject({ code: "OTHER" });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
+  });
+
   it.each([0, 1, 2])("does not resend after a timeout at POST %s", async (timeoutIndex) => {
     const { input, store } = fixture();
     const post = vi.fn(async () => {
@@ -391,3 +428,14 @@ it.each(["success", "timeout", "rate"])(
     expect(store.reserveDm).not.toHaveBeenCalled();
   },
 );
+
+it("sends public replies to the verified thread root", async () => {
+  const { input, store } = fixture();
+  const threadRootId = "d".repeat(26);
+  const publicDelivery = vi.fn(() => ({ claim: vi.fn(), close: vi.fn() }));
+  const post = vi.fn(async () => new Response(null, { status: 201 }));
+  await deliverDevMmPublic({ ...input, store: { ...store, reservePublic: vi.fn(async () => true) },
+    authorization: { publicDelivery } as never, threadRootId, beforeThreadSend: async () => true, post });
+  expect(publicDelivery).toHaveBeenCalledWith(postId, "answer", threadRootId);
+  expect(post).toHaveBeenCalledWith("/api/v4/posts", expect.objectContaining({ root_id: threadRootId }));
+});

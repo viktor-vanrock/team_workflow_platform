@@ -215,11 +215,12 @@ export class DevMmPollAuthorization {
     };
   }
 
-  delivery(postId: string, authorId: string, text: string): DevMmPollDeliveryAuthorization {
+  delivery(postId: string, authorId: string, text: string, threadRootId = postId): DevMmPollDeliveryAuthorization {
     if (
       this.#closed ||
       !devMmPollingEnabled(this.env) ||
       !identifier.test(postId) ||
+      !identifier.test(threadRootId) ||
       !identifier.test(authorId) ||
       authorId === devMattermostBotUserId ||
       !text ||
@@ -228,18 +229,19 @@ export class DevMmPollAuthorization {
       throw new Error("DEV_MM_POLL_AUTH_DENIED");
     return new DevMmPollDeliveryAuthorization(
       () => !this.#closed && devMmPollingEnabled(this.env),
-      postId,
+      threadRootId,
       authorId,
       text,
     );
   }
 
-  publicDelivery(postId: string, text: string) {
+  publicDelivery(postId: string, text: string, threadRootId = postId) {
     if (
       this.#closed ||
       !devMmPollingEnabled(this.env) ||
       this.env.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true" ||
       !identifier.test(postId) ||
+      !identifier.test(threadRootId) ||
       !text ||
       text.length > 4096
     )
@@ -263,7 +265,7 @@ export class DevMmPollAuthorization {
         if (
           Object.keys(post).sort().join(",") !== "channel_id,message,root_id" ||
           post.channel_id !== devMattermostChannelId ||
-          post.root_id !== postId ||
+          post.root_id !== threadRootId ||
           post.message !== text
         )
           throw new Error("DEV_MM_POLL_AUTH_DENIED");
@@ -287,7 +289,7 @@ class DevMmPollDeliveryAuthorization {
   #channel: string | undefined;
   constructor(
     private readonly enabled: () => boolean,
-    private readonly postId: string,
+    private readonly threadRootId: string,
     private readonly authorId: string,
     private readonly text: string,
   ) {}
@@ -321,7 +323,7 @@ class DevMmPollDeliveryAuthorization {
       this.#phase === "THREAD" &&
       Object.keys(post).sort().join(",") === "channel_id,message,root_id" &&
       post.channel_id === devMattermostChannelId &&
-      post.root_id === this.postId &&
+      post.root_id === this.threadRootId &&
       post.message === devMmPollThreadMessage
     ) {
       this.#phase = "THREAD_IN_FLIGHT";

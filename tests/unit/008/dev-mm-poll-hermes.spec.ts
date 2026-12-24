@@ -56,6 +56,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.t
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts", () => ({
   readDevMmPollInput: async () => fixtures.message,
+  readDevMmPollDeliveryRoot: async () => "root",
   readDevMmPollPage: async () => "ACCEPTED",
   readDevMmPollThreadRoot: fixtures.root,
   readDevMmPollThreadHistory: fixtures.history,

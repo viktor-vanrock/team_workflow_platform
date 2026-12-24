@@ -94,6 +94,24 @@ it("allows a single exact public reply only with chat enabled", () => {
   expect(() => delivery.claim("POST", "/api/v4/posts", body)).toThrow();
 });
 
+it("authorizes only the specified original root for a reply in a thread", () => {
+  const author = "a".repeat(26);
+  const post = "b".repeat(26);
+  const channel = "c".repeat(26);
+  const root = "d".repeat(26);
+  const gate = new DevMmPollAuthorization({ ...env, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, "worker", mapping);
+  const publicReply = gate.publicDelivery(post, "answer", root);
+  expect(() => publicReply.claim("POST", "/api/v4/posts", { channel_id: devMattermostChannelId, root_id: post, message: "answer" })).toThrow();
+  publicReply.claim("POST", "/api/v4/posts", { channel_id: devMattermostChannelId, root_id: root, message: "answer" });
+  const delivery = gate.delivery(post, author, "answer", root);
+  delivery.claim("POST", "/api/v4/channels/direct", [devMattermostBotUserId, author]);
+  delivery.acceptDirectChannel({ id: channel, type: "D", name: [devMattermostBotUserId, author].sort().join("__") });
+  delivery.claim("POST", "/api/v4/posts", { channel_id: channel, message: "answer" });
+  delivery.confirmDm();
+  expect(() => delivery.claim("POST", "/api/v4/posts", { channel_id: devMattermostChannelId, root_id: post, message: devMmPollThreadMessage })).toThrow();
+  delivery.claim("POST", "/api/v4/posts", { channel_id: devMattermostChannelId, root_id: root, message: devMmPollThreadMessage });
+});
+
 it("permits clarification reads only in the verified direct channel", () => {
   const authorization = new DevMmPollAuthorization(env, "worker", mapping);
   const author = "a".repeat(26);
