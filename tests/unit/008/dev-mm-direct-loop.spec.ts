@@ -93,6 +93,23 @@ it("reuses the model plan while rechecking the answer", async () => {
   expect(answerDevMmDirect).toHaveBeenCalledTimes(2);
 });
 
+it("logs direct processing stages without messages", async () => {
+  const { input } = fixture();
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    input.planDirect.mockResolvedValue({ action: "KEYS", sourceIndex: 0 });
+    vi.mocked(answerDevMmDirect).mockImplementation(async (args) => {
+      await args.planDirect([{ role: "USER", message: "личный текст" }]);
+      return { state: "ANSWER", text: "QA-1" };
+    });
+    await processDevMmDirect(input);
+    expect(log).toHaveBeenCalledWith("DEV_MM_CONTEXT stage=DIRECT code=PICKED");
+    expect(log).toHaveBeenCalledWith("DEV_MM_CONTEXT stage=DIRECT_PLAN code=KEYS");
+    expect(log).toHaveBeenCalledWith("DEV_MM_CONTEXT stage=DIRECT_DELIVERY code=DELIVERED");
+    expect(log.mock.calls.flat().join(" ")).not.toContain("личный текст");
+  } finally { log.mockRestore(); }
+});
+
 it("does not retry a failed model plan during the final check", async () => {
   const { input } = fixture();
   input.planDirect.mockRejectedValue(new Error("unavailable"));

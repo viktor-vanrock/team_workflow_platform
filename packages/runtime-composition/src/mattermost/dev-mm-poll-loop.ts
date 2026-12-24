@@ -214,7 +214,9 @@ export function createDevMmPollLoop(input: {
             expectedPrincipalId = authority.principalId;
             const readRoot = async () => await readDevMmPollThreadRoot({ postId: item.postId, authorId: item.authorId, message, fetchPage });
             const root = await readRoot();
-            if (root && await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) {
+            const rootDelivered = root ? await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId) : false;
+            console.log(`DEV_MM_CONTEXT stage=PUBLIC_ROOT code=${!root ? (deliveryRoot === item.postId ? "NO_THREAD" : "ROOT_UNAVAILABLE") : rootDelivered ? "READY" : "NOT_DELIVERED"}`);
+            if (root && rootDelivered) {
               const choice = await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId);
               const history: { postId: string; message: string }[] = [];
               const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });

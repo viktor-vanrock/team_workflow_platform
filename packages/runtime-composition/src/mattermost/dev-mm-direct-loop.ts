@@ -26,6 +26,7 @@ export async function processDevMmDirect(input: {
   post: (path: string, body: unknown) => Promise<Response>;
   clock?: () => number;
 }): Promise<number> {
+  console.log("DEV_MM_CONTEXT stage=DIRECT code=PICKED");
   const reader = await input.open(input.item);
   try {
     const readContext = async () => {
@@ -66,26 +67,34 @@ export async function processDevMmDirect(input: {
     };
     const context = await readContext();
     if (!context) {
+      console.log("DEV_MM_CONTEXT stage=DIRECT code=CONTEXT_UNAVAILABLE");
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");
       return 0;
     }
     const current = context.at(-1)!;
     const clarification = await input.store.directClarificationState(input.lease, input.item, current.rootId);
     if (clarification === "WAIT") {
+      console.log("DEV_MM_CONTEXT stage=DIRECT code=WAIT");
       await input.store.deferDirect(input.lease, input.item);
       return 0;
     }
     if (clarification === "CONSUMED") {
+      console.log("DEV_MM_CONTEXT stage=DIRECT code=CONSUMED");
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");
       return 0;
     }
     let planned: Promise<DevMmDirectPlan> | undefined;
     const answerInput = { ...input, context, planDirect: async (messages: DevMmDirectMessage[]) => {
-      planned ??= Promise.resolve().then(async () => await input.planDirect(messages));
+      planned ??= Promise.resolve().then(async () => {
+        const plan = await input.planDirect(messages);
+        console.log(`DEV_MM_CONTEXT stage=DIRECT_PLAN code=${plan.action}`);
+        return plan;
+      });
       return await planned;
     } };
     const answer = await answerDevMmDirect(answerInput);
     if (answer.state === "DENIED") {
+      console.log("DEV_MM_CONTEXT stage=DIRECT code=DENIED");
       await input.store.finishDirect(input.lease, input.item, "SKIPPED");
       return 0;
     }
@@ -100,6 +109,7 @@ export async function processDevMmDirect(input: {
         return JSON.stringify(await answerDevMmDirect({ ...answerInput, context: currentContext! })) === JSON.stringify(answer);
       },
     });
+    console.log(`DEV_MM_CONTEXT stage=DIRECT_DELIVERY code=${delivered.code}`);
     if (delivered.code === "DENIED") await input.store.deferDirect(input.lease, input.item);
     return delivered.retryAfterMs;
   } finally {

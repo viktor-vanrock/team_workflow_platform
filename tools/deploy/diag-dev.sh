@@ -133,6 +133,8 @@ worker_logs() {
         print startupMessage
       } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|UNAVAILABLE|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_CONTEXT stage=(PUBLIC_ROOT|DIRECT|DIRECT_PLAN|DIRECT_DELIVERY) code=(NO_THREAD|ROOT_UNAVAILABLE|READY|NOT_DELIVERED|PICKED|CONTEXT_UNAVAILABLE|WAIT|CONSUMED|DENIED|INDEPENDENT|COUNT|LIST|KEYS|STATUS|DESCRIPTION|CLARIFY|UNAVAILABLE|DELIVERED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|OTHER|AMBIGUOUS)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_DELIVERY stage=(DIRECT|DM|THREAD) httpStatus=[4-5][0-9][0-9]([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {

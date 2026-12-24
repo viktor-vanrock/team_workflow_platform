@@ -372,6 +372,19 @@ describe("worker Hermes intent handling", () => {
     expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Не удалось понять запрос") }));
   });
 
+  it("logs a missing confirmed thread root without message content", async () => {
+    fixtures.message = "@awp-bot какой номер задачи?";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot личный текст" });
+    fixtures.rootDelivered.mockResolvedValue(false);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { worker } = setup(vi.fn().mockResolvedValue("UNKNOWN"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+      await worker.run();
+      expect(log).toHaveBeenCalledWith("DEV_MM_CONTEXT stage=PUBLIC_ROOT code=NOT_DELIVERED");
+      expect(log.mock.calls.flat().join(" ")).not.toContain("личный текст");
+    } finally { log.mockRestore(); }
+  });
+
   it("handles an independent named question using the same plan", async () => {
     fixtures.message = "@awp-bot какие задачи у Петрова";
     fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });
