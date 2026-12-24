@@ -33,7 +33,8 @@ export async function answerDevMmThread(input: {
   if (!input.selectedChoice && classification?.intent !== "ASSIGNED_PERSON" && classification?.intent !== "ASSIGNED_LOGIN") return clarify;
   if (!input.selectedChoice && (input.action === "COUNT" || input.action === "LIST")) {
     return await answerDevMmLiveNamedAssignee({
-      ...input, message: input.rootMessage, classification, threadOperation: input.action,
+      ...input, message: input.rootMessage, classification,
+      ...(input.rootMessage !== input.message ? { threadOperation: input.action } : {}),
     }) ?? clarify;
   }
   if (input.action !== "STATUS" && input.action !== "DESCRIPTION" && input.action !== "COUNT" && input.action !== "LIST" && input.action !== "KEYS") return clarify;

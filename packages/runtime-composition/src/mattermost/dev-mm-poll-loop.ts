@@ -19,7 +19,7 @@ import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
 import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
 import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "./dev-mm-live-assignee-flow.ts";
 import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
-import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
+import { type DevMmPollAuthorization, devMmPollThreadMessage } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
 import {
   devMmHermesFailure,
@@ -239,7 +239,7 @@ export function createDevMmPollLoop(input: {
               const publicDialogue = await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               const acceptedHistory = new Set(history.map((entry) => entry.postId));
               const entries = [{ ...root, role: "USER" as const }, ...(publicDialogue.length
-                ? publicDialogue.filter((entry) => entry.role === "BOT" || acceptedHistory.has(entry.postId))
+                ? publicDialogue.filter((entry) => entry.role === "BOT" ? entry.message !== devMmPollThreadMessage : acceptedHistory.has(entry.postId))
                 : history.map((entry) => ({ ...entry, role: "USER" as const })))];
               const dialogue: DevMmDirectMessage[] = entries.flatMap((entry): DevMmDirectMessage[] => [
                 { role: entry.role, message: entry.message },
@@ -626,10 +626,9 @@ export function createDevMmPollLoop(input: {
           if (root && root.postId === preparedThread.root.postId && root.message === preparedThread.root.message &&
             await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId, true)) {
             let plan: DevMmThreadPlan = { action: "CLARIFY" };
-            let rootClassification: unknown;
+            let assigneeContext: { message: string; classification: unknown } | undefined;
             const history: { postId: string; message: string }[] = [];
             let privateReplies: { postId: string; sourcePostId: string; message: string }[] = [];
-            let dialogue: DevMmDirectMessage[] = [];
             const choice = await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId);
             const readVerifiedReplies = async () => {
               if (!input.openDirect || choice.state === "UNAVAILABLE") return [];
@@ -651,22 +650,20 @@ export function createDevMmPollLoop(input: {
               const authority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
               if (authority.state !== "ALLOWED" || authority.principalId !== expectedPrincipalId)
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
-              try { rootClassification = parseDevMmContextClassification(preparedThread.plan.classification, root.message); }
-              catch { rootClassification = undefined; }
-              logDevMmHermes("THREAD_ROOT", rootClassification && typeof rootClassification === "object" &&
-                "intent" in rootClassification && (rootClassification.intent === "ASSIGNED_PERSON" || rootClassification.intent === "ASSIGNED_LOGIN")
-                ? "OK" : "UNKNOWN");
+              const sources = choice.state === "SELECTED" ? [root] : [...history].reverse().concat(root);
+              for (const entry of sources) {
+                try {
+                  const classification = parseDevMmContextClassification(preparedThread.plan.classification, entry.message);
+                  if (classification.intent !== "ASSIGNED_PERSON" && classification.intent !== "ASSIGNED_LOGIN") break;
+                  assigneeContext = { message: entry.message, classification };
+                  break;
+                } catch { continue; }
+              }
+              logDevMmHermes("THREAD_ROOT", assigneeContext ? "OK" : "UNKNOWN");
               privateReplies = await readVerifiedReplies();
               if (JSON.stringify(history) !== JSON.stringify(preparedThread.history) ||
                 JSON.stringify(privateReplies) !== JSON.stringify(preparedThread.privateReplies) ||
                 JSON.stringify(choice) !== JSON.stringify(preparedThread.choice)) throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
-              dialogue = [root, ...history].flatMap((entry): DevMmDirectMessage[] => [
-                { role: "USER", message: entry.message },
-                ...privateReplies.filter((reply) => reply.sourcePostId === entry.postId).map((reply) => ({ role: "BOT" as const, message: reply.message })),
-              ]);
-              while (dialogue.length && (dialogue.length > 49 ||
-                dialogue.reduce((total, entry) => total + entry.message.length, message.length) > 6000 ||
-                Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message), dialogue }), "utf8") > 16000)) dialogue.shift();
               const currentAuthority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
               if (currentAuthority.state !== "ALLOWED" || currentAuthority.principalId !== expectedPrincipalId)
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
@@ -724,8 +721,8 @@ export function createDevMmPollLoop(input: {
               beforePrivateSend = undefined;
               const threadInput = {
                 source: input.source, env: input.env, authorId: item.authorId,
-                principalId: expectedPrincipalId, rootMessage: root.message, message,
-                classification: rootClassification, action: plan.action,
+                principalId: expectedPrincipalId, rootMessage: assigneeContext?.message ?? root.message, message,
+                classification: assigneeContext?.classification, action: plan.action,
                 ...(plan.taskKey ? { contextTaskKey: plan.taskKey } : {}),
                 ...(choice.state === "SELECTED" ? { selectedChoice: choice.choice } : {}),
                 readIdentity: input.readAssigneeIdentity,

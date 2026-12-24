@@ -4,7 +4,7 @@ import type {
   DevMmListFacts,
   DevMmTaskFacts,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-chat.ts";
-import type { DevMmDirectMessage, DevMmThreadAction, DevMmThreadPlan } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
+import { type DevMmDirectMessage, type DevMmThreadAction, type DevMmThreadPlan, planDevMmThread } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
 import { answerDevMmNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-assignee-answer.ts";
 import { answerDevMmLiveNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { createDevMmPollLoop } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-loop.ts";
@@ -335,12 +335,15 @@ describe("worker Hermes intent handling", () => {
       { postId: "prior", role: "USER", message: "@awp-bot 2+2" },
       { postId: "bot2", role: "BOT", message: "4" },
     ]);
-    fixtures.threadPlan.mockResolvedValue({ action: "CHAT", answer: "6" });
+    const model = vi.fn().mockResolvedValue({ action: "CHAT", answer: "6" });
+    fixtures.threadPlan.mockImplementation(async (rootMessage, message, history, dialogue) =>
+      await planDevMmThread({ rootMessage, message, history, ...(dialogue ? { dialogue } : {}) }, model));
     const classify = vi.fn();
     const chat = vi.fn();
     const { worker } = setup(classify, { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat, undefined, undefined, undefined, vi.fn(), true);
     await worker.run();
     expect(fixtures.threadPlan).toHaveBeenCalledOnce();
+    expect(model).toHaveBeenCalledOnce();
     expect(fixtures.threadPlan).toHaveBeenCalledWith("@awp-bot 1+1", "@awp-bot 3+3", ["@awp-bot 2+2"], [
       { role: "USER", message: "@awp-bot 1+1" }, { role: "BOT", message: "2" },
       { role: "USER", message: "@awp-bot 2+2" }, { role: "BOT", message: "4" },
@@ -374,6 +377,32 @@ describe("worker Hermes intent handling", () => {
     await worker.run();
     expect(answerDevMmLiveNamedAssignee).not.toHaveBeenCalled();
     expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Уточните") }));
+  });
+
+  it("uses a delivered earlier person lookup when the person is absent from the thread root", async () => {
+    const personLookup = "@awp-bot найди Ивашкина в Jira";
+    const classification = { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT" };
+    fixtures.message = "@awp-bot сколько задач на нём?";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot привет" });
+    fixtures.history.mockResolvedValue([
+      { postId: "lookup", message: personLookup },
+      { postId: "aside", message: "@awp-bot спасибо" },
+    ]);
+    fixtures.threadPlan.mockResolvedValue({ action: "COUNT", classification });
+    const answer = vi.spyOn(threadAnswers, "answerDevMmThread").mockResolvedValue({ state: "ANSWER", text: "Задач: 1" });
+    try {
+      const classify = vi.fn();
+      const { worker } = setup(classify, enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+      await worker.run();
+      expect(fixtures.threadPlan).toHaveBeenCalledOnce();
+      expect(classify).not.toHaveBeenCalled();
+      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ action: "COUNT", rootMessage: personLookup, classification }));
+      expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Задач: 1" }));
+      const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
+      expect(await delivery.beforePrivateSend()).toBe(true);
+      fixtures.history.mockResolvedValue([{ postId: "aside", message: "@awp-bot спасибо" }]);
+      expect(await delivery.beforePrivateSend()).toBe(false);
+    } finally { answer.mockRestore(); }
   });
 
   it("logs whether the thread root and follow-up were recognized without logging their text", async () => {
@@ -461,7 +490,11 @@ describe("worker Hermes intent handling", () => {
     fixtures.message = "@awp-bot какой статус?";
     fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot какие задачи у Ивашкина?" });
     fixtures.threadReplies.mockResolvedValue([{ postId: "reply", sourcePostId: "root", message: "Ивашкин: QA-1" }]);
-    fixtures.threadPlan.mockResolvedValue("STATUS");
+    fixtures.publicDialogue.mockResolvedValue([{ postId: "notice", role: "BOT", message: "ответил в личных сообщениях" }]);
+    const classification = { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "LIST" };
+    const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1", classification });
+    fixtures.threadPlan.mockImplementation(async (rootMessage, message, history, dialogue) =>
+      await planDevMmThread({ rootMessage, message, history, ...(dialogue ? { dialogue } : {}) }, model));
     const answer = vi.spyOn(threadAnswers, "answerDevMmThread").mockImplementation(async (input) => ({
       state: "ANSWER", text: input.action === "LIST" ? "Ивашкин: QA-1" : "QA-1: BLOCKED",
     }));
@@ -472,6 +505,11 @@ describe("worker Hermes intent handling", () => {
       expect(fixtures.threadPlan).toHaveBeenCalledWith("@awp-bot какие задачи у Ивашкина?", fixtures.message, [], [
         { role: "USER", message: "@awp-bot какие задачи у Ивашкина?" }, { role: "BOT", message: "Ивашкин: QA-1" },
       ]);
+      expect(model).toHaveBeenCalledOnce();
+      expect(classify).not.toHaveBeenCalled();
+      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ action: "STATUS", contextTaskKey: "QA-1", classification }));
+      expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "QA-1: BLOCKED" }));
+      expect(fixtures.publicDeliver).not.toHaveBeenCalled();
       const delivery = fixtures.deliver.mock.calls[0]![0] as { beforePrivateSend: () => Promise<boolean> };
       expect(await delivery.beforePrivateSend()).toBe(true);
       fixtures.threadReplies.mockResolvedValue([]);

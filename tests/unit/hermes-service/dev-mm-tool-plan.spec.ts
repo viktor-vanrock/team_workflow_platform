@@ -85,6 +85,46 @@ it("accepts a general thread answer in the same model response", async () => {
   expect(() => parseDevMmThreadPlan({ action: "CHAT", answer: "6", taskKey: "QA-1" }, [])).toThrow();
 });
 
+it("accepts harmless optional nulls and a general chat classification without retrying", async () => {
+  const model = vi.fn().mockResolvedValue({ action: "CHAT", answer: "6", taskKey: null, classification: { intent: "GENERAL" } });
+  expect(await planDevMmThread({ rootMessage: "1+1", message: "3+3" }, model)).toEqual({ action: "CHAT", answer: "6" });
+  expect(model).toHaveBeenCalledOnce();
+});
+
+it("accepts a previously delivered task list in a thread even if it exceeds the user message limit", async () => {
+  const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой статус QA-1?", dialogue: [
+    { role: "BOT" as const, message: `QA-1 — ${"з".repeat(2100)}: NEW` },
+  ] };
+  const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
+  expect(model).toHaveBeenCalledOnce();
+  await expect(planDevMmThread({ ...request, dialogue: [{ role: "USER", message: request.dialogue[0]!.message }] }, model)).rejects.toThrow();
+  await expect(planDevMmThread({ ...request, dialogue: [{ role: "BOT", message: "з".repeat(4097) }] }, model)).rejects.toThrow();
+  expect(model).toHaveBeenCalledOnce();
+});
+
+it("retries one invalid thread plan without trusting an invented task key", async () => {
+  const request = { rootMessage: "задачи Иванова", message: "статус?", dialogue: [
+    { role: "USER" as const, message: "задачи Иванова" }, { role: "BOT" as const, message: "QA-1" },
+  ] };
+  const model = vi.fn().mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-999" })
+    .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(model.mock.calls[1]?.[1]).toEqual(request);
+  expect(model.mock.calls[1]?.[0]).not.toContain("QA-999");
+});
+
+it("retries a model format failure once within the same deadline", async () => {
+  const model = vi.fn().mockRejectedValueOnce(new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" }))
+    .mockResolvedValueOnce({ action: "CHAT", answer: "6" });
+  expect(await planDevMmThread({ rootMessage: "1+1", message: "3+3" }, model)).toEqual({ action: "CHAT", answer: "6" });
+  expect(model).toHaveBeenCalledTimes(2);
+  const repeated = vi.fn().mockRejectedValue(new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" }));
+  expect(await planDevMmThread({ rootMessage: "1+1", message: "3+3" }, repeated)).toEqual({ action: "UNAVAILABLE" });
+  expect(repeated).toHaveBeenCalledTimes(2);
+});
+
 it("reports invalid thread and direct plans as format errors without exposing content", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
@@ -97,6 +137,21 @@ it("reports invalid thread and direct plans as format errors without exposing co
   } finally {
     warn.mockRestore();
   }
+});
+
+it("distinguishes invalid model envelopes from invalid plans without logging their content", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const request = { rootMessage: "private root", message: "private question" };
+    await planDevMmThread(request, async () => ({ action: "CHAT", answer: "private answer", classification: {} }));
+    await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-999" }));
+    await planDevMmThread(request, async () => { throw new HermesModelFailure({ reasonCode: "MODEL_FORMAT_ERROR" }); });
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS");
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_FORMAT source=PLAN reason=TASK_KEY_NOT_IN_CONTEXT");
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_FORMAT source=MODEL reason=RESPONSE_INVALID");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("QA-999");
+  } finally { warn.mockRestore(); }
 });
 
 it("accepts a task key only if it literally appears in the current or earlier user message", () => {

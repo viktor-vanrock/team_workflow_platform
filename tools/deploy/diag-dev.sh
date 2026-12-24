@@ -192,6 +192,8 @@ safe_logs() {
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /DEV_MM_THREAD_FORMAT source=(PLAN|MODEL) reason=(NOT_OBJECT|EXTRA_FIELD|ACTION_INVALID|CHAT_FIELDS|ANSWER_INVALID|ANSWER_UNEXPECTED|TASK_KEY_INVALID|TASK_KEY_NOT_IN_CONTEXT|CLASSIFICATION_INVALID|RESPONSE_INVALID|OTHER)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_MM_HERMES_MODEL stage=(CLASSIFIER|THREAD|DIRECT) code=(MODEL_UNAVAILABLE|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_FORMAT_ERROR|MODEL_NETWORK_ERROR|MODEL_POLICY_DENIED|MODEL_UNKNOWN|CHAT_DISABLED) httpStatus=(0|[4-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
         line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {

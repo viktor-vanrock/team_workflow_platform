@@ -61,7 +61,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/hermes-demo ;;
   *"get pod hermes-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod hermes-demo -o jsonpath={.spec.containers"*) echo hermes ;;
-  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
+  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=private-data'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -75,6 +75,7 @@ esac
     );
     expect(output).toContain("DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0");
     expect(output).toContain("DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500");
+    expect(output).toContain("DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS");
     expect(output).not.toContain("private-data");
   } finally {
     rmSync(directory, { recursive: true, force: true });

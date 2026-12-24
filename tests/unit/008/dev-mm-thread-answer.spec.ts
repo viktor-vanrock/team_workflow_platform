@@ -35,6 +35,19 @@ it("returns only verified task numbers when requested", async () => {
   expect(await answerDevMmThread({ ...input, action: "KEYS" })).toMatchObject({ text: expect.stringContaining("Не удалось") });
 });
 
+it("counts tasks for a person mentioned in an earlier Jira lookup, not a task query", async () => {
+  const followUp = {
+    ...input, rootMessage: "Найди Ивашкина в Jira", message: "Сколько задач на нём?", action: "COUNT" as const,
+    classification: { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT" },
+  };
+  expect(await answerDevMmThread(followUp)).toEqual({
+    state: "ANSWER", text: "Иван Ивашкин: задач среди связанных с AWP — 1.",
+  });
+  expect(readDevMmLiveAssignees).toHaveBeenCalledTimes(2);
+  expect(await answerDevMmThread({ ...followUp, classification: { ...followUp.classification, name: "Петрова" } }))
+    .toMatchObject({ text: expect.stringContaining("Уточните") });
+});
+
 it("asks to choose instead of guessing a person or task", async () => {
   vi.mocked(readDevMmLiveAssignees).mockResolvedValueOnce({ state: "OK", assignees: [assignee, { ...assignee, login: "petr", displayName: "Пётр Ивашкин", tasks: [{ ...task, binding_id: "other" }] }] });
   expect(await answerDevMmThread(input)).toMatchObject({ text: expect.stringContaining("Уточните исполнителя") });

@@ -42,10 +42,12 @@ export async function answerDevMmLiveNamedAssignee(input: {
   const asksExistence = /(?<![\p{L}\p{N}])есть(?![\p{L}\p{N}])/iu.test(input.message);
   if (
     (classification.intent !== "ASSIGNED_PERSON" && classification.intent !== "ASSIGNED_LOGIN") ||
-    !/задач|обращени|запрос/iu.test(input.message) ||
-    /\b[A-Z][A-Z0-9_]*-\d+\b/iu.test(input.message) ||
-    (classification.operation === "COUNT" && !asksCount && !asksExistence) ||
-    (classification.operation === "LIST" && asksCount)
+    (!input.threadOperation && (
+      !/задач|обращени|запрос/iu.test(input.message) ||
+      /\b[A-Z][A-Z0-9_]*-\d+\b/iu.test(input.message) ||
+      (classification.operation === "COUNT" && !asksCount && !asksExistence) ||
+      (classification.operation === "LIST" && asksCount)
+    ))
   )
     return null;
   const name = classification.intent === "ASSIGNED_LOGIN" ? classification.login : classification.name;
