@@ -28,7 +28,7 @@ import {
   logDevMmPollLoop,
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
-import { readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
+import { readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadPublicDialogue, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
 import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
@@ -201,10 +201,12 @@ export function createDevMmPollLoop(input: {
         let chatAnswer: string | undefined;
         let clarification: { id: string; principalId: string; live?: true } | undefined;
         let beforePrivateSend: (() => Promise<boolean>) | undefined;
+        let beforePublicSend: (() => Promise<boolean>) | undefined;
         let namedClassification: unknown;
         let planUnavailable = false;
         let preparedThread: { plan: DevMmThreadPlan; root: { postId: string; message: string };
           history: { postId: string; message: string }[]; privateReplies: { postId: string; sourcePostId: string; message: string }[];
+          publicDialogue: { postId: string; role: "USER" | "BOT"; message: string }[];
           choice: Awaited<ReturnType<typeof store.threadChoice>> } | undefined;
         if (message.length <= 2000 && message.trim() && input.toolPlan && input.planThread && input.readAssigneeIdentity &&
           input.env.AWP_ENVIRONMENT === "NON_PROD" && input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
@@ -214,14 +216,14 @@ export function createDevMmPollLoop(input: {
             expectedPrincipalId = authority.principalId;
             const readRoot = async () => await readDevMmPollThreadRoot({ postId: item.postId, authorId: item.authorId, message, fetchPage });
             const root = await readRoot();
-            const rootDelivered = root ? await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId) : false;
+            const rootDelivered = root ? await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId, true) : false;
             console.log(`DEV_MM_CONTEXT stage=PUBLIC_ROOT code=${!root ? (deliveryRoot === item.postId ? "NO_THREAD" : "ROOT_UNAVAILABLE") : rootDelivered ? "READY" : "NOT_DELIVERED"}`);
             if (root && rootDelivered) {
               const choice = await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId);
               const history: { postId: string; message: string }[] = [];
               const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               for (const candidate of candidates) {
-                if (await store.hasDeliveredThreadRoot(lease, candidate.postId, item.authorId)) history.push(candidate);
+                if (await store.hasDeliveredThreadRoot(lease, candidate.postId, item.authorId, true)) history.push(candidate);
               }
               while (history.length && (history.reduce((total, entry) => total + entry.message.length, 0) > 6000 ||
                 Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message) }), "utf8") > 16000)) history.shift();
@@ -234,9 +236,14 @@ export function createDevMmPollLoop(input: {
                   renew: async () => { await store.renew(lease!); } });
               };
               const privateReplies = await readReplies();
-              const dialogue: DevMmDirectMessage[] = [root, ...history].flatMap((entry): DevMmDirectMessage[] => [
-                { role: "USER", message: entry.message },
-                ...privateReplies.filter((reply) => reply.sourcePostId === entry.postId).map((reply) => ({ role: "BOT" as const, message: reply.message })),
+              const publicDialogue = await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+              const acceptedHistory = new Set(history.map((entry) => entry.postId));
+              const entries = [{ ...root, role: "USER" as const }, ...(publicDialogue.length
+                ? publicDialogue.filter((entry) => entry.role === "BOT" || acceptedHistory.has(entry.postId))
+                : history.map((entry) => ({ ...entry, role: "USER" as const })))];
+              const dialogue: DevMmDirectMessage[] = entries.flatMap((entry): DevMmDirectMessage[] => [
+                { role: entry.role, message: entry.message },
+                ...(entry.role === "USER" ? privateReplies.filter((reply) => reply.sourcePostId === entry.postId).map((reply) => ({ role: "BOT" as const, message: reply.message })) : []),
               ]);
               while (dialogue.length && (dialogue.length > 49 ||
                 dialogue.reduce((total, entry) => total + entry.message.length, message.length) > 6000 ||
@@ -246,12 +253,13 @@ export function createDevMmPollLoop(input: {
               const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               if (currentAuthority.state !== "ALLOWED" || currentAuthority.principalId !== expectedPrincipalId ||
                 currentRoot?.postId !== root.postId || currentRoot.message !== root.message ||
-                !(await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) ||
+                !(await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId, true)) ||
                 JSON.stringify(await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId)) !== JSON.stringify(choice) ||
-                JSON.stringify(await readReplies()) !== JSON.stringify(privateReplies)) throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
+                JSON.stringify(await readReplies()) !== JSON.stringify(privateReplies) ||
+                JSON.stringify(await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage })) !== JSON.stringify(publicDialogue)) throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
               for (const entry of history) {
                 if (!currentHistory.some((current) => current.postId === entry.postId && current.message === entry.message) ||
-                  !(await store.hasDeliveredThreadRoot(lease, entry.postId, item.authorId))) throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
+                  !(await store.hasDeliveredThreadRoot(lease, entry.postId, item.authorId, true))) throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
               }
               const beforePlan = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
               if (beforePlan.state !== "ALLOWED" || beforePlan.principalId !== expectedPrincipalId) throw new Error("DEV_MM_POLL_AUTH_DENIED");
@@ -263,7 +271,7 @@ export function createDevMmPollLoop(input: {
                     [message, ...history.map((entry) => entry.message), ...dialogue.map((entry) => entry.message)]);
                 } catch (error) { logDevMmHermes("THREAD_PLAN", devMmHermesFailure(error)); }
               }
-              preparedThread = { plan, root, history, privateReplies, choice };
+              preparedThread = { plan, root, history, privateReplies, publicDialogue, choice };
             }
           }
         }
@@ -616,7 +624,7 @@ export function createDevMmPollLoop(input: {
           });
           const root = await readRoot();
           if (root && root.postId === preparedThread.root.postId && root.message === preparedThread.root.message &&
-            await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) {
+            await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId, true)) {
             let plan: DevMmThreadPlan = { action: "CLARIFY" };
             let rootClassification: unknown;
             const history: { postId: string; message: string }[] = [];
@@ -636,7 +644,7 @@ export function createDevMmPollLoop(input: {
               await store.renew(lease);
               const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               for (const candidate of candidates) {
-                if (await store.hasDeliveredThreadRoot(lease, candidate.postId, item.authorId)) history.push(candidate);
+                if (await store.hasDeliveredThreadRoot(lease, candidate.postId, item.authorId, true)) history.push(candidate);
               }
               while (history.length && (history.reduce((total, entry) => total + entry.message.length, 0) > 6000 ||
                 Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message) }), "utf8") > 16000)) history.shift();
@@ -664,13 +672,13 @@ export function createDevMmPollLoop(input: {
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
               const currentRoot = await readRoot();
               if (currentRoot?.postId !== root.postId || currentRoot.message !== root.message ||
-                !(await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId)) ||
+                !(await store.hasDeliveredThreadRoot(lease, root.postId, item.authorId, true)) ||
                 JSON.stringify(await store.threadChoice(lease, root.postId, item.authorId, expectedPrincipalId)) !== JSON.stringify(choice))
                 throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
               const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               for (const entry of history) {
                 if (!currentHistory.some((current) => current.postId === entry.postId && current.message === entry.message) ||
-                  !(await store.hasDeliveredThreadRoot(lease, entry.postId, item.authorId)))
+                  !(await store.hasDeliveredThreadRoot(lease, entry.postId, item.authorId, true)))
                   throw new Error("DEV_MM_THREAD_CONTEXT_CHANGED");
               }
               if (input.openDirect && JSON.stringify(await readVerifiedReplies()) !== JSON.stringify(privateReplies))
@@ -689,6 +697,27 @@ export function createDevMmPollLoop(input: {
               clarification = undefined;
               beforePrivateSend = undefined;
               answer = { state: "ANSWER", text: "Не удалось обработать продолжение диалога. Попробуйте ещё раз позже." };
+            } else if (plan.action === "CHAT" && plan.answer && input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true") {
+              const stillAllowed = async () => {
+                const authority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
+                const currentRoot = await readRoot();
+                if (!(authority.state === "ALLOWED" && authority.principalId === expectedPrincipalId &&
+                  currentRoot?.postId === root.postId && currentRoot.message === root.message &&
+                  await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId, true) &&
+                  JSON.stringify(await store.threadChoice(lease!, root.postId, item.authorId, expectedPrincipalId)) === JSON.stringify(choice) &&
+                  JSON.stringify(await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage })) === JSON.stringify(preparedThread!.publicDialogue) &&
+                  JSON.stringify(await readVerifiedReplies()) === JSON.stringify(preparedThread!.privateReplies))) return false;
+                for (const entry of history) {
+                  if (!(await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true))) return false;
+                }
+                return true;
+              };
+              chatAnswer = plan.answer;
+              answer = { state: "ANSWER", text: plan.answer };
+              if (privateReplies.length || [root.message, message, ...history.map((entry) => entry.message)].some((text) => privateQuestion.test(text.replace(/@awp-bot\b/giu, "")))) {
+                chatAnswer = undefined;
+                beforePrivateSend = stillAllowed;
+              } else beforePublicSend = stillAllowed;
             } else if (plan.action !== "INDEPENDENT") {
               chatAnswer = undefined;
               clarification = undefined;
@@ -709,17 +738,18 @@ export function createDevMmPollLoop(input: {
                 const sameRoot = async () => {
                   const current = await readRoot();
                   if (current?.postId !== root.postId || current.message !== root.message ||
-                    !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId))) return false;
+                    !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId, true))) return false;
                   if (JSON.stringify(await store.threadChoice(lease!, root.postId, item.authorId, expectedPrincipalId)) !== JSON.stringify(choice)) return false;
                   const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
                   for (const entry of history) {
                     if (!currentHistory.some((item) => item.postId === entry.postId && item.message === entry.message) ||
-                      !(await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId))) return false;
+                      !(await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true))) return false;
                   }
                   if (input.openDirect) {
                     const currentReplies = await readVerifiedReplies();
                     if (JSON.stringify(currentReplies) !== JSON.stringify(privateReplies)) return false;
                   }
+                  if (JSON.stringify(await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage })) !== JSON.stringify(preparedThread!.publicDialogue)) return false;
                   return true;
                 };
                 beforePrivateSend = async () => {
@@ -746,7 +776,7 @@ export function createDevMmPollLoop(input: {
                 authorization: input.authorization,
                 postId: item.postId,
                 threadRootId: deliveryRoot,
-                beforeThreadSend: async () => await readDeliveryRoot() === deliveryRoot,
+                beforeThreadSend: async () => await readDeliveryRoot() === deliveryRoot && (!beforePublicSend || await beforePublicSend()),
                 text: chatAnswer,
                 post: input.post,
                 clock,

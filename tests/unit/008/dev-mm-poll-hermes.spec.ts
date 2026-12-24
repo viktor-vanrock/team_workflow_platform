@@ -20,6 +20,7 @@ const fixtures = vi.hoisted(() => ({
   root: vi.fn(),
   rootDelivered: vi.fn(),
   history: vi.fn(),
+  publicDialogue: vi.fn(),
   threadChoice: vi.fn(),
   threadPlan: vi.fn<(rootMessage: string, message: string, history: string[], dialogue?: DevMmDirectMessage[]) => Promise<DevMmThreadAction | DevMmThreadPlan>>(),
   threadReplies: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.t
   readDevMmPollPage: async () => "ACCEPTED",
   readDevMmPollThreadRoot: fixtures.root,
   readDevMmPollThreadHistory: fixtures.history,
+  readDevMmPollThreadPublicDialogue: fixtures.publicDialogue,
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-thread-context.ts", () => ({
   readDevMmThreadPrivateReplies: fixtures.threadReplies,
@@ -92,6 +94,7 @@ describe("worker Hermes intent handling", () => {
     fixtures.message = "@awp-bot покажи мои обращения";
     fixtures.root.mockResolvedValue(null);
     fixtures.history.mockResolvedValue([]);
+    fixtures.publicDialogue.mockResolvedValue([]);
     fixtures.rootDelivered.mockResolvedValue(true);
     fixtures.threadChoice.mockResolvedValue({ state: "NONE" });
     fixtures.threadPlan.mockResolvedValue("LIST");
@@ -321,6 +324,46 @@ describe("worker Hermes intent handling", () => {
       expect(fixtures.threadPlan).toHaveBeenCalledOnce();
       expect(classify).not.toHaveBeenCalled();
     } finally { answer.mockRestore(); }
+  });
+
+  it("answers a general thread with one model call and public conversation history", async () => {
+    fixtures.message = "@awp-bot 3+3";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot 1+1" });
+    fixtures.history.mockResolvedValue([{ postId: "prior", message: "@awp-bot 2+2" }]);
+    fixtures.publicDialogue.mockResolvedValue([
+      { postId: "bot1", role: "BOT", message: "2" },
+      { postId: "prior", role: "USER", message: "@awp-bot 2+2" },
+      { postId: "bot2", role: "BOT", message: "4" },
+    ]);
+    fixtures.threadPlan.mockResolvedValue({ action: "CHAT", answer: "6" });
+    const classify = vi.fn();
+    const chat = vi.fn();
+    const { worker } = setup(classify, { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(fixtures.threadPlan).toHaveBeenCalledOnce();
+    expect(fixtures.threadPlan).toHaveBeenCalledWith("@awp-bot 1+1", "@awp-bot 3+3", ["@awp-bot 2+2"], [
+      { role: "USER", message: "@awp-bot 1+1" }, { role: "BOT", message: "2" },
+      { role: "USER", message: "@awp-bot 2+2" }, { role: "BOT", message: "4" },
+    ]);
+    expect(fixtures.publicDeliver).toHaveBeenCalledWith(expect.objectContaining({ text: "6" }));
+    const publicDelivery = fixtures.publicDeliver.mock.calls[0]![0] as { beforeThreadSend: () => Promise<boolean> };
+    expect(await publicDelivery.beforeThreadSend()).toBe(true);
+    fixtures.publicDialogue.mockResolvedValue([]);
+    expect(await publicDelivery.beforeThreadSend()).toBe(false);
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(classify).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("does not publish a chat answer that used a private thread response", async () => {
+    fixtures.message = "@awp-bot повтори ответ";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot задачи Иванова" });
+    fixtures.threadReplies.mockResolvedValue([{ postId: "private", sourcePostId: "root", message: "QA-1" }]);
+    fixtures.threadPlan.mockResolvedValue({ action: "CHAT", answer: "QA-1" });
+    const { worker } = setup(vi.fn(), { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, vi.fn(), undefined, undefined, undefined, vi.fn(), true, true);
+    await worker.run();
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "QA-1", beforePrivateSend: expect.any(Function) }));
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
   it("does not trust a person invented by the thread planner", async () => {

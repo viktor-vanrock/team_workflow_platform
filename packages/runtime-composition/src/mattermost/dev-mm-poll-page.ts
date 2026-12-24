@@ -192,6 +192,39 @@ export async function readDevMmPollThreadHistory(input: {
   return foundReply && foundRoot ? messages.reverse() : [];
 }
 
+export async function readDevMmPollThreadPublicDialogue(input: {
+  readonly postId: string;
+  readonly rootId: string;
+  readonly authorId: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<{ postId: string; role: "USER" | "BOT"; message: string }[]> {
+  if (!identifier.test(input.postId) || !identifier.test(input.rootId) || !identifier.test(input.authorId))
+    throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  const messages: { postId: string; role: "USER" | "BOT"; message: string }[] = [];
+  const seen = new Set<string>();
+  let foundReply = false;
+  let foundRoot = false;
+  for (let pageNumber = 0; pageNumber < maximumPages && !foundRoot; pageNumber += 1) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    for (const post of posts) {
+      if (seen.has(post.id)) throw new Error("DEV_MM_POLL_RESPONSE_INVALID");
+      seen.add(post.id);
+      if (post.id === input.postId) { foundReply = true; continue; }
+      if (!foundReply) continue;
+      if (post.id === input.rootId) { foundRoot = true; break; }
+      const reply = post as Post & { root_id?: unknown; edit_at?: unknown };
+      if (reply.root_id !== input.rootId || reply.type !== "" || reply.delete_at !== 0 ||
+        reply.edit_at !== 0 || !reply.message.trim() || reply.message.length > 1000 || messages.length >= 48) continue;
+      if (reply.user_id === input.authorId && mention.test(reply.message))
+        messages.push({ postId: reply.id, role: "USER", message: reply.message });
+      else if (reply.user_id === devMattermostBotUserId)
+        messages.push({ postId: reply.id, role: "BOT", message: reply.message });
+    }
+    if (posts.length < pageSize) break;
+  }
+  return foundReply && foundRoot ? messages.reverse() : [];
+}
+
 export async function readDevMmPollPage(input: {
   readonly lease: DevMmPollLease;
   readonly store: Pick<DevMmPollStore, "initialize" | "accept" | "stopMissingAnchor">;

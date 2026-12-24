@@ -74,6 +74,31 @@ it("bounds the thread model to a single whitelisted action", async () => {
   expect(await planDevMmThread(request, async () => await new Promise(() => {}), 5)).toEqual({ action: "UNAVAILABLE" });
 });
 
+it("accepts a general thread answer in the same model response", async () => {
+  const request = { rootMessage: "1+1", message: "3+3", dialogue: [
+    { role: "USER" as const, message: "1+1" }, { role: "BOT" as const, message: "2" },
+  ] };
+  const model = vi.fn().mockResolvedValue({ action: "CHAT", answer: "6" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "CHAT", answer: "6" });
+  expect(model).toHaveBeenCalledOnce();
+  expect(() => parseDevMmThreadPlan({ action: "CHAT" }, [])).toThrow();
+  expect(() => parseDevMmThreadPlan({ action: "CHAT", answer: "6", taskKey: "QA-1" }, [])).toThrow();
+});
+
+it("reports invalid thread and direct plans as format errors without exposing content", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const request = { rootMessage: "private root", message: "private question" };
+    expect(await planDevMmThread(request, async () => ({ action: "DELETE" }))).toEqual({ action: "UNAVAILABLE" });
+    expect(await planDevMmDirect([{ role: "USER", message: "private question" }], async () => ({ action: "DELETE" }))).toEqual({ action: "UNAVAILABLE" });
+    expect(warn).toHaveBeenCalledWith("DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_FORMAT_ERROR httpStatus=0");
+    expect(warn).toHaveBeenCalledWith("DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_FORMAT_ERROR httpStatus=0");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it("accepts a task key only if it literally appears in the current or earlier user message", () => {
   expect(parseDevMmThreadPlan({ action: "STATUS", taskKey: "qa-2" }, ["Покажи QA-2"])).toEqual({ action: "STATUS", taskKey: "QA-2" });
   expect(() => parseDevMmThreadPlan({ action: "STATUS", taskKey: "QA-1" }, ["Покажи QA-2"])).toThrow();

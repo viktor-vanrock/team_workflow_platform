@@ -626,14 +626,14 @@ export class DevMmPollStore {
     });
   }
 
-  async hasDeliveredThreadRoot(lease: DevMmPollLease, postId: string, authorId: string): Promise<boolean> {
+  async hasDeliveredThreadRoot(lease: DevMmPollLease, postId: string, authorId: string, allowPublic = false): Promise<boolean> {
     if (!mmId.test(postId) || !mmId.test(authorId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
       const rows = await manager.query(
         `SELECT 1 FROM dev_mm_poll_inbox i WHERE i.workspace_id=$1 AND i.project_id=$2 AND i.channel_id=$3
          AND i.post_id=$4 AND i.author_mm_user_id=$5 AND i.processing_state='FINISHED'
-         AND i.result_code='DELIVERED' AND i.dm_state='SENT' AND i.thread_state='SENT'
+         AND i.result_code='DELIVERED' AND (i.dm_state='SENT' OR ($6::boolean AND i.dm_state='SKIPPED')) AND i.thread_state='SENT'
          AND i.created_at>clock_timestamp()-interval '7 days'
          AND (NOT EXISTS (SELECT 1 FROM dev_mm_clarifications c WHERE c.workspace_id=i.workspace_id
            AND c.project_id=i.project_id AND c.author_mm_user_id=i.author_mm_user_id AND c.source_post_id=i.post_id)
@@ -644,7 +644,7 @@ export class DevMmPollStore {
              AND c.source_post_id=d.source_post_id AND c.principal_id=d.principal_id AND c.selected_binding_id=d.binding_id
              AND c.state='RESOLVED' AND c.response_state='SENT'))
          FOR SHARE OF i`,
-        [...scope, postId, authorId],
+        [...scope, postId, authorId, allowPublic],
       ) as unknown[];
       return rows.length === 1;
     });

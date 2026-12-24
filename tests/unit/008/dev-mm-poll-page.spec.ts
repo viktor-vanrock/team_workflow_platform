@@ -9,6 +9,7 @@ import {
   readDevMmPollInput,
   readDevMmPollPage,
   readDevMmPollThreadHistory,
+  readDevMmPollThreadPublicDialogue,
   readDevMmPollThreadRoot,
   readDevMmPollVerifiedSource,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts";
@@ -66,6 +67,22 @@ describe("dev MM channel polling page", () => {
     ];
     expect(await readDevMmPollThreadHistory({ postId: replyId, rootId: anchor, authorId: author, fetchPage: async () => page(thread) }))
       .toEqual([{ postId: earlierId, message: "@awp-bot покажи QA-2" }]);
+  });
+  it("collects public bot replies and same-author messages in chronological order", async () => {
+    const replyId = "r".repeat(26);
+    const botId = "d".repeat(26);
+    const previousId = "e".repeat(26);
+    const thread = [
+      post(replyId, "@awp-bot 3+3", { root_id: anchor, edit_at: 0 }),
+      post(botId, "4", { root_id: anchor, edit_at: 0, user_id: devMattermostBotUserId }),
+      post(previousId, "@awp-bot 2+2", { root_id: anchor, edit_at: 0 }),
+      post("f".repeat(26), "@awp-bot чужой", { root_id: anchor, edit_at: 0, user_id: "c".repeat(26) }),
+      post(anchor, "@awp-bot 1+1", { root_id: "", edit_at: 0 }),
+    ];
+    expect(await readDevMmPollThreadPublicDialogue({ postId: replyId, rootId: anchor, authorId: author, fetchPage: async () => page(thread) })).toEqual([
+      { postId: previousId, role: "USER", message: "@awp-bot 2+2" },
+      { postId: botId, role: "BOT", message: "4" },
+    ]);
   });
   it("reads only the same author's unedited root for a number follow-up", async () => {
     const replyId = "r".repeat(26);
