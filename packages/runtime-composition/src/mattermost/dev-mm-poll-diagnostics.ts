@@ -38,6 +38,7 @@ export function logDevMmHermes(
     | "UNKNOWN"
     | "OTHER_INTENT"
     | "CLARIFY"
+    | "UNAVAILABLE"
     | "OK"
     | "TIMEOUT"
     | "POLICY_MISSING"

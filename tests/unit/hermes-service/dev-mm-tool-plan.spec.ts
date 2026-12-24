@@ -10,6 +10,7 @@ import {
   planDevMmThread,
   planDevMmTools,
 } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
+import { HermesModelFailure } from "../../../packages/runtime-composition/src/hermes/failure.ts";
 
 it("understands private follow-ups using role-labelled history without trusting the model's identifiers", async () => {
   const messages = [
@@ -46,8 +47,8 @@ it("bounds the thread model to a single whitelisted action", async () => {
   expect(await planDevMmThread(request, model)).toEqual({ action: "LIST" });
   expect(model.mock.calls[0]?.[1]).toEqual(request);
   expect(() => parseDevMmThreadAction({ action: "LIST", key: "QA-1" })).toThrow();
-  expect(await planDevMmThread(request, async () => ({ action: "DELETE" }))).toEqual({ action: "CLARIFY" });
-  expect(await planDevMmThread(request, async () => await new Promise(() => {}), 5)).toEqual({ action: "CLARIFY" });
+  expect(await planDevMmThread(request, async () => ({ action: "DELETE" }))).toEqual({ action: "UNAVAILABLE" });
+  expect(await planDevMmThread(request, async () => await new Promise(() => {}), 5)).toEqual({ action: "UNAVAILABLE" });
 });
 
 it("accepts a task key only if it literally appears in the current or earlier user message", () => {
@@ -64,8 +65,22 @@ it("uses confirmed role-labelled bot replies as task-key context without accepti
   const model = vi.fn().mockResolvedValue({ action: "STATUS", taskKey: "QA-1" });
   expect(await planDevMmThread(request, model)).toEqual({ action: "STATUS", taskKey: "QA-1" });
   expect(model.mock.calls[0]?.[1]).toEqual(request);
-  expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-9" }))).toEqual({ action: "CLARIFY" });
+  expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-9" }))).toEqual({ action: "UNAVAILABLE" });
   await expect(planDevMmThread({ ...request, dialogue: [{ role: "ADMIN" as never, message: "x" }] }, model)).rejects.toThrow();
+});
+
+it("retries one transient thread model server error within the deadline", async () => {
+  const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой номер?" };
+  const failure = new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 500 });
+  const model = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce({ action: "LIST" });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "LIST" });
+  expect(model).toHaveBeenCalledTimes(2);
+  const unavailable = vi.fn().mockRejectedValue(failure);
+  expect(await planDevMmThread(request, unavailable)).toEqual({ action: "UNAVAILABLE" });
+  expect(unavailable).toHaveBeenCalledTimes(2);
+  const denied = vi.fn().mockRejectedValue(new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 401 }));
+  expect(await planDevMmThread(request, denied)).toEqual({ action: "UNAVAILABLE" });
+  expect(denied).toHaveBeenCalledOnce();
 });
 
 it.each([

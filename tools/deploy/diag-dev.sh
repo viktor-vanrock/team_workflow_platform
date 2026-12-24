@@ -131,7 +131,7 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
-      } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
+      } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|UNAVAILABLE|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_DELIVERY stage=(DIRECT|DM|THREAD) httpStatus=[4-5][0-9][0-9]([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
@@ -286,6 +286,45 @@ for pod in $pods; do
         | grep -Ei 'STARTED|mode|source=DB|WITHOUT_PROVIDERS|providers: mattermost=|ERROR|INVALID|reasonCode|httpStatus|CORPORATE_WORKER_DEV_|worker\.startup\.step|DEV_PILOT_|DEV_MM_POLL|DEV_MM_DM_PROBE|DEV_JIRA_PROBE|DEV_JIRA_CREATE|DEV_JIRA_HTTP|DEV_JIRA_MAINTENANCE|DEV_RUNTIME_BOOTSTRAP_STEP|QA_CONFIRM_REJECTED|framework\.error' \
         | tail -n 50 || true
     done
+  done
+done
+
+echo '=== Model router diagnostics (last 60m, aggregate only) ==='
+router_pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/litellm-router-[a-z0-9-]+$' | sed 's|^pod/||' || true)
+if [ -z "$router_pods" ]; then
+  echo 'DEV_LLM_ROUTER_LOGS state=POD_NOT_FOUND'
+fi
+for pod in $router_pods; do
+  containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  if [ -z "$containers" ]; then
+    echo 'DEV_LLM_ROUTER_LOGS state=CONTAINERS_UNAVAILABLE'
+    continue
+  fi
+  for container in $containers; do
+    if router_logs=$(oc -n "$namespace" logs "$pod" -c "$container" --since=60m --tail=2000 2>/dev/null); then
+      printf '%s\n' "$router_logs" | awk '
+        NF {
+          line = tolower($0)
+          lines++
+          if (line ~ /(^|[^0-9])500([^0-9]|$)|internalservererror|internal_server_error/) counts["HTTP_500_OR_INTERNAL"]++
+          if (line ~ /context.{0,25}(length|window|limit)|maximum context|too many tokens/) counts["CONTEXT_LIMIT"]++
+          if (line ~ /invalid.{0,20}(parameter|argument|request)|badrequesterror|bad_request|unsupported.{0,20}(parameter|field|format)|response_format/) counts["REQUEST_OR_FORMAT"]++
+          if (line ~ /ratelimit|rate.limit|too many requests|resource.exhausted/) counts["RATE_LIMIT"]++
+          if (line ~ /timeout|timed out|deadline.exceeded/) counts["TIMEOUT"]++
+          if (line ~ /authenticationerror|permissiondeniederror|unauthorized|forbidden/) counts["AUTH_OR_PERMISSION"]++
+          if (line ~ /model.{0,20}(not found|unknown|invalid)|notfounderror|no deployment/) counts["MODEL_OR_ROUTE"]++
+          if (line ~ /connectionerror|connection error|connecterror|connection refused|dns|name resolution/) counts["NETWORK"]++
+          if (line ~ /typeerror|attributeerror|keyerror|valueerror|jsondecodeerror/) counts["APPLICATION_EXCEPTION"]++
+          if (line ~ /traceback|exception|(^|[^a-z])error([^a-z]|$)/) counts["ERROR_OR_EXCEPTION"]++
+        }
+        END {
+          printf "DEV_LLM_ROUTER_LOGS state=OK lines=%d\n", lines
+          for (code in counts) printf "DEV_LLM_ROUTER_ERROR category=%s lines=%d\n", code, counts[code]
+        }
+      '
+    else
+      echo 'DEV_LLM_ROUTER_LOGS state=LOGS_UNAVAILABLE'
+    fi
   done
 done
 

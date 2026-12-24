@@ -5,6 +5,52 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it("summarizes router errors without exposing log content", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-router-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/litellm-router-demo ;;
+  *"get pod litellm-router-demo -o jsonpath={.spec.containers"*) echo litellm-router ;;
+  *"logs litellm-router-demo"*) echo '500 InternalServerError private-question secret=private-token'; echo 'TypeError unsupported parameter private-answer'; echo 'connection refused' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_LLM_ROUTER_LOGS state=OK lines=3");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=HTTP_500_OR_INTERNAL lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=REQUEST_OR_FORMAT lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=APPLICATION_EXCEPTION lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=NETWORK lines=1");
+    expect(output).not.toContain("private-question");
+    expect(output).not.toContain("private-token");
+    expect(output).not.toContain("private-answer");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("reports unavailable router logs without exposing the error", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-router-denied-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/litellm-router-demo ;;
+  *"get pod litellm-router-demo -o jsonpath={.spec.containers"*) echo litellm-router ;;
+  *"logs litellm-router-demo"*) echo 'private-token' >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_LLM_ROUTER_LOGS state=LOGS_UNAVAILABLE");
+    expect(output).not.toContain("private-token");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("includes safe classifier model diagnostics from Hermes logs", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-model-"));
   try {
@@ -44,7 +90,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers"*) echo worker ;;
-  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=THREAD_ROOT code=OK'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY'; echo 'DEV_MM_DELIVERY stage=THREAD httpStatus=400'; echo 'DEV_MM_DELIVERY stage=DM httpStatus=400 secret=private-data'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
+  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=THREAD_ROOT code=OK'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=UNAVAILABLE'; echo 'DEV_MM_DELIVERY stage=THREAD httpStatus=400'; echo 'DEV_MM_DELIVERY stage=DM httpStatus=400 secret=private-data'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -56,6 +102,7 @@ esac
     expect(output).toContain("DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN");
     expect(output).toContain("DEV_MM_HERMES stage=THREAD_ROOT code=OK");
     expect(output).toContain("DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY");
+    expect(output).toContain("DEV_MM_HERMES stage=THREAD_PLAN code=UNAVAILABLE");
     expect(output).toContain("DEV_MM_DELIVERY stage=THREAD httpStatus=400");
     expect(output).not.toContain("private-data");
   } finally {

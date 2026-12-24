@@ -312,6 +312,18 @@ describe("worker Hermes intent handling", () => {
     }
   });
 
+  it("reports a thread model outage instead of asking to identify the person again", async () => {
+    fixtures.message = "@awp-bot какой номер задачи?";
+    fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot какие задачи у Ивашкина" });
+    fixtures.threadPlan.mockResolvedValue("UNAVAILABLE");
+    const { worker } = setup(vi.fn().mockResolvedValue("UNKNOWN"), enabled, undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Не удалось обработать продолжение диалога. Попробуйте ещё раз позже.",
+    }));
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
+  });
+
   it("asks for a person again if the root was not successfully delivered", async () => {
     fixtures.message = "@awp-bot а какой номер задачи";
     fixtures.root.mockResolvedValue({ postId: "root", message: "@awp-bot есть задачи на Ивашкин" });

@@ -624,12 +624,17 @@ export function createDevMmPollLoop(input: {
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
               const proposed = choice.state === "UNAVAILABLE" ? "CLARIFY" : await input.planThread(root.message, message, history.map((entry) => entry.message), dialogue);
               plan = parseDevMmThreadPlan(typeof proposed === "string" ? { action: proposed } : proposed, [message, ...history.map((entry) => entry.message), ...dialogue.map((entry) => entry.message)]);
-              logDevMmHermes("THREAD_PLAN", plan.action === "CLARIFY" ? "CLARIFY" : "OK");
+              logDevMmHermes("THREAD_PLAN", plan.action === "CLARIFY" ? "CLARIFY" : plan.action === "UNAVAILABLE" ? "UNAVAILABLE" : "OK");
             } catch (error) {
               logDevMmHermes("THREAD_PLAN", devMmHermesFailure(error));
               plan = { action: "CLARIFY" };
             }
-            if (plan.action !== "INDEPENDENT") {
+            if (plan.action === "UNAVAILABLE") {
+              chatAnswer = undefined;
+              clarification = undefined;
+              beforePrivateSend = undefined;
+              answer = { state: "ANSWER", text: "Не удалось обработать продолжение диалога. Попробуйте ещё раз позже." };
+            } else if (plan.action !== "INDEPENDENT") {
               chatAnswer = undefined;
               clarification = undefined;
               beforePrivateSend = undefined;
