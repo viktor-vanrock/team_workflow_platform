@@ -58,7 +58,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.t
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts", () => ({
   readDevMmPollInput: async () => fixtures.message,
-  readDevMmPollDeliveryRoot: async () => "root",
+  readDevMmPollDeliveryRoot: async () => (await fixtures.root())?.postId ?? "post",
   readDevMmPollPage: async () => "ACCEPTED",
   readDevMmPollThreadRoot: fixtures.root,
   readDevMmPollThreadHistory: fixtures.history,
@@ -183,6 +183,30 @@ describe("worker Hermes intent handling", () => {
       expect.objectContaining({ text: "Привет" }),
     );
     expect(fixtures.deliver).not.toHaveBeenCalled();
+  });
+
+  it("answers an exact standalone greeting publicly even when Hermes returns no plan", async () => {
+    fixtures.message = "@awp-bot привет";
+    const chat = vi.fn();
+    const { worker } = setup(vi.fn().mockResolvedValue("UNKNOWN"),
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" }, chat, undefined, undefined, undefined, undefined, true);
+    await worker.run();
+    expect(fixtures.publicDeliver).toHaveBeenCalledWith(expect.objectContaining({ text: "Привет", threadRootId: "post" }));
+    expect(fixtures.deliver).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("uses the authorized private task lookup for an explicit named question without a Hermes plan", async () => {
+    fixtures.message = "@awp-bot Какие задачи у Ивашкина";
+    vi.mocked(answerDevMmLiveNamedAssignee).mockResolvedValue({ state: "ANSWER", text: "QA-1: NEW" });
+    const { worker } = setup(vi.fn().mockRejectedValue(new Error("unavailable")), enabled,
+      undefined, undefined, undefined, undefined, vi.fn(), true);
+    await worker.run();
+    expect(answerDevMmLiveNamedAssignee).toHaveBeenCalledWith(expect.objectContaining({
+      principalId: "principal", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "LIST" },
+    }));
+    expect(fixtures.deliver).toHaveBeenCalledWith(expect.objectContaining({ text: "QA-1: NEW", beforePrivateSend: expect.any(Function) }));
+    expect(fixtures.publicDeliver).not.toHaveBeenCalled();
   });
 
   it("uses the self-assigned tool without trusting a model-provided identity", async () => {

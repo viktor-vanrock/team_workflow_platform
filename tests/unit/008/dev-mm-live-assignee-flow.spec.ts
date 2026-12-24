@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
+import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion, parseDevMmStandaloneNamedTasks } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { readDevMmLiveAssignees } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignees.ts";
 import { createDevMmLiveClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts";
 
@@ -44,6 +44,14 @@ it("recognizes only an unfiltered explicit existence question for fallback", () 
   expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин Александр Владимирович?")).toEqual({
     intent: "ASSIGNED_PERSON", name: "Ивашкин Александр Владимирович", operation: "COUNT",
   });
+});
+
+it("does not fall back to a person search for an ambiguous or filtered question", () => {
+  expect(parseDevMmStandaloneNamedTasks("@awp-bot Сколько задач есть у Ивашкина?")).toEqual({
+    intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT",
+  });
+  expect(parseDevMmStandaloneNamedTasks("@awp-bot Какие задачи у Ивашкина в работе?")).toBeUndefined();
+  expect(parseDevMmStandaloneNamedTasks("@awp-bot Какие задачи у него?")).toBeUndefined();
 });
 
 it("does not accept a list for an explicit count question or invent a count for a list", async () => {

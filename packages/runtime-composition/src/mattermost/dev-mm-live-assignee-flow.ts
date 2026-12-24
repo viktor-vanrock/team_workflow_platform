@@ -5,6 +5,18 @@ import { formatDevMmLiveAssigneeAnswer } from "./dev-mm-live-assignee-answer.ts"
 import { readDevMmLiveAssignees } from "./dev-mm-live-assignees.ts";
 import { createDevMmLiveClarification } from "./dev-mm-live-clarifications.ts";
 
+export function parseDevMmStandaloneNamedTasks(message: string):
+  | { intent: "ASSIGNED_PERSON"; name: string; operation: "COUNT" | "LIST" }
+  | undefined {
+  const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
+  const match = /^(какие|сколько)\s+(?:задачи|задач)\s+(?:есть\s+)?у\s+([^?.!]+)[?.!]*$/iu.exec(text);
+  if (!match) return undefined;
+  const name = match[2]!.trim().replace(/\s+/gu, " ");
+  if (!name || name.length > 100 || !/^[А-ЯЁ][а-яё'’-]+(?: [А-ЯЁ][а-яё'’-]+){0,2}$/u.test(name))
+    return undefined;
+  return { intent: "ASSIGNED_PERSON", name, operation: /^сколько$/iu.test(match[1]!) ? "COUNT" : "LIST" };
+}
+
 export function parseDevMmNamedExistenceQuestion(message: string):
   | { intent: "ASSIGNED_PERSON"; name: string; operation: "COUNT" }
   | undefined {

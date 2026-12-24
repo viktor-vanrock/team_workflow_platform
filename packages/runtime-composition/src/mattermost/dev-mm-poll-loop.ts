@@ -17,7 +17,7 @@ import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
 import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
 import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
-import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion } from "./dev-mm-live-assignee-flow.ts";
+import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion, parseDevMmStandaloneNamedTasks } from "./dev-mm-live-assignee-flow.ts";
 import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
 import { type DevMmPollAuthorization, devMmPollThreadMessage } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
@@ -358,6 +358,18 @@ export function createDevMmPollLoop(input: {
           (input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" || !input.classify)
         ) {
           logDevMmHermes("CLASSIFIER", "DISABLED");
+        }
+        if (input.toolPlan && expectedPrincipalId && deliveryRoot === item.postId && intent.kind === "UNKNOWN" && !chatAnswer) {
+          const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
+          if (input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" && /^привет[.!]*$/iu.test(text)) {
+            chatAnswer = "Привет";
+          } else if (input.readAssigneeIdentity && (planUnavailable || namedClassification === "GENERAL")) {
+            const explicit = parseDevMmStandaloneNamedTasks(message);
+            if (explicit) {
+              namedClassification = explicit;
+              intent = { kind: "ASSIGNEE" };
+            }
+          }
         }
         let answer = await input.source.transaction((manager) =>
           answerDevMmPollRequest(
