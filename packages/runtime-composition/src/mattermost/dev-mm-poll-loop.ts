@@ -697,6 +697,7 @@ export function createDevMmPollLoop(input: {
                 throw new Error("DEV_MM_POLL_AUTH_DENIED");
               plan = preparedThread.plan;
               logDevMmHermes("THREAD_PLAN", plan.action === "CLARIFY" ? "CLARIFY" : plan.action === "UNAVAILABLE" ? "UNAVAILABLE" : "OK");
+              console.log(`DEV_MM_THREAD_ACTION action=${plan.action}`);
             } catch (error) {
               logDevMmHermes("THREAD_PLAN", devMmHermesFailure(error));
               throw error;

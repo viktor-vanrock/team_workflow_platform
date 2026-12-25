@@ -439,6 +439,7 @@ describe("worker Hermes intent handling", () => {
       await worker.run();
       expect(log).toHaveBeenCalledWith("DEV_MM_HERMES stage=THREAD_ROOT code=UNKNOWN");
       expect(log).toHaveBeenCalledWith("DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY");
+      expect(log).toHaveBeenCalledWith("DEV_MM_THREAD_ACTION action=CLARIFY");
       expect(log.mock.calls.flat().join(" ")).not.toContain("Ивашкина");
     } finally {
       log.mockRestore();

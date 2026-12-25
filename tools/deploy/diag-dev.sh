@@ -131,6 +131,8 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_THREAD_ACTION action=(INDEPENDENT|COUNT|LIST|KEYS|STATUS|DESCRIPTION|CHAT|CLARIFY|UNAVAILABLE)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|UNAVAILABLE|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_CONTEXT stage=(PUBLIC_ROOT|DIRECT|DIRECT_PLAN|DIRECT_DELIVERY) code=(NO_THREAD|ROOT_UNAVAILABLE|READY|NOT_DELIVERED|PICKED|CONTEXT_UNAVAILABLE|WAIT|CONSUMED|DENIED|INDEPENDENT|COUNT|LIST|KEYS|STATUS|DESCRIPTION|CLARIFY|UNAVAILABLE|DELIVERED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|OTHER|AMBIGUOUS)([^[:alnum:]_]|$)/)) {

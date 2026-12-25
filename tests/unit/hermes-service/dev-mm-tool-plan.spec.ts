@@ -198,6 +198,22 @@ it("returns the thread action and source classification together", async () => {
   expect(model).toHaveBeenCalledOnce();
 });
 
+it("retries a normalized surname from a bot reply and preserves the literal earlier question", async () => {
+  const request = { rootMessage: "@awp-bot какие задачи у Ивашки", message: "@awp-bot какие статусы его задач", dialogue: [
+    { role: "USER" as const, message: "@awp-bot какие задачи у Ивашки" },
+    { role: "BOT" as const, message: "Ивашкин: QA-1 — задача: NEW" },
+  ] };
+  const model = vi.fn()
+    .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "LIST" } })
+    .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "LIST", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } })))
+    .toEqual({ action: "LIST", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
+  expect(await planDevMmThread({ ...request, message: "какой статус QA-1?" }, async () => ({ action: "STATUS", taskKey: "QA-1" })))
+    .toEqual({ action: "STATUS", taskKey: "QA-1" });
+});
+
 it("does not repeat a thread model request after a server error", async () => {
   const request = { rootMessage: "Какие задачи у Иванова?", message: "Какой номер?" };
   const failure = new HermesModelFailure({ reasonCode: "MODEL_HTTP_ERROR", httpStatus: 500 });
