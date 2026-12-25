@@ -20,6 +20,10 @@ mask_sensitive_lines() {
 
 worker_logs() {
   mask_sensitive_lines | awk '
+    function timeprefix() {
+      if (match($0, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z/)) return substr($0, RSTART, RLENGTH) " "
+      return ""
+    }
     function field(kind, value) {
       if (kind == "reason") {
         if (!match($0, /reasonCode[[:space:]]*=[[:space:]]*[[:alnum:]_.-]+|"reasonCode"[[:space:]]*:[[:space:]]*"[[:alnum:]_.-]+"/)) return ""
@@ -131,8 +135,10 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_NAMED stage=(CLASSIFICATION|INITIAL|MATCH|RECHECK) state=(INVALID|UNSUPPORTED|SOURCE_MISMATCH|OK|DENIED|UNAVAILABLE|TOO_MANY|CHANGED|NOT_FOUND|ANSWER|OPTIONS)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_REPLIES stage=(READ|VERIFY) state=(OK|NO_CHANNEL|EMPTY|DENIED|UNAVAILABLE) posts=[0-9]+ accepted=[0-9]+([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CONTEXT stage=PREPARE candidates=[0-9]+ accepted=[0-9]+ private=[0-9]+ choice=(NONE|SELECTED|UNAVAILABLE)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CONTEXT stage=MODEL users=[0-9]+ bots=[0-9]+([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_RESULT state=(ANSWER|DENIED) source=(MATCH|CHOICE|MISSING)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_EXEC reason=(CLASSIFICATION_INVALID|PERSON_MISSING|NAMED_RESULT|NAMED_UNAVAILABLE|ACTION_UNSUPPORTED|TASK_READER_MISSING|INITIAL_DENIED|INITIAL_UNAVAILABLE|PERSON_NOT_FOUND|PERSON_AMBIGUOUS|PERSON_UNVERIFIED|RECHECK_DENIED|RECHECK_CHANGED|KEYS_RESULT|LIST_RESULT|MULTIPLE_KEYS|TASK_NOT_FOUND|TASK_AMBIGUOUS|TASK_RESULT|TASK_READ_FAILED) state=(ANSWER|DENIED)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_THREAD_ACTION action=(INDEPENDENT|COUNT|LIST|KEYS|STATUS|DESCRIPTION|CHAT|CLARIFY|UNAVAILABLE)([^[:alnum:]_]|$)/)) {
-        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|UNAVAILABLE|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_CONTEXT stage=(PUBLIC_ROOT|DIRECT|DIRECT_PLAN|DIRECT_DELIVERY) code=(NO_THREAD|ROOT_UNAVAILABLE|READY|NOT_DELIVERED|PICKED|CONTEXT_UNAVAILABLE|WAIT|CONSUMED|DENIED|INDEPENDENT|COUNT|LIST|KEYS|STATUS|DESCRIPTION|CLARIFY|UNAVAILABLE|DELIVERED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|OTHER|AMBIGUOUS)([^[:alnum:]_]|$)/)) {
@@ -191,13 +197,19 @@ worker_logs() {
 
 safe_logs() {
   mask_sensitive_lines | awk '
+    function timeprefix() {
+      if (match($0, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z/)) return substr($0, RSTART, RLENGTH) " "
+      return ""
+    }
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /DEV_MM_THREAD_ATTEMPT attempt=[12] outcome=(MODEL_ERROR|SOURCE_MATCH|SOURCE_MISMATCH|STATUS_TO_LIST|ACCEPTED)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_ATTEMPT attempt=[12] outcome=INVALID reason=(NOT_OBJECT|EXTRA_FIELD|ACTION_INVALID|CHAT_FIELDS|ANSWER_INVALID|ANSWER_UNEXPECTED|TASK_KEY_INVALID|TASK_KEY_NOT_IN_CONTEXT|CLASSIFICATION_INVALID|RESPONSE_INVALID|OTHER)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CLASSIFICATION attempt=[12] shape=NOT_OBJECT([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CLASSIFICATION attempt=[12] shape=OBJECT intent=(ASSIGNED_PERSON|ASSIGNED_LOGIN|ASSIGNED_SELF|LIST_TASKS|SEARCH_TASKS|MINE|STATUS|TASK_DETAILS|ASSIGNEE|GENERAL|UNKNOWN|OTHER) fields=[0-9]+ extra=[01] operation=(COUNT|LIST|MISSING|OTHER) name=(MISSING|TYPE|LENGTH|VALID|INVALID) login=(MISSING|TYPE|VALID|INVALID) scope=(MISSING|VALID|INVALID) statuses=(MISSING|ARRAY|TYPE)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_THREAD_FORMAT source=(PLAN|MODEL) reason=(NOT_OBJECT|EXTRA_FIELD|ACTION_INVALID|CHAT_FIELDS|ANSWER_INVALID|ANSWER_UNEXPECTED|TASK_KEY_INVALID|TASK_KEY_NOT_IN_CONTEXT|CLASSIFICATION_INVALID|RESPONSE_INVALID|OTHER)([^[:alnum:]_]|$)/)) {
-        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_HERMES_MODEL stage=(CLASSIFIER|THREAD|DIRECT) code=(MODEL_UNAVAILABLE|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_FORMAT_ERROR|MODEL_NETWORK_ERROR|MODEL_POLICY_DENIED|MODEL_UNKNOWN|CHAT_DISABLED) httpStatus=(0|[4-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
-        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
         line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
@@ -278,9 +290,9 @@ for pod in $pods; do
   esac
   for container in $containers; do
     echo "--- $pod / $container: current ---"
-    oc -n "$namespace" logs "$pod" -c "$container" --tail=200 2>&1 | safe_logs || true
+    oc -n "$namespace" logs "$pod" -c "$container" --tail=200 --timestamps=true 2>&1 | safe_logs || true
     echo "--- $pod / $container: previous ---"
-    oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 2>&1 | safe_logs || true
+    oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 --timestamps=true 2>&1 | safe_logs || true
   done
   for container in $containers; do
     for log_kind in current previous; do

@@ -236,6 +236,7 @@ export function createDevMmPollLoop(input: {
                   renew: async () => { await store.renew(lease!); } });
               };
               const privateReplies = await readReplies();
+              console.log(`DEV_MM_THREAD_CONTEXT stage=PREPARE candidates=${Math.min(candidates.length, 50)} accepted=${Math.min(history.length, 50)} private=${Math.min(privateReplies.length, 50)} choice=${choice.state}`);
               const publicDialogue = await readDevMmPollThreadPublicDialogue({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
               const acceptedHistory = new Set(history.map((entry) => entry.postId));
               const entries = [{ ...root, role: "USER" as const }, ...(publicDialogue.length
@@ -248,6 +249,7 @@ export function createDevMmPollLoop(input: {
               while (dialogue.length && (dialogue.length > 49 ||
                 dialogue.reduce((total, entry) => total + entry.message.length, message.length) > 6000 ||
                 Buffer.byteLength(JSON.stringify({ mode: "THREAD", rootMessage: root.message, message, history: history.map((entry) => entry.message), dialogue }), "utf8") > 16000)) dialogue.shift();
+              console.log(`DEV_MM_THREAD_CONTEXT stage=MODEL users=${Math.min(dialogue.filter((entry) => entry.role === "USER").length, 50)} bots=${Math.min(dialogue.filter((entry) => entry.role === "BOT").length, 50)}`);
               const currentAuthority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId));
               const currentRoot = await readRoot();
               const currentHistory = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
@@ -743,6 +745,7 @@ export function createDevMmPollLoop(input: {
                 renew: async () => { await store.renew(lease!); },
               };
               const threadAnswer = await answerDevMmThread(threadInput);
+              console.log(`DEV_MM_THREAD_RESULT state=${threadAnswer.state} source=${assigneeContext ? "MATCH" : choice.state === "SELECTED" ? "CHOICE" : "MISSING"}`);
               answer = threadAnswer;
               if (threadAnswer.state === "ANSWER") {
                 const sameRoot = async () => {

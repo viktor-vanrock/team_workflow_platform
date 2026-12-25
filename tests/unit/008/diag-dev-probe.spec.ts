@@ -93,7 +93,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/hermes-demo ;;
   *"get pod hermes-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod hermes-demo -o jsonpath={.spec.containers"*) echo hermes ;;
-  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=private-data'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
+  *"logs hermes-demo"*) echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0'; echo 'DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500'; echo '2026-12-25T06:57:01.123Z DEV_MM_THREAD_ATTEMPT attempt=1 outcome=INVALID reason=CLASSIFICATION_INVALID'; echo 'DEV_MM_THREAD_CLASSIFICATION attempt=1 shape=OBJECT intent=ASSIGNED_PERSON fields=41 extra=1 operation=OTHER name=INVALID login=MISSING scope=MISSING statuses=MISSING'; echo 'DEV_MM_THREAD_CLASSIFICATION attempt=2 shape=OBJECT intent=private-data'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS'; echo 'DEV_MM_THREAD_FORMAT source=PLAN reason=private-data'; echo 'DEV_MM_HERMES_MODEL stage=CLASSIFIER code=MODEL_HTTP_ERROR httpStatus=401 secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -108,6 +108,8 @@ esac
     expect(output).toContain("DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_TIMEOUT httpStatus=0");
     expect(output).toContain("DEV_MM_HERMES_MODEL stage=DIRECT code=MODEL_HTTP_ERROR httpStatus=500");
     expect(output).toContain("DEV_MM_THREAD_FORMAT source=PLAN reason=CHAT_FIELDS");
+    expect(output).toContain("2026-12-25T06:57:01.123Z DEV_MM_THREAD_ATTEMPT attempt=1 outcome=INVALID reason=CLASSIFICATION_INVALID");
+    expect(output).toContain("DEV_MM_THREAD_CLASSIFICATION attempt=1 shape=OBJECT intent=ASSIGNED_PERSON fields=41 extra=1 operation=OTHER name=INVALID login=MISSING scope=MISSING statuses=MISSING");
     expect(output).not.toContain("private-data");
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -124,7 +126,7 @@ case "$*" in
   *"get pods -o name"*) echo pod/worker-demo ;;
   *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
   *"get pod worker-demo -o jsonpath={.spec.containers"*) echo worker ;;
-  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=THREAD_ROOT code=OK'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=UNAVAILABLE'; echo 'DEV_MM_THREAD_ACTION action=LIST'; echo 'DEV_MM_THREAD_ACTION action=private-data'; echo 'DEV_MM_CONTEXT stage=PUBLIC_ROOT code=NOT_DELIVERED'; echo 'DEV_MM_CONTEXT stage=DIRECT_PLAN code=KEYS'; echo 'DEV_MM_CONTEXT stage=DIRECT_DELIVERY code=DELIVERED secret=private-data'; echo 'DEV_MM_DELIVERY stage=THREAD httpStatus=400'; echo 'DEV_MM_DELIVERY stage=DM httpStatus=400 secret=private-data'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
+  *"logs worker-demo"*) echo 'DEV_MM_HERMES stage=CLASSIFIER code=UNKNOWN'; echo 'DEV_MM_HERMES stage=THREAD_ROOT code=OK'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY'; echo 'DEV_MM_HERMES stage=THREAD_PLAN code=UNAVAILABLE'; echo 'DEV_MM_THREAD_ACTION action=LIST'; echo 'DEV_MM_THREAD_CONTEXT stage=PREPARE candidates=2 accepted=1 private=1 choice=NONE'; echo 'DEV_MM_THREAD_CONTEXT stage=MODEL users=1 bots=1'; echo 'DEV_MM_THREAD_REPLIES stage=VERIFY state=OK posts=2 accepted=1'; echo 'DEV_MM_THREAD_EXEC reason=TASK_RESULT state=ANSWER'; echo 'DEV_MM_THREAD_RESULT state=ANSWER source=MATCH'; echo 'DEV_MM_THREAD_ACTION action=private-data'; echo 'DEV_MM_CONTEXT stage=PUBLIC_ROOT code=NOT_DELIVERED'; echo 'DEV_MM_CONTEXT stage=DIRECT_PLAN code=KEYS'; echo 'DEV_MM_CONTEXT stage=DIRECT_DELIVERY code=DELIVERED secret=private-data'; echo 'DEV_MM_DELIVERY stage=THREAD httpStatus=400'; echo 'DEV_MM_DELIVERY stage=DM httpStatus=400 secret=private-data'; echo 'DEV_MM_HERMES stage=CHAT code=FAILED secret=private-data' ;;
 esac
 `,
       { mode: 0o755 },
@@ -137,6 +139,11 @@ esac
     expect(output).toContain("DEV_MM_HERMES stage=THREAD_ROOT code=OK");
     expect(output).toContain("DEV_MM_HERMES stage=THREAD_PLAN code=CLARIFY");
     expect(output).toContain("DEV_MM_THREAD_ACTION action=LIST");
+    expect(output).toContain("DEV_MM_THREAD_CONTEXT stage=PREPARE candidates=2 accepted=1 private=1 choice=NONE");
+    expect(output).toContain("DEV_MM_THREAD_CONTEXT stage=MODEL users=1 bots=1");
+    expect(output).toContain("DEV_MM_THREAD_REPLIES stage=VERIFY state=OK posts=2 accepted=1");
+    expect(output).toContain("DEV_MM_THREAD_EXEC reason=TASK_RESULT state=ANSWER");
+    expect(output).toContain("DEV_MM_THREAD_RESULT state=ANSWER source=MATCH");
     expect(output).not.toContain("DEV_MM_THREAD_ACTION action=private-data");
     expect(output).toContain("DEV_MM_HERMES stage=THREAD_PLAN code=UNAVAILABLE");
     expect(output).toContain("DEV_MM_CONTEXT stage=PUBLIC_ROOT code=NOT_DELIVERED");

@@ -11,7 +11,10 @@ export async function readDevMmThreadPrivateReplies(input: {
   open: (target: { authorId: string; principalId: string; channelId: string }) => ReturnType<typeof openDevMmClarificationHttp>;
 }): Promise<{ postId: string; sourcePostId: string; message: string }[]> {
   const channel = await input.store.directChannelForAuthor(input.lease, input.authorId, input.principalId);
-  if (!channel) return [];
+  if (!channel) {
+    console.log("DEV_MM_THREAD_REPLIES stage=READ state=NO_CHANNEL posts=0 accepted=0");
+    return [];
+  }
   const reader = await input.open(channel);
   try {
     const posts = await readDevMmDirectBotPosts({ ...channel, fetchPage: async (page, perPage) => {
@@ -25,6 +28,7 @@ export async function readDevMmThreadPrivateReplies(input: {
         !(await input.store.isDirectClarificationPrompt(input.lease, channel, post.postId)))
         replies.push({ ...post, sourcePostId: origin.sourcePostId });
     }
+    console.log(`DEV_MM_THREAD_REPLIES stage=READ state=OK posts=${Math.min(posts.length, 50)} accepted=${Math.min(replies.length, 50)}`);
     return replies;
   } finally {
     reader.close();

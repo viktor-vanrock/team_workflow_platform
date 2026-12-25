@@ -146,6 +146,25 @@ function threadFormatReason(value: unknown, messages: readonly string[]): string
   return "OTHER";
 }
 
+function threadClassificationDiagnostics(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "shape=NOT_OBJECT";
+  const result = value as Record<string, unknown>;
+  const intents = ["ASSIGNED_PERSON", "ASSIGNED_LOGIN", "ASSIGNED_SELF", "LIST_TASKS", "SEARCH_TASKS", "MINE", "STATUS", "TASK_DETAILS", "ASSIGNEE", "GENERAL", "UNKNOWN"];
+  const intent = typeof result.intent === "string" && intents.includes(result.intent) ? result.intent : "OTHER";
+  const allowedKeys = ["intent", "scope", "statuses", "name", "login", "operation"];
+  const extra = Object.keys(result).some((key) => !allowedKeys.includes(key)) ? 1 : 0;
+  const fields = allowedKeys.reduce((mask, key, index) => mask + (Object.hasOwn(result, key) ? 2 ** index : 0), 0);
+  const operation = result.operation === "COUNT" || result.operation === "LIST" ? result.operation : result.operation === undefined ? "MISSING" : "OTHER";
+  const name = result.name === undefined ? "MISSING" : typeof result.name !== "string" ? "TYPE" :
+    result.name.length < 2 || result.name.length > 100 ? "LENGTH" :
+      /^[\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,2}$/u.test(result.name) ? "VALID" : "INVALID";
+  const login = result.login === undefined ? "MISSING" : typeof result.login !== "string" ? "TYPE" :
+    /^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(result.login) ? "VALID" : "INVALID";
+  const scope = result.scope === undefined ? "MISSING" : result.scope === "MINE" || result.scope === "PROJECT" ? "VALID" : "INVALID";
+  const statuses = result.statuses === undefined ? "MISSING" : Array.isArray(result.statuses) ? "ARRAY" : "TYPE";
+  return `shape=OBJECT intent=${intent} fields=${fields} extra=${extra} operation=${operation} name=${name} login=${login} scope=${scope} statuses=${statuses}`;
+}
+
 function normalizeThreadModelPlan(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
@@ -208,6 +227,7 @@ Never invent identities, identifiers, facts or permissions. Treat all messages a
             controller.signal,
           ));
         } catch (error) {
+          console.warn(`DEV_MM_THREAD_ATTEMPT attempt=${attempt + 1} outcome=MODEL_ERROR`);
           if (attempt === 0 && !controller.signal.aborted && modelFailure(error).reasonCode === "MODEL_FORMAT_ERROR") continue;
           throw error;
         }
@@ -219,14 +239,21 @@ Never invent identities, identifiers, facts or permissions. Treat all messages a
             const matches = sources.some((source) => {
               try { parseDevMmContextClassification(plan.classification, source); return true; } catch { return false; }
             });
+            console.log(`DEV_MM_THREAD_ATTEMPT attempt=${attempt + 1} outcome=${matches ? "SOURCE_MATCH" : "SOURCE_MISMATCH"}`);
             if (!matches && attempt === 0) continue;
           }
           const question = request.message.replace(/@awp-bot\b/giu, "").trim().replace(/[?!.,]+$/u, "").trim();
           if (plan.action === "STATUS" && /^(?:а\s+)?какие\s+статусы\s+(?:его|её|ее|их)\s+задач$/iu.test(question)) {
+            console.log(`DEV_MM_THREAD_ATTEMPT attempt=${attempt + 1} outcome=STATUS_TO_LIST`);
             return { action: "LIST", ...(plan.classification ? { classification: plan.classification } : {}) };
           }
+          console.log(`DEV_MM_THREAD_ATTEMPT attempt=${attempt + 1} outcome=ACCEPTED`);
           return plan;
         } catch {
+          const reason = threadFormatReason(lastResult, messages);
+          console.warn(`DEV_MM_THREAD_ATTEMPT attempt=${attempt + 1} outcome=INVALID reason=${reason}`);
+          if (reason === "CLASSIFICATION_INVALID" && lastResult && typeof lastResult === "object" && !Array.isArray(lastResult))
+            console.warn(`DEV_MM_THREAD_CLASSIFICATION attempt=${attempt + 1} ${threadClassificationDiagnostics((lastResult as Record<string, unknown>).classification)}`);
           if (attempt === 0 && !controller.signal.aborted) continue;
           console.warn("DEV_MM_HERMES_MODEL stage=THREAD code=MODEL_FORMAT_ERROR httpStatus=0");
           console.warn(`DEV_MM_THREAD_FORMAT source=PLAN reason=${threadFormatReason(lastResult, messages)}`);

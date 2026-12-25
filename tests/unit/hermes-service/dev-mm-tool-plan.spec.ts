@@ -198,6 +198,21 @@ it("returns the thread action and source classification together", async () => {
   expect(model).toHaveBeenCalledOnce();
 });
 
+it("reports safe classification shape for both invalid model attempts without logging model values", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const model = vi.fn()
+      .mockResolvedValueOnce({ action: "STATUS", classification: { intent: "ASSIGNED_PERSON", name: "private name 123", operation: "STATUS", unexpected: "private data" } })
+      .mockResolvedValueOnce({ action: "STATUS", classification: { intent: "ASSIGNED_PERSON", name: "Иванова" } });
+    await expect(planDevMmThread({ rootMessage: "Задачи Иванова", message: "Какой статус?" }, model)).resolves.toEqual({ action: "UNAVAILABLE" });
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_ATTEMPT attempt=1 outcome=INVALID reason=CLASSIFICATION_INVALID");
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_CLASSIFICATION attempt=1 shape=OBJECT intent=ASSIGNED_PERSON fields=41 extra=1 operation=OTHER name=INVALID login=MISSING scope=MISSING statuses=MISSING");
+    expect(warn).toHaveBeenCalledWith("DEV_MM_THREAD_CLASSIFICATION attempt=2 shape=OBJECT intent=ASSIGNED_PERSON fields=9 extra=0 operation=MISSING name=VALID login=MISSING scope=MISSING statuses=MISSING");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("Иванова");
+  } finally { warn.mockRestore(); }
+});
+
 it("retries a normalized surname from a bot reply and preserves the literal earlier question", async () => {
   const request = { rootMessage: "@awp-bot какие задачи у Ивашки", message: "@awp-bot какие статусы его задач", dialogue: [
     { role: "USER" as const, message: "@awp-bot какие задачи у Ивашки" },

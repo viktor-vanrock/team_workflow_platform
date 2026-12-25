@@ -48,6 +48,7 @@ export async function answerDevMmLiveNamedAssignee(input: {
   try {
     classification = parseDevMmClassifierResponse(input.classification);
   } catch {
+    console.log("DEV_MM_NAMED stage=CLASSIFICATION state=INVALID");
     return null;
   }
   const asksCount = /сколько|число|количество/iu.test(input.message);
@@ -60,22 +61,30 @@ export async function answerDevMmLiveNamedAssignee(input: {
       (classification.operation === "COUNT" && !asksCount && !asksExistence) ||
       (classification.operation === "LIST" && asksCount)
     ))
-  )
+  ) {
+    console.log("DEV_MM_NAMED stage=CLASSIFICATION state=UNSUPPORTED");
     return null;
+  }
   const name = classification.intent === "ASSIGNED_LOGIN" ? classification.login : classification.name;
-  if (classification.intent === "ASSIGNED_LOGIN" && !devMmLoginInMessage(input.message, name)) return null;
+  if (classification.intent === "ASSIGNED_LOGIN" && !devMmLoginInMessage(input.message, name)) {
+    console.log("DEV_MM_NAMED stage=CLASSIFICATION state=SOURCE_MISMATCH");
+    return null;
+  }
   const read = async () => await readDevMmLiveAssignees(input);
   const first = await read();
+  console.log(`DEV_MM_NAMED stage=INITIAL state=${first.state}`);
   if (first.state === "DENIED") return { state: "DENIED" };
   if (first.state !== "OK")
     return { state: "ANSWER", text: "Не удалось проверить исполнителей задач AWP. Попробуйте позже." };
   const answer = formatDevMmLiveAssigneeAnswer({
     message: input.message, name, operation: input.threadOperation ?? classification.operation, assignees: first.assignees,
   });
+  console.log(`DEV_MM_NAMED stage=MATCH state=${answer.state}`);
   if (answer.state === "INVALID") return null;
   if (answer.state === "TOO_MANY")
     return { state: "ANSWER", text: "Подходит слишком много людей. Укажите имя и фамилию или Jira-логин." };
   const current = await read();
+  console.log(`DEV_MM_NAMED stage=RECHECK state=${current.state === "OK" && JSON.stringify(current.assignees) !== JSON.stringify(first.assignees) ? "CHANGED" : current.state}`);
   if (current.state === "DENIED") return { state: "DENIED" };
   if (current.state !== "OK" || JSON.stringify(current.assignees) !== JSON.stringify(first.assignees))
     return { state: "ANSWER", text: "Данные исполнителей изменились или недоступны. Попробуйте позже." };
