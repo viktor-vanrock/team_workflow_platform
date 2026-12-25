@@ -35,14 +35,14 @@ export async function answerDevMmThread(input: {
     if (!input.selectedChoice) return outcome("CLASSIFICATION_INVALID", clarify);
   }
   if (!input.selectedChoice && classification?.intent !== "ASSIGNED_PERSON" && classification?.intent !== "ASSIGNED_LOGIN") return outcome("PERSON_MISSING", clarify);
-  if (!input.selectedChoice && (input.action === "COUNT" || input.action === "LIST")) {
+  if (!input.selectedChoice && (input.action === "COUNT" || input.action === "LIST" || input.action === "STATUSES")) {
     const answer = await answerDevMmLiveNamedAssignee({
       ...input, message: input.rootMessage, classification,
       ...(input.rootMessage !== input.message ? { threadOperation: input.action } : {}),
     });
     return outcome(answer ? "NAMED_RESULT" : "NAMED_UNAVAILABLE", answer ?? clarify);
   }
-  if (input.action !== "STATUS" && input.action !== "DESCRIPTION" && input.action !== "COUNT" && input.action !== "LIST" && input.action !== "KEYS") return outcome("ACTION_UNSUPPORTED", clarify);
+  if (input.action !== "STATUS" && input.action !== "DESCRIPTION" && input.action !== "COUNT" && input.action !== "LIST" && input.action !== "STATUSES" && input.action !== "KEYS") return outcome("ACTION_UNSUPPORTED", clarify);
   if ((input.action === "STATUS" || input.action === "DESCRIPTION") && !input.readTask) return outcome("TASK_READER_MISSING", clarify);
   const name = classification?.intent === "ASSIGNED_PERSON" ? classification.name : classification?.intent === "ASSIGNED_LOGIN" ? classification.login : "";
   const read = async () => await readDevMmLiveAssignees(input);
@@ -58,7 +58,7 @@ export async function answerDevMmThread(input: {
       devMmDialogueLoginDigest(candidate.connectionId, candidate.login) === input.selectedChoice!.loginDigest)
     : findDevMmLiveAssignee({ message: input.rootMessage, name, assignees: initial.assignees });
   if (!assignee) return outcome("PERSON_UNVERIFIED", clarify);
-  if (input.action === "COUNT" || input.action === "LIST" || input.action === "KEYS") {
+  if (input.action === "COUNT" || input.action === "LIST" || input.action === "STATUSES" || input.action === "KEYS") {
     const current = await read();
     if (current.state === "DENIED") return outcome("RECHECK_DENIED", { state: "DENIED" });
     if (current.state !== "OK" || JSON.stringify(current.assignees) !== JSON.stringify(initial.assignees))

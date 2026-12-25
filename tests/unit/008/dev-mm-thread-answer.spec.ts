@@ -35,6 +35,13 @@ it("returns only verified task numbers when requested", async () => {
   expect(await answerDevMmThread({ ...input, action: "KEYS" })).toMatchObject({ text: expect.stringContaining("Не удалось") });
 });
 
+it("returns statuses for the verified person without exposing task names or keys", async () => {
+  vi.mocked(readDevMmLiveAssignees).mockResolvedValue({ state: "OK", assignees: [{ ...assignee, tasks: [task, { ...task, binding_id: "other", external_key: "QA-2", status: "BLOCKED" }] }] });
+  expect(await answerDevMmThread({ ...input, message: "Только статусы", action: "STATUSES" })).toEqual({ state: "ANSWER", text: "NEW\nBLOCKED" });
+  expect(readDevMmLiveAssignees).toHaveBeenCalledTimes(2);
+  expect(readTask).not.toHaveBeenCalled();
+});
+
 it("counts tasks for a person mentioned in an earlier Jira lookup, not a task query", async () => {
   const followUp = {
     ...input, rootMessage: "Найди Ивашкина в Jira", message: "Сколько задач на нём?", action: "COUNT" as const,

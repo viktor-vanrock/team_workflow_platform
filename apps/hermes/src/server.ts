@@ -6,6 +6,7 @@ import {
   classifyDevMmMessage,
   hermesBodyLimit,
   type HermesServiceConfig,
+  modelFailure,
   parseDevMmChatRequest,
   parseDevMmClassifierRequest,
   parseHermesContextRequest,
@@ -13,6 +14,7 @@ import {
   planDevMmDirect,
   planDevMmThread,
   planDevMmTools,
+  runDevMmAgentModelTurn,
   runHermesContext,
   runProjectModel,
 } from "@awp/runtime-composition";
@@ -92,6 +94,18 @@ export function createHermesServer(config: HermesServiceConfig) {
           const input = await body(request);
           if (input && typeof input === "object" && !Array.isArray(input) && "mode" in input) {
             const candidate = input as Record<string, unknown>;
+            if (candidate.mode === "AGENT" && Object.keys(candidate).length === 2 && "messages" in candidate) {
+              if (!config.devMmAgentModel) return send(response, 503, { code: "HERMES_AGENT_UNAVAILABLE" });
+              try {
+                return send(response, 200, await runDevMmAgentModelTurn(candidate.messages, config.devMmAgentModel, config.modelTimeoutMs));
+              } catch (error) {
+                const formatError = error instanceof Error && ["HERMES_CONTRACT_INVALID", "DEV_MM_AGENT_PROTOCOL_INVALID", "DEV_MM_AGENT_MODEL_RESPONSE_INVALID"].includes(error.message);
+                const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+                const failure: { reasonCode: string; httpStatus?: number } = formatError ? { reasonCode: "MODEL_FORMAT_ERROR" } : modelFailure(error, timeout);
+                console.warn(`DEV_MM_HERMES_MODEL stage=AGENT code=${failure.reasonCode} httpStatus=${failure.httpStatus ?? 0}`);
+                return send(response, 503, { code: "HERMES_AGENT_UNAVAILABLE" });
+              }
+            }
             if (candidate.mode === "DIRECT" && Object.keys(candidate).length === 2 && "messages" in candidate) {
               return send(response, 200, await planDevMmDirect(candidate.messages, config.jsonModel, config.modelTimeoutMs));
             }

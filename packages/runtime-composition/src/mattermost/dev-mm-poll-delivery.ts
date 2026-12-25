@@ -6,7 +6,7 @@ import {
 } from "./dev-mm-poll-authorization.ts";
 import { devMmPollRetryAfter } from "./dev-mm-poll-http.ts";
 import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
-import type { DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
+import type { DevMmAgentEvidence, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 
 function logDeliveryHttpFailure(stage: "DIRECT" | "DM" | "THREAD", status: number): void {
   if (Number.isInteger(status) && status >= 400 && status <= 599)
@@ -222,6 +222,7 @@ export async function deliverDevMmPoll(input: {
   readonly text: string | (() => Promise<string>);
   readonly bound: boolean;
   readonly directContextPrincipalId?: string;
+  readonly agentEvidence?: DevMmAgentEvidence;
   readonly clarification?: { readonly id: string; readonly principalId: string };
   readonly beforeClarificationSend?: () => Promise<boolean>;
   readonly beforePrivateSend?: () => Promise<boolean>;
@@ -322,6 +323,7 @@ export async function deliverDevMmPoll(input: {
           anchorPostId: created.id,
           botPostId: created.id,
           sourcePostId: input.postId,
+          ...(input.agentEvidence ? { evidence: input.agentEvidence } : {}),
         });
         if (!recorded) throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
       }

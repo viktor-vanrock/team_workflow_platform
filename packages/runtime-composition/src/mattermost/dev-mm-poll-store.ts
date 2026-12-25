@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+
 import type { DataSource, EntityManager } from "typeorm";
 
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
+import type { DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
 import { type DevMmDialogueChoice, devMmDialogueLoginDigest } from "./dev-mm-dialogue-choice.ts";
 import { resolveDevMmLiveClarificationChoice } from "./dev-mm-live-clarifications.ts";
 import { devMmPollBoundRateSeconds, devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
@@ -42,6 +45,9 @@ export interface DevMmDirectChannel {
   readonly anchorPostId: string;
 }
 export type DevMmDirectOrigin = { sourcePostId: string; sourceKind: "PUBLIC" | "DIRECT" };
+export type DevMmAgentEvidence = { answer: string; reads: readonly DevMmAgentReadEvidence[] };
+
+const answerDigest = (answer: string) => createHash("sha256").update(answer).digest("hex");
 
 export class DevMmPollStore {
   constructor(
@@ -80,6 +86,38 @@ export class DevMmPollStore {
       [...scope, lease.owner, lease.fence],
     )) as unknown[];
     if (rows.length !== 1) throw new Error("DEV_MM_POLL_LEASE_LOST");
+  }
+
+  private async saveAgentEvidence(manager: EntityManager, channelId: string, botPostId: string, evidence: DevMmAgentEvidence): Promise<void> {
+    const reads = JSON.stringify(evidence.reads);
+    if (typeof evidence.answer !== "string" || !evidence.answer.trim() || evidence.answer.length > 4000 ||
+      !Array.isArray(evidence.reads) || evidence.reads.length > 64 || Buffer.byteLength(reads, "utf8") > 32000)
+      throw new Error("DEV_MM_AGENT_EVIDENCE_INVALID");
+    await manager.query(
+      `INSERT INTO dev_mm_agent_evidence(workspace_id,project_id,channel_id,bot_post_id,answer_digest,reads)
+       VALUES($1,$2,$3,$4,$5,$6::jsonb)`,
+      [devQaWorkspaceId, devQaProjectId, channelId, botPostId, answerDigest(evidence.answer), reads],
+    );
+  }
+
+  async readAgentEvidence(lease: DevMmPollLease, channel: DevMmDirectChannel, postId: string, answer: string): Promise<DevMmAgentReadEvidence[] | null> {
+    if (!mmId.test(channel.channelId) || !mmId.test(channel.authorId) || !uuid.test(channel.principalId) ||
+      !mmId.test(postId) || typeof answer !== "string" || answer.length > 4000) throw new Error("DEV_MM_AGENT_EVIDENCE_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollReadAuthority(manager, this.env, channel.authorId);
+      if (authority.state !== "ALLOWED" || authority.principalId !== channel.principalId) return null;
+      const rows = await manager.query(
+        `SELECT e.reads FROM dev_mm_agent_evidence e JOIN dev_mm_direct_origins o
+         ON (o.workspace_id,o.project_id,o.channel_id,o.bot_post_id)=(e.workspace_id,e.project_id,e.channel_id,e.bot_post_id)
+         WHERE e.workspace_id=$1 AND e.project_id=$2 AND e.channel_id=$3 AND e.bot_post_id=$4
+           AND o.author_mm_user_id=$5 AND o.principal_id=$6 AND e.answer_digest=$7
+           AND o.created_at>clock_timestamp()-interval '7 days' FOR SHARE OF e,o`,
+        [devQaWorkspaceId, devQaProjectId, channel.channelId, postId, channel.authorId, channel.principalId, answerDigest(answer)],
+      ) as { reads: unknown }[];
+      const reads = rows[0]?.reads;
+      return rows.length === 1 && Array.isArray(reads) && reads.length <= 64 ? reads as DevMmAgentReadEvidence[] : null;
+    });
   }
 
   async acquire(owner: string): Promise<DevMmPollLease | null> {
@@ -159,7 +197,7 @@ export class DevMmPollStore {
 
   async registerDirectDelivery(
     lease: DevMmPollLease,
-    input: DevMmDirectChannel & { sourcePostId: string; botPostId: string },
+    input: DevMmDirectChannel & { sourcePostId: string; botPostId: string; evidence?: DevMmAgentEvidence },
   ): Promise<boolean> {
     if (!mmId.test(input.channelId) || !mmId.test(input.authorId) || !uuid.test(input.principalId) ||
       !mmId.test(input.anchorPostId) || input.anchorPostId !== input.botPostId ||
@@ -202,6 +240,7 @@ export class DevMmPollStore {
         [devQaWorkspaceId, devQaProjectId, input.channelId, input.authorId, input.principalId, input.botPostId, input.sourcePostId],
       ) as unknown[];
       if (origins.length !== 1) throw new Error("DEV_MM_DIRECT_ORIGIN_CONFLICT");
+      if (input.evidence) await this.saveAgentEvidence(manager, input.channelId, input.botPostId, input.evidence);
       return true;
     });
   }
@@ -492,7 +531,7 @@ export class DevMmPollStore {
     lease: DevMmPollLease,
     item: DevMmDirectChannel & { postId: string },
     result: "SENT" | "UNKNOWN" | "SKIPPED",
-    origin?: DevMmDirectOrigin & { botPostId: string },
+    origin?: DevMmDirectOrigin & { botPostId: string; evidence?: DevMmAgentEvidence },
   ): Promise<void> {
     if (!mmId.test(item.channelId) || !mmId.test(item.authorId) || !uuid.test(item.principalId) ||
       !mmId.test(item.postId) || !["SENT", "UNKNOWN", "SKIPPED"].includes(result) ||
@@ -526,6 +565,7 @@ export class DevMmPollStore {
           [devQaWorkspaceId, devQaProjectId, item.channelId, item.authorId, item.principalId, origin.botPostId, origin.sourcePostId, origin.sourceKind],
         ) as unknown[];
         if (origins.length !== 1) throw new Error("DEV_MM_DIRECT_ORIGIN_CONFLICT");
+        if (origin.evidence) await this.saveAgentEvidence(manager, item.channelId, origin.botPostId, origin.evidence);
       }
       const rows = returned(await manager.query(
         `UPDATE dev_mm_direct_inbox SET processing_state='FINISHED',processing_fence=NULL,delivery_state=$8,

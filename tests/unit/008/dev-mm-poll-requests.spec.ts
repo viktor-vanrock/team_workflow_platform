@@ -334,6 +334,14 @@ it("accepts only validated search actions and does not broaden personal or assig
   });
 });
 
+it("uses the Hermes search action without overriding it by keywords in dev mode", () => {
+  const action = { intent: "SEARCH_TASKS", scope: "PROJECT", statuses: ["NEW"] };
+  expect(devMmClassifiedIntent("назначенные задачи", action, false)).toEqual({
+    kind: "SEARCH_TASKS", scope: "PROJECT", statuses: ["NEW"],
+  });
+  expect(devMmClassifiedIntent("мои задачи", "MINE", false)).toEqual({ kind: "MINE" });
+});
+
 it.each(["UNKNOWN", "ASSIGNEE", "MINE", "GENERAL"])(
   "handles the reported unfiltered list questions after classification %s",
   (classification) => {

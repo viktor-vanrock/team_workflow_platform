@@ -4,7 +4,7 @@ import { devMattermostBotUserId } from "./dev-mattermost-policy.ts";
 import { isDevMmDirectDeliveryActive } from "./dev-mm-direct-authority.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { devMmPollRetryAfter } from "./dev-mm-poll-http.ts";
-import type { DevMmDirectChannel, DevMmDirectOrigin, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
+import type { DevMmAgentEvidence, DevMmDirectChannel, DevMmDirectOrigin, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 
 export async function deliverDevMmDirect(input: {
   source: DataSource;
@@ -15,6 +15,7 @@ export async function deliverDevMmDirect(input: {
   item: DevMmDirectChannel & { postId: string };
   text: string;
   origin?: DevMmDirectOrigin;
+  agentEvidence?: DevMmAgentEvidence;
   beforeSend: () => Promise<boolean>;
   post: (path: string, body: unknown) => Promise<Response>;
   clock?: () => number;
@@ -53,7 +54,7 @@ export async function deliverDevMmDirect(input: {
       post.message !== input.text || post.root_id !== "" || post.type !== "" || post.delete_at !== 0)
       throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
     await input.store.finishDirect(input.lease, input.item, "SENT", input.origin
-      ? { botPostId: post.id, ...input.origin } : undefined);
+      ? { botPostId: post.id, ...input.origin, ...(input.agentEvidence ? { evidence: input.agentEvidence } : {}) } : undefined);
     return { code: "DELIVERED", retryAfterMs: 0 };
   } catch {
     if (reserved) await input.store.finishDirect(input.lease, input.item, "UNKNOWN");

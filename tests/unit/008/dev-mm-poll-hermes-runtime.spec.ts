@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { RuntimeConfigurationRepository } from "../../../packages/platform-persistence-typeorm/src/runtime-configuration.repository.ts";
+import type { DevMmAgentModel } from "../../../packages/runtime-composition/src/hermes/dev-mm-agent.ts";
+import { devMmJiraToolDefinition } from "../../../packages/runtime-composition/src/hermes/dev-mm-jira-skill.ts";
 import { createDevMmPollRuntime } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-runtime.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -56,13 +58,13 @@ beforeEach(() => {
   mocks.createLoop.mockReturnValue({ run: vi.fn() });
 });
 
-async function classifier() {
+async function classifier(runtimeEnv: NodeJS.ProcessEnv = env, agentSearch?: () => Promise<unknown>) {
   await createDevMmPollRuntime({
     source: {
       transaction: async (...args: unknown[]) =>
         await (args.at(-1) as (manager: object) => Promise<unknown>)({}),
     } as never,
-    env,
+    env: runtimeEnv,
     config: {
       connectors: [
         {
@@ -75,9 +77,33 @@ async function classifier() {
     vaultNetwork: {} as never,
     credentials: {} as never,
     validUntil,
+    ...(agentSearch ? { agentSearch } : {}),
   });
   return mocks.createLoop.mock.calls[0]![0].classify as (message: string) => Promise<string>;
 }
+
+it("exposes the remote agent only under the explicit dev flag", async () => {
+  const search = vi.fn();
+  await classifier(env, search);
+  expect(mocks.createLoop.mock.calls[0]![0].agentModel).toBeUndefined();
+  expect(mocks.createLoop.mock.calls[0]![0].agentSearch).toBeUndefined();
+  mocks.createLoop.mockClear();
+  mocks.fetch.mockResolvedValue(Response.json({ answer: "2" }));
+  await classifier({ ...env, AWP_DEV_HERMES_MM_AGENT_ENABLED: "true" }, search);
+  const model = mocks.createLoop.mock.calls[0]![0].agentModel as DevMmAgentModel;
+  expect(mocks.createLoop.mock.calls[0]![0].agentSearch).toBe(search);
+  const messages = [{ role: "user" as const, content: "1+1" }];
+  await expect(model({ messages, tools: [devMmJiraToolDefinition], signal: new AbortController().signal }))
+    .resolves.toEqual({ answer: "2" });
+  expect(mocks.fetch).toHaveBeenCalledWith("http://hermes:3020/v1/dev/mm-classify", expect.objectContaining({
+    body: JSON.stringify({ mode: "AGENT", messages }),
+  }));
+});
+
+it("does not expose the agent model outside dev even when its flag is set", async () => {
+  await classifier({ ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod", AWP_DEV_HERMES_MM_AGENT_ENABLED: "true" });
+  expect(mocks.createLoop.mock.calls[0]![0].agentModel).toBeUndefined();
+});
 
 it("uses the published policy and sends only the message to the exact classifier route", async () => {
   mocks.fetch.mockResolvedValue(Response.json({ intent: "MINE" }));
@@ -161,6 +187,13 @@ it("preserves a validated person action for the worker", async () => {
   mocks.fetch.mockResolvedValue(Response.json(action));
   const classify = await classifier();
   expect(await classify("сколько задач на Иване")).toEqual(action);
+});
+
+it("preserves a statuses-only person action from Hermes", async () => {
+  const action = { intent: "ASSIGNED_PERSON", name: "Ива", operation: "STATUSES" };
+  mocks.fetch.mockResolvedValue(Response.json(action));
+  const classify = await classifier();
+  expect(await classify("какие задачи у Ива выведи только статусы")).toEqual(action);
 });
 
 it("preserves the self-assignment action for the worker", async () => {

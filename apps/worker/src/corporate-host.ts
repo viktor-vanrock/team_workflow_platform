@@ -13,6 +13,7 @@ import {
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
+  createDevMmLabelledSearchHttp,
   createDevMmPollRuntime,
   createStoredPilotCommandEffectGuard,
   createWorkspaceInstallationDataSource,
@@ -262,6 +263,25 @@ async function startCorporateDevWorkerHost(
         throw new Error("DEV_MM_POLL_SCOPE_DENIED");
       }
       try {
+        let agentSearch: ReturnType<typeof createDevMmLabelledSearchHttp> | undefined;
+        if (
+          process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+          process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          process.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" &&
+          process.env.AWP_DEV_HERMES_MM_AGENT_ENABLED === "true"
+        ) {
+          const jira = vaultConfig.connectors.filter(({ grant }) => grant.binding.provider === "JIRA");
+          const binding = jira[0]?.grant.binding;
+          if (
+            jira.length !== 1 || !binding || binding.workspaceId !== devQaWorkspaceId ||
+            binding.projectId !== devQaProjectId || binding.mode !== "CORPORATE" ||
+            binding.endpoint !== "https://tasks.sberdevices.ru"
+          ) throw new Error("DEV_MM_AGENT_JIRA_BINDING_DENIED");
+          agentSearch = createDevMmLabelledSearchHttp({
+            endpoint: binding.endpoint,
+            transport: connectors.factories.jiraTransport(binding.ref.id),
+          });
+        }
         poll = await createDevMmPollRuntime({
           source,
           env: process.env,
@@ -270,6 +290,7 @@ async function startCorporateDevWorkerHost(
           credentials: connectors.workloadCredentials,
           validUntil: network.policy.validUntil,
           deployment: deploymentPolicy,
+          ...(agentSearch ? { agentSearch } : {}),
           readAssignee: async (target) => {
             if (!assigneeReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
             return await assigneeReader(target);

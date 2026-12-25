@@ -65,3 +65,11 @@ it("limits the list and strips formatting characters from task titles", () => {
   expect(answer.text).not.toContain("@all");
   expect(answer.text).not.toContain("*");
 });
+
+it("returns only authorized task statuses and respects the page limit", () => {
+  const tasks = [task, { ...task, binding_id: "second", external_key: "QA-2", title: "other", status: "BLOCKED" }];
+  expect(formatDevMmLiveAssigneeAnswer({ ...input, operation: "STATUSES", assignees: [{ ...assignee, tasks }] }))
+    .toEqual({ state: "ANSWER", text: "NEW\nBLOCKED" });
+  expect(formatDevMmLiveAssigneeAnswer({ ...input, operation: "STATUSES", assignees: [{ ...assignee, tasks: Array.from({ length: 11 }, () => task) }] }))
+    .toMatchObject({ state: "ANSWER", text: expect.stringContaining("Показаны первые 10 задач.") });
+});

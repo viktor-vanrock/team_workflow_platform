@@ -16,9 +16,9 @@ export type DevMmSearchStatus = (typeof devMmSearchStatuses)[number];
 export type DevMmClassification =
   | { intent: DevMmIntent }
   | { intent: "ASSIGNED_SELF"; operation: "COUNT" | "LIST" }
-  | { intent: "ASSIGNED_LOGIN"; login: string; operation: "COUNT" | "LIST" }
+  | { intent: "ASSIGNED_LOGIN"; login: string; operation: "COUNT" | "LIST" | "STATUSES" }
   | { intent: "LIST_TASKS"; scope: "MINE" | "PROJECT" }
-  | { intent: "ASSIGNED_PERSON"; name: string; operation: "COUNT" | "LIST" }
+  | { intent: "ASSIGNED_PERSON"; name: string; operation: "COUNT" | "LIST" | "STATUSES" }
   | {
       intent: "SEARCH_TASKS";
       scope: "MINE" | "PROJECT";
@@ -51,7 +51,7 @@ export function parseDevMmClassifierResponse(value: unknown): DevMmClassificatio
       Object.keys(result).length !== 3 ||
       typeof result.login !== "string" ||
       !/^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(result.login) ||
-      (result.operation !== "COUNT" && result.operation !== "LIST")
+      (result.operation !== "COUNT" && result.operation !== "LIST" && result.operation !== "STATUSES")
     )
       throw new Error("DEV_MM_CLASSIFIER_INVALID");
     return { intent: "ASSIGNED_LOGIN", login: result.login, operation: result.operation };
@@ -71,7 +71,7 @@ export function parseDevMmClassifierResponse(value: unknown): DevMmClassificatio
       result.name.length < 2 ||
       result.name.length > 100 ||
       !/^[\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*){0,2}$/u.test(result.name) ||
-      (result.operation !== "COUNT" && result.operation !== "LIST")
+      (result.operation !== "COUNT" && result.operation !== "LIST" && result.operation !== "STATUSES")
     )
       throw new Error("DEV_MM_CLASSIFIER_INVALID");
     return { intent: "ASSIGNED_PERSON", name: result.name, operation: result.operation };

@@ -18,7 +18,7 @@ const safeStatus = /^[A-Z][A-Z0-9_ -]{0,63}$/u;
 export function formatDevMmLiveAssigneeAnswer(input: {
   message: string;
   name: string;
-  operation: "COUNT" | "LIST";
+  operation: "COUNT" | "LIST" | "STATUSES";
   assignees: readonly DevMmLiveAssignee[];
 }):
   | { state: "NOT_FOUND"; text: string }
@@ -89,9 +89,13 @@ export function findDevMmLiveAssignee(input: {
   return input.assignees.find((assignee) => assignee.tasks[0]!.binding_id === matches[0]?.bindingId) ?? null;
 }
 
-export function formatDevMmSelectedAssignee(assignee: DevMmLiveAssignee, operation: "COUNT" | "LIST"): string {
+export function formatDevMmSelectedAssignee(assignee: DevMmLiveAssignee, operation: "COUNT" | "LIST" | "STATUSES"): string {
   if (operation === "COUNT")
     return `${assignee.displayName}: задач среди связанных с AWP — ${assignee.tasks.length}.`;
+  if (operation === "STATUSES") {
+    const statuses = assignee.tasks.slice(0, 10).map((task) => task.status && safeStatus.test(task.status) ? task.status : "неизвестен");
+    return `${statuses.join("\n")}${assignee.tasks.length > 10 ? "\nПоказаны первые 10 задач." : ""}`;
+  }
   const lines = assignee.tasks.slice(0, 10).map((task) => {
     const key = task.external_key && safeKey.test(task.external_key) ? task.external_key : task.binding_id;
     const title = (task.title ?? "").replace(/[\p{C}\p{Z}\s]+/gu, " ").replace(/[@`*_~[\]\\<>!#|]/gu, "").trim().slice(0, 120);

@@ -70,6 +70,16 @@ describe("dev worker deployment configuration", () => {
     expect(section).toContain(`AWP_RUNTIME_IMAGE_DIGEST=\${IMAGE_DIGEST}`);
     expect(section).not.toContain("dev-runtime-bootstrap.job.tpl");
   });
+  it("enables the Hermes agent for the dev worker deployment only", () => {
+    const flag = "AWP_DEV_HERMES_MM_AGENT_ENABLED";
+    const section = ci.split("deploy_dev_worker:")[1]?.split("deploy_dev_qa_api:")[0];
+    expect(section).toContain(`${flag}: "true"`);
+    expect(section).toContain(`configMap.config.${flag}=true`);
+    expect(section).toContain(`\${AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED:-false}`);
+    expect(ci.split("deploy_prod_hermes:")[1]).not.toContain(flag);
+    const values = parse(worker) as { configMap: { config: Record<string, string> } };
+    expect(values.configMap.config[flag]).toBeUndefined();
+  });
   it("passes SSO and Vault CIDRs from values to the qa-api bootstrap job", () => {
     const values = parse(readFileSync("envs/dev/qa-api.yaml", "utf8")) as {
       qaApiBootstrapVaultCidrs: string;

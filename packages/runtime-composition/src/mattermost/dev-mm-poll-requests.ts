@@ -104,10 +104,10 @@ export function devMmClassifiedIntent(
         return { kind: "ASSIGNED_TASKS", target: "SELF", count: action.operation === "COUNT" };
       if (action.intent === "ASSIGNED_PERSON") return { kind: "ASSIGNEE" };
       if (action.intent === "SEARCH_TASKS" || action.intent === "LIST_TASKS") {
-        if (
+        if (allowFallback && (
           /назначен|исполнител|assigned|assignee/iu.test(message) ||
           (action.scope === "PROJECT" && /\b(?:my|mine)\b|мо[ийеяихю]/iu.test(message))
-        )
+        ))
           return { kind: "UNKNOWN" };
         return action.intent === "LIST_TASKS"
           ? { kind: "LIST_TASKS", scope: action.scope }
@@ -117,11 +117,11 @@ export function devMmClassifiedIntent(
       return { kind: "UNKNOWN" };
     }
   }
-  if (value === "ASSIGNEE" && !/сколько/iu.test(message)) {
+  if (value === "ASSIGNEE" && (!allowFallback || !/сколько/iu.test(message))) {
     const key = singleTaskKey(message);
     return key ? { kind: "TASK_ASSIGNEE", key } : { kind: "ASSIGNEE" };
   }
-  if (value === "MINE" && /назначен|исполнител|assigned|assignee/iu.test(message))
+  if (allowFallback && value === "MINE" && /назначен|исполнител|assigned|assignee/iu.test(message))
     return { kind: "ASSIGNEE" };
   if (value === "MINE" || value === "ASSIGNEE") return { kind: value };
   if (value !== "STATUS" && value !== "TASK_DETAILS") return { kind: "UNKNOWN" };

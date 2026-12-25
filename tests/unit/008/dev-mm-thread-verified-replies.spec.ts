@@ -12,6 +12,7 @@ const assignee = { connectionId: "connection", login: "ivan", displayName: "Ив
 const input = { source: {} as never, env: {}, authorId: "author", principalId: "principal", readIdentity: vi.fn(), replies: [
   { postId: "one", sourcePostId: "root", message: "Иван Ивашкин — связанные с AWP задачи:\nQA-1 — Задача: NEW" },
   { postId: "two", sourcePostId: "root", message: "QA-1" },
+  { postId: "statuses", sourcePostId: "root", message: "NEW" },
   { postId: "old", sourcePostId: "root", message: "QA-2" },
 ] };
 
@@ -21,7 +22,7 @@ beforeEach(() => {
 });
 
 it("allows only confirmed replies matching current authorized facts", async () => {
-  expect(await verifyDevMmThreadReplies(input)).toEqual(input.replies.slice(0, 2));
+  expect(await verifyDevMmThreadReplies(input)).toEqual(input.replies.slice(0, 3));
 });
 
 it("fails closed on revoked access or unavailable task data", async () => {

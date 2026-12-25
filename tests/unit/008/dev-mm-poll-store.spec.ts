@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
@@ -13,6 +15,23 @@ const env = {
 };
 
 describe("dev MM polling store guard", () => {
+  it("loads evidence only for the bound principal and matching answer digest", async () => {
+    const principalId = "11111111-1111-4111-8111-111111111111";
+    const channel = { channelId: "a".repeat(26), authorId: "b".repeat(26), principalId, anchorPostId: "c".repeat(26) };
+    const lease = { owner: principalId, fence: "2", initialized: true, anchorPostId: null };
+    const query = vi.fn().mockResolvedValueOnce([{ ok: 1 }]).mockResolvedValueOnce([{ reads: [] }]);
+    const source = { transaction: async (callback: (manager: { query: typeof query }) => Promise<unknown>) => await callback({ query }) };
+    const store = new DevMmPollStore(source as never, env);
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId } as never);
+    expect(await store.readAgentEvidence(lease, channel, "d".repeat(26), "private answer")).toEqual([]);
+    expect(query.mock.calls[1]![0]).toContain("o.author_mm_user_id=$5 AND o.principal_id=$6 AND e.answer_digest=$7");
+    expect(query.mock.calls[1]![1]).toContain(createHash("sha256").update("private answer").digest("hex"));
+    expect(query.mock.calls[1]![1]).not.toContain("private answer");
+    query.mockReset().mockResolvedValue([{ ok: 1 }]);
+    vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "DENIED" } as never);
+    expect(await store.readAgentEvidence(lease, channel, "d".repeat(26), "private answer")).toBeNull();
+    expect(query).toHaveBeenCalledTimes(1);
+  });
   it("opens only the active private channel bound to the current principal", async () => {
     const principalId = "11111111-1111-4111-8111-111111111111";
     const authorId = "b".repeat(26);

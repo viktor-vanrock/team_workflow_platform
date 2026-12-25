@@ -2,6 +2,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
+import type { DevMmAgentMessage } from "../hermes/dev-mm-agent.ts";
 import {
   type DevMmListFacts,
   type DevMmTaskFacts,
@@ -12,6 +13,7 @@ import { parseDevMmClassifierResponse } from "../hermes/dev-mm-classifier.ts";
 import { type DevMmDirectMessage, parseDevMmDirectMessages, parseDevMmDirectPlan, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
 import { readHermesJson } from "../hermes/service-client.ts";
 import { hermesServiceToken } from "../hermes/service-config.ts";
+import type { createDevMmLabelledSearch } from "../jira/dev-mm-labelled-search.ts";
 import type { DeploymentPolicy } from "../pilot/deployment-config.ts";
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
 import type { CorporateVaultConnectorConfiguration } from "../security/corporate-vault-connectors.ts";
@@ -19,6 +21,7 @@ import { PublishedVaultSecretAuthorization } from "../security/published-vault-a
 import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vault-http-client.ts";
 import { secretAllowedUseHash, VaultSecretResolver } from "../security/vault-secret-resolver.ts";
 import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
+import { createDevMmRemoteAgentModel } from "./dev-mm-agent-remote.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { isDevMmClarificationActive } from "./dev-mm-clarifications.ts";
@@ -37,6 +40,7 @@ export async function createDevMmPollRuntime(input: {
   validUntil: string;
   deployment?: DeploymentPolicy;
   ca?: string;
+  agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
   readAssignee?: (target: {
     connectionId: string;
     externalEntityId: string;
@@ -143,7 +147,7 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
-  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; dialogue?: DevMmDirectMessage[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] }) => {
+  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; dialogue?: DevMmDirectMessage[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] } | { mode: "AGENT"; messages: readonly DevMmAgentMessage[] }, signal?: AbortSignal) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -166,7 +170,7 @@ export async function createDevMmPollRuntime(input: {
     const response = await transport.fetch("http://hermes:3020/v1/dev/mm-classify", {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(23000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(23000)]) : AbortSignal.timeout(23000),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(payload),
     });
@@ -292,6 +296,13 @@ export async function createDevMmPollRuntime(input: {
     openDirect,
     get: async (path) => await fetch("GET", path),
     post: async (path, body) => await fetch("POST", path, body),
+    ...(input.env.AWP_ENVIRONMENT === "NON_PROD" &&
+      input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" &&
+      input.env.AWP_DEV_HERMES_MM_AGENT_ENABLED === "true"
+      ? { agentModel: createDevMmRemoteAgentModel({ request: requestPlan }),
+          ...(input.agentSearch ? { agentSearch: input.agentSearch } : {}) }
+      : {}),
     classify: plan,
     planThread: async (rootMessage, message, history, dialogue = []) => parseDevMmThreadPlan(await requestPlan({ rootMessage, message, ...(history.length ? { history } : {}), ...(dialogue.length ? { dialogue } : {}), mode: "THREAD" }), [message, ...history, ...dialogue.map((entry) => entry.message)]),
     planDirect: async (history) => {

@@ -36,6 +36,13 @@ it("rechecks permissions and facts before each send and records the validated re
   expect(gate.close).toHaveBeenCalledOnce();
 });
 
+it("records agent evidence together with the confirmed direct response", async () => {
+  const { input, store } = fixture();
+  const evidence = { answer: "answer", reads: [] };
+  expect((await deliverDevMmDirect({ ...input, agentEvidence: evidence })).code).toBe("DELIVERED");
+  expect(store.finishDirect).toHaveBeenCalledWith(lease, item, "SENT", { botPostId, sourcePostId, sourceKind: "PUBLIC", evidence });
+});
+
 it("does not send the message if permissions or facts change after opening the channel", async () => {
   const { input, store, post, beforeSend } = fixture();
   beforeSend.mockResolvedValueOnce(true).mockResolvedValueOnce(false);

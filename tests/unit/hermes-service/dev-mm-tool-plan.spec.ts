@@ -219,14 +219,26 @@ it("retries a normalized surname from a bot reply and preserves the literal earl
     { role: "BOT" as const, message: "Ивашкин: QA-1 — задача: NEW" },
   ] };
   const model = vi.fn()
-    .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "LIST" } })
-    .mockResolvedValueOnce({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
-  expect(await planDevMmThread(request, model)).toEqual({ action: "LIST", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
+    .mockResolvedValueOnce({ action: "STATUSES", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "STATUSES" } })
+    .mockResolvedValueOnce({ action: "STATUSES", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "STATUSES" } });
+  expect(await planDevMmThread(request, model)).toEqual({ action: "STATUSES", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "STATUSES" } });
   expect(model).toHaveBeenCalledTimes(2);
   expect(await planDevMmThread(request, async () => ({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } })))
-    .toEqual({ action: "LIST", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
+    .toEqual({ action: "STATUS", taskKey: "QA-1", classification: { intent: "ASSIGNED_PERSON", name: "Ивашки", operation: "LIST" } });
   expect(await planDevMmThread({ ...request, message: "какой статус QA-1?" }, async () => ({ action: "STATUS", taskKey: "QA-1" })))
     .toEqual({ action: "STATUS", taskKey: "QA-1" });
+});
+
+it("passes statuses-only output selected by Hermes for a named person and a login", async () => {
+  for (const [message, plan, expected] of [
+    ["@awp-bot какие задачи у Ива выведи только статусы", { tool: "assigned_to_person", name: "Ива", operation: "STATUSES" }, { intent: "ASSIGNED_PERSON", name: "Ива", operation: "STATUSES" }],
+    ["Покажи только состояния задач jira:ivan", { tool: "assigned_to_login", login: "ivan", operation: "STATUSES" }, { intent: "ASSIGNED_LOGIN", login: "ivan", operation: "STATUSES" }],
+  ] as const) {
+    const model = vi.fn().mockResolvedValue(plan);
+    expect(await planDevMmTools({ message }, model)).toEqual(expected);
+    expect(model).toHaveBeenCalledOnce();
+  }
+  expect(() => parseDevMmToolPlan({ tool: "assigned_to_person", name: "Петров", operation: "STATUSES" }, "статусы задач Иванова" )).toThrow();
 });
 
 it("does not repeat a thread model request after a server error", async () => {

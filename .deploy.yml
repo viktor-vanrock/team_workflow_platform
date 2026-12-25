@@ -77,11 +77,13 @@ deploy_dev_worker:
   variables:
     APP_NAME: worker
     VALUES_PATH: envs/dev/worker.yaml
+    AWP_DEV_HERMES_MM_AGENT_ENABLED: "true"
   before_script:
     - !reference [.kube_deploy, before_script]
     - 'digest="${IMAGE_DIGEST:-}"; { [ "${#digest}" -eq 71 ] && printf "%s\n" "$digest" | grep -Eq "^sha256:[0-9a-f]{64}$"; } || { echo "ERROR: IMAGE_DIGEST must match sha256:<64 lowercase hex characters>" >&2; exit 1; }'
     - extra_args="--set-string configMap.config.AWP_RUNTIME_IMAGE_DIGEST=${IMAGE_DIGEST} --set-string podAnnotations.awp\\.sberdevices\\.ru/image-digest=${IMAGE_DIGEST}"
     - 'if [ "${AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED:-false}" = "true" ]; then extra_args="$extra_args -f envs/dev/worker-hermes-classifier.yaml"; fi'
+    - 'if [ "${AWP_DEV_HERMES_MM_AGENT_ENABLED:-false}" = "true" ]; then [ "${AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED:-false}" = "true" ] || { echo "ERROR: Hermes classifier must be enabled for the agent" >&2; exit 1; }; extra_args="$extra_args --set-string configMap.config.AWP_DEV_HERMES_MM_AGENT_ENABLED=true"; fi'
     - 'if [ "${AWP_DEV_HERMES_MM_CHAT_ENABLED:-false}" = "true" ]; then extra_args="$extra_args --set-string configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED=true"; fi'
     - 'if [ "${AWP_DEV_JIRA_STATUS_REFRESH_ENABLED:-false}" = "true" ]; then extra_args="$extra_args --set-string configMap.config.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED=true"; fi'
 

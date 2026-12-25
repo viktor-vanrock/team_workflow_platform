@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
+import type { DevMmAgentModel } from "../hermes/dev-mm-agent.ts";
 import {
   type DevMmListFacts,
   type DevMmTaskFacts,
@@ -9,6 +10,8 @@ import {
   parseDevMmListChatResponse,
 } from "../hermes/dev-mm-chat.ts";
 import { type DevMmDirectMessage, type DevMmDirectPlan, type DevMmThreadAction, type DevMmThreadPlan, parseDevMmContextClassification, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
+import type { createDevMmLabelledSearch } from "../jira/dev-mm-labelled-search.ts";
+import { createDevMmPreparedAgentBridge, type DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
 import { answerDevMmNamedAssignee } from "./dev-mm-assignee-answer.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
@@ -17,11 +20,12 @@ import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
 import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
 import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
-import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion, parseDevMmStandaloneNamedTasks } from "./dev-mm-live-assignee-flow.ts";
+import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
 import { isDevMmLiveClarificationPromptAllowed } from "./dev-mm-live-clarifications.ts";
 import { type DevMmPollAuthorization, devMmPollThreadMessage } from "./dev-mm-poll-authorization.ts";
 import { deliverDevMmPoll, deliverDevMmPublic } from "./dev-mm-poll-delivery.ts";
 import {
+  devMmAgentFailure,
   devMmHermesFailure,
   logDevMmHermes,
   logDevMmPoll,
@@ -37,7 +41,7 @@ import {
   parseDevMmPollRequest,
   resolveDevMmAssigneeTarget,
 } from "./dev-mm-poll-requests.ts";
-import { DevMmPollStore } from "./dev-mm-poll-store.ts";
+import { type DevMmAgentEvidence, DevMmPollStore } from "./dev-mm-poll-store.ts";
 import { answerDevMmThread } from "./dev-mm-thread-answer.ts";
 import { readDevMmThreadPrivateReplies } from "./dev-mm-thread-context.ts";
 import { verifyDevMmThreadReplies } from "./dev-mm-thread-verified-replies.ts";
@@ -53,6 +57,8 @@ export function createDevMmPollLoop(input: {
   get: (path: string) => Promise<Response>;
   post: (path: string, body: unknown) => Promise<Response>;
   bindingOrigin?: string;
+  agentModel?: DevMmAgentModel;
+  agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
   classify?: (message: string) => Promise<unknown>;
   planThread?: (rootMessage: string, message: string, history: string[], dialogue?: DevMmDirectMessage[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
   planDirect?: (history: DevMmDirectMessage[]) => Promise<DevMmDirectPlan>;
@@ -157,6 +163,8 @@ export function createDevMmPollLoop(input: {
               source: input.source, env: input.env, store, lease, item: direct, authorization: input.authorization,
               open: input.openDirect, fetchPublicPage: fetchPage, classify: input.classify, planDirect: input.planDirect,
               readIdentity: input.readAssigneeIdentity, ...(input.readTask ? { readTask: input.readTask } : {}),
+              ...(input.agentModel ? { agentModel: input.agentModel } : {}),
+              ...(input.agentSearch ? { agentSearch: input.agentSearch } : {}),
               post: input.post, clock,
             });
             if (pauseMs) {
@@ -195,7 +203,98 @@ export function createDevMmPollLoop(input: {
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
           return;
         }
-        const fallbackIntent = parseDevMmPollRequest(message);
+        if (input.env.AWP_ENVIRONMENT === "NON_PROD" && input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" && input.env.AWP_DEV_HERMES_MM_AGENT_ENABLED === "true") {
+          const authority = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+          if (authority.state !== "ALLOWED") {
+            await store.finish(lease, item.postId, "DENIED");
+            logDevMmPoll("SKIPPED", "AUTH_DENIED", 0);
+            return;
+          }
+          const principalId = authority.principalId;
+          const authorize = async () => {
+            const current = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+            return current.state === "ALLOWED" && current.principalId === principalId;
+          };
+          const readContext = async () => {
+            if (await readDeliveryRoot() !== deliveryRoot) throw new Error("DEV_MM_AGENT_CONTEXT_CHANGED");
+            if (deliveryRoot === item.postId) return [];
+            const root = await readDevMmPollThreadRoot({ postId: item.postId, authorId: item.authorId, message, fetchPage });
+            if (!root || root.postId !== deliveryRoot || !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId, true)))
+              throw new Error("DEV_MM_AGENT_CONTEXT_UNAVAILABLE");
+            const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+            const history = [];
+            for (const entry of candidates) {
+              if (await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true)) history.push(entry);
+            }
+            return [root, ...history];
+          };
+          let text = "Не удалось обработать запрос через Hermes. Попробуйте позже.";
+          let revalidate: (() => Promise<void>) | undefined;
+          let evidence: DevMmAgentEvidence | undefined;
+          let context: Awaited<ReturnType<typeof readContext>> | undefined;
+          let priorReplies: Awaited<ReturnType<typeof readDevMmThreadPrivateReplies>> = [];
+          const readReplies = async () => input.openDirect && context?.length
+            ? await readDevMmThreadPrivateReplies({ store, lease: lease!, authorId: item.authorId, principalId,
+              sourcePostIds: context.map((entry) => entry.postId), open: input.openDirect }) : [];
+          try {
+            if (!input.agentModel || !input.agentSearch) throw new Error("DEV_MM_AGENT_UNAVAILABLE");
+            context = await readContext();
+            if (!(await authorize()) || JSON.stringify(await readContext()) !== JSON.stringify(context))
+              throw new Error("DEV_MM_AGENT_CONTEXT_CHANGED");
+            priorReplies = await readReplies();
+            const channel = priorReplies.length ? await store.directChannelForAuthor(lease!, item.authorId, principalId) : null;
+            const inherited: DevMmAgentReadEvidence[] = [];
+            const messages: { role: "user" | "assistant"; content: string }[] = [];
+            for (const entry of context) {
+              messages.push({ role: "user", content: entry.message });
+              for (const reply of priorReplies.filter((candidate) => candidate.sourcePostId === entry.postId)) {
+                const reads = channel ? await store.readAgentEvidence(lease!, channel, reply.postId, reply.message) : null;
+                if (!reads) continue;
+                messages.push({ role: "assistant", content: reply.message });
+                for (const read of reads) if (!inherited.some((candidate) => JSON.stringify(candidate) === JSON.stringify(read))) inherited.push(read);
+              }
+            }
+            messages.push({ role: "user", content: message });
+            console.log(`DEV_MM_AGENT_CONTEXT scope=THREAD users=${messages.filter((entry) => entry.role === "user").length} bots=${messages.filter((entry) => entry.role === "assistant").length} reads=${inherited.length}`);
+            const prepared = await createDevMmPreparedAgentBridge({ model: input.agentModel, search: input.agentSearch, authorize,
+              renew: async () => { await store.renew(lease!); } })(messages, inherited);
+            text = prepared.answer;
+            revalidate = prepared.revalidate;
+            evidence = { answer: text, reads: prepared.evidence };
+            console.log("DEV_MM_AGENT stage=ANSWER code=OK");
+          } catch (error) {
+            console.log(`DEV_MM_AGENT stage=ANSWER code=${devMmAgentFailure(error)}`);
+          }
+          const delivered = await deliverDevMmPoll({
+            store, lease, authorization: input.authorization, postId: item.postId, threadRootId: deliveryRoot,
+            authorId: item.authorId, text, bound: true, post: input.post, clock,
+            ...(input.openDirect && input.planDirect && input.readAssigneeIdentity && input.toolPlan
+              ? { directContextPrincipalId: principalId } : {}),
+            ...(evidence && input.openDirect && input.planDirect && input.readAssigneeIdentity && input.toolPlan
+              ? { agentEvidence: evidence } : {}),
+            beforeThreadSend: async () => await readDeliveryRoot() === deliveryRoot,
+            beforePrivateSend: async () => {
+              try {
+                if (!(await authorize()) || await readDeliveryRoot() !== deliveryRoot) return false;
+                if (context && JSON.stringify(await readContext()) !== JSON.stringify(context)) return false;
+                if (context && JSON.stringify(await readReplies()) !== JSON.stringify(priorReplies)) return false;
+                if (revalidate) await revalidate();
+                return await authorize();
+              } catch { return false; }
+            },
+          });
+          if (delivered.retryAfterMs) {
+            nextAt = clock() + delivered.retryAfterMs;
+            if (delivered.httpStatus === 429) pauseMs = delivered.retryAfterMs;
+          }
+          logDevMmPoll(delivered.code === "DELIVERED" ? "DELIVERED" : "FAILED",
+            delivered.code === "DELIVERED" ? "OK" : delivered.code === "AMBIGUOUS" ? "OTHER" : delivered.code,
+            delivered.httpStatus);
+          return;
+        }
+        const hermesOnly = input.env.AWP_ENVIRONMENT === "NON_PROD" && input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev";
+        const fallbackIntent = hermesOnly ? { kind: "UNKNOWN" as const } : parseDevMmPollRequest(message);
         let intent = fallbackIntent;
         let expectedPrincipalId: string | undefined;
         let chatAnswer: string | undefined;
@@ -203,7 +302,7 @@ export function createDevMmPollLoop(input: {
         let beforePrivateSend: (() => Promise<boolean>) | undefined;
         let beforePublicSend: (() => Promise<boolean>) | undefined;
         let namedClassification: unknown;
-        let planUnavailable = false;
+        let planUnavailable = hermesOnly;
         let preparedThread: { plan: DevMmThreadPlan; root: { postId: string; message: string };
           history: { postId: string; message: string }[]; privateReplies: { postId: string; sourcePostId: string; message: string }[];
           publicDialogue: { postId: string; role: "USER" | "BOT"; message: string }[];
@@ -301,11 +400,9 @@ export function createDevMmPollLoop(input: {
                     classified = classified.intent;
                 } else classified = "UNKNOWN";
               } else classified = await input.classify(message);
-              const classification = input.toolPlan && classified === "ASSIGNEE"
-                ? parseDevMmNamedExistenceQuestion(message) ?? classified
-                : classified;
+              const classification = classified;
               namedClassification = classification;
-              if (input.toolPlan && classification === "UNKNOWN") planUnavailable = true;
+              planUnavailable = classification === "UNKNOWN";
               logDevMmHermes(
                 "CLASSIFIER",
                 classification === "GENERAL"
@@ -317,10 +414,11 @@ export function createDevMmPollLoop(input: {
               const classifiedIntent = devMmClassifiedIntent(
                 message,
                 classification,
-                !input.toolPlan,
+                !hermesOnly && !input.toolPlan,
               );
-              intent = input.toolPlan
-                ? classifiedIntent
+              if (hermesOnly && (classifiedIntent.kind === "UNKNOWN" || classifiedIntent.kind === "MINE") && classification !== "GENERAL") planUnavailable = true;
+              intent = hermesOnly || input.toolPlan
+                ? hermesOnly && classifiedIntent.kind === "MINE" ? { kind: "UNKNOWN" } : classifiedIntent
                 : classifiedIntent.kind === "UNKNOWN" ||
                     fallbackIntent.kind === "ASSIGNED_TASKS" ||
                     (fallbackIntent.kind !== "UNKNOWN" &&
@@ -330,7 +428,6 @@ export function createDevMmPollLoop(input: {
               if (
                 classification === "GENERAL" &&
                 intent.kind === "UNKNOWN" &&
-                (!input.toolPlan || !privateQuestion.test(message.replace(/@awp-bot\b/giu, ""))) &&
                 input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" &&
                 input.chat && !preparedThread
               ) {
@@ -346,9 +443,9 @@ export function createDevMmPollLoop(input: {
               }
             } catch (error) {
               logDevMmHermes("CLASSIFIER", devMmHermesFailure(error));
-              if (input.toolPlan) planUnavailable = true;
-              const fallback = devMmClassifiedIntent(message, "UNKNOWN");
-              intent = input.toolPlan
+              if (hermesOnly || input.toolPlan) planUnavailable = true;
+              const fallback = devMmClassifiedIntent(message, "UNKNOWN", !hermesOnly);
+              intent = hermesOnly || input.toolPlan
                 ? { kind: "UNKNOWN" }
                 : fallback.kind === "UNKNOWN"
                   ? fallbackIntent
@@ -360,18 +457,6 @@ export function createDevMmPollLoop(input: {
           (input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" || !input.classify)
         ) {
           logDevMmHermes("CLASSIFIER", "DISABLED");
-        }
-        if (input.toolPlan && expectedPrincipalId && deliveryRoot === item.postId && intent.kind === "UNKNOWN" && !chatAnswer) {
-          const text = message.replace(/(?<![a-z0-9._-])@awp-bot(?![a-z0-9._-])/giu, " ").trim();
-          if (input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" && /^привет[.!]*$/iu.test(text)) {
-            chatAnswer = "Привет";
-          } else if (input.readAssigneeIdentity && (planUnavailable || namedClassification === "GENERAL")) {
-            const explicit = parseDevMmStandaloneNamedTasks(message);
-            if (explicit) {
-              namedClassification = explicit;
-              intent = { kind: "ASSIGNEE" };
-            }
-          }
         }
         let answer = await input.source.transaction((manager) =>
           answerDevMmPollRequest(
@@ -385,7 +470,7 @@ export function createDevMmPollLoop(input: {
           ),
         );
         if (
-          input.toolPlan &&
+          (hermesOnly || input.toolPlan) &&
           planUnavailable &&
           intent.kind === "UNKNOWN" &&
           answer.state === "ANSWER"
@@ -396,7 +481,7 @@ export function createDevMmPollLoop(input: {
           };
         }
         if (
-          input.toolPlan &&
+          (hermesOnly || input.toolPlan) &&
           namedClassification === "GENERAL" &&
           !chatAnswer &&
           answer.state === "ANSWER"
@@ -406,7 +491,7 @@ export function createDevMmPollLoop(input: {
         if (
           expectedPrincipalId &&
           input.readAssigneeIdentity &&
-          (fallbackIntent.kind === "ASSIGNEE" || fallbackIntent.kind === "UNKNOWN") &&
+          (input.toolPlan || fallbackIntent.kind === "ASSIGNEE" || fallbackIntent.kind === "UNKNOWN") &&
           intent.kind === "ASSIGNEE"
         ) {
           const namedInput = {

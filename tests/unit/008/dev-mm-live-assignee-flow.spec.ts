@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { answerDevMmLiveNamedAssignee, parseDevMmNamedExistenceQuestion, parseDevMmStandaloneNamedTasks } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
+import { planDevMmTools } from "../../../packages/runtime-composition/src/hermes/dev-mm-tool-plan.ts";
+import { answerDevMmLiveNamedAssignee } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignee-flow.ts";
 import { readDevMmLiveAssignees } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-assignees.ts";
 import { createDevMmLiveClarification } from "../../../packages/runtime-composition/src/mattermost/dev-mm-live-clarifications.ts";
 
@@ -35,33 +36,22 @@ it.each(["COUNT", "LIST"] as const)("answers existence questions classified as %
   })).toMatchObject({ state: "ANSWER", text: expect.stringContaining("Иван Ивашкин") });
 });
 
-it("recognizes only an unfiltered explicit existence question for fallback", () => {
-  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин?")).toEqual({
-    intent: "ASSIGNED_PERSON", name: "Ивашкин", operation: "COUNT",
-  });
-  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин в работе?")).toBeUndefined();
-  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на QA-123?")).toBeUndefined();
-  expect(parseDevMmNamedExistenceQuestion("@awp-bot есть задачи на Ивашкин Александр Владимирович?")).toEqual({
-    intent: "ASSIGNED_PERSON", name: "Ивашкин Александр Владимирович", operation: "COUNT",
-  });
+it("uses the model-selected output without relying on keywords in the question", async () => {
+  expect(await answerDevMmLiveNamedAssignee({
+    ...input, message: "Что по Ивашкине? Только статусы", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "STATUSES" },
+  })).toEqual({ state: "ANSWER", text: "NEW" });
+  expect(readDevMmLiveAssignees).toHaveBeenCalledTimes(2);
 });
 
-it("does not fall back to a person search for an ambiguous or filtered question", () => {
-  expect(parseDevMmStandaloneNamedTasks("@awp-bot Сколько задач есть у Ивашкина?")).toEqual({
-    intent: "ASSIGNED_PERSON", name: "Ивашкина", operation: "COUNT",
-  });
-  expect(parseDevMmStandaloneNamedTasks("@awp-bot Какие задачи у Ивашкина в работе?")).toBeUndefined();
-  expect(parseDevMmStandaloneNamedTasks("@awp-bot Какие задачи у него?")).toBeUndefined();
-});
-
-it("does not accept a list for an explicit count question or invent a count for a list", async () => {
-  expect(await answerDevMmLiveNamedAssignee({
-    ...input, classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "LIST" },
-  })).toBeNull();
-  expect(await answerDevMmLiveNamedAssignee({
-    ...input, message: "Покажи задачи на Ивашкине", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "COUNT" },
-  })).toBeNull();
-  expect(readDevMmLiveAssignees).not.toHaveBeenCalled();
+it("executes Hermes statuses-only planning with live authorized facts and rechecks them", async () => {
+  const message = "@awp-bot какие задачи у Ива выведи только статусы";
+  const model = vi.fn().mockResolvedValue({ tool: "assigned_to_person", name: "Ива", operation: "STATUSES" });
+  const classification = await planDevMmTools({ message }, model);
+  expect(await answerDevMmLiveNamedAssignee({ ...input, message, classification })).toEqual({ state: "ANSWER", text: "NEW" });
+  expect(model).toHaveBeenCalledOnce();
+  expect(readDevMmLiveAssignees).toHaveBeenCalledTimes(2);
+  vi.mocked(readDevMmLiveAssignees).mockResolvedValueOnce({ state: "OK", assignees: [assignee] }).mockResolvedValueOnce({ state: "DENIED" });
+  expect(await answerDevMmLiveNamedAssignee({ ...input, message, classification })).toEqual({ state: "DENIED" });
 });
 
 it("finds a bare Jira login among live assignees", async () => {
@@ -90,4 +80,11 @@ it("creates a numbered clarification when several people match", async () => {
     state: "ANSWER", text: expect.stringContaining("2. Пётр Ивашкин"), clarification: { id: "clarification", principalId: "principal", live: true },
   });
   expect(createDevMmLiveClarification).toHaveBeenCalledOnce();
+});
+
+it("does not lose the statuses-only format when several people match", async () => {
+  vi.mocked(readDevMmLiveAssignees).mockResolvedValue({ state: "OK", assignees: [assignee, { ...assignee, login: "other", displayName: "Пётр Ивашкин", tasks: [{ ...task, binding_id: "other" }] }] });
+  expect(await answerDevMmLiveNamedAssignee({ ...input, message: "Статусы задач Ивашкине", classification: { intent: "ASSIGNED_PERSON", name: "Ивашкине", operation: "STATUSES" } }))
+    .toMatchObject({ state: "ANSWER", text: expect.stringContaining("Укажите Jira-логин") });
+  expect(createDevMmLiveClarification).not.toHaveBeenCalled();
 });

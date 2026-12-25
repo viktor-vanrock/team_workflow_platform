@@ -16,6 +16,9 @@ case "$*" in
     echo 'DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0'
     echo 'DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500'
     echo 'DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=WRONG_ANSWER httpStatus=0'
+    echo 'DEV_HERMES_AGENT_PROBE case=TOOL_CALL state=OK httpStatus=0'
+    echo 'DEV_HERMES_AGENT_PROBE case=TOOL_RESULT state=WRONG_ANSWER httpStatus=0'
+    echo 'DEV_HERMES_AGENT_PROBE case=CHAT state=OK httpStatus=0 arbitrary-secret'
     echo 'DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=OK httpStatus=0 arbitrary-secret'
     echo 'arbitrary-stderr-secret' >&2
     ;;
@@ -31,6 +34,9 @@ esac
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0");
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500");
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=WRONG_ANSWER httpStatus=0");
+    expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_CALL state=OK httpStatus=0");
+    expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_RESULT state=WRONG_ANSWER httpStatus=0");
+    expect(output).not.toContain("DEV_HERMES_AGENT_PROBE case=CHAT");
     expect(output).not.toContain("arbitrary-");
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -153,6 +159,26 @@ esac
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+it("includes only safe agent stages and strips extra log content", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-agent-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) echo pod/worker-demo ;;
+  *"get pod worker-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"get pod worker-demo -o jsonpath={.spec.containers"*) echo worker ;;
+  *"logs worker-demo"*) echo 'DEV_MM_AGENT_FLOW stage=MODEL code=TOOL'; echo 'DEV_MM_AGENT stage=ANSWER code=CONTEXT_LIMIT'; echo 'DEV_MM_AGENT stage=ANSWER code=private-data'; echo 'DEV_MM_AGENT_FLOW stage=JIRA code=OK secret=private-data' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MM_AGENT_FLOW stage=MODEL code=TOOL");
+    expect(output).toContain("DEV_MM_AGENT stage=ANSWER code=CONTEXT_LIMIT");
+    expect(output).not.toContain("private-data");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
 it.each([

@@ -28,6 +28,7 @@ export async function verifyDevMmThreadReplies(input: {
   const allowed = new Set(snapshot.assignees.flatMap((assignee) => [
     formatDevMmSelectedAssignee(assignee, "LIST"),
     formatDevMmSelectedAssignee(assignee, "COUNT"),
+    formatDevMmSelectedAssignee(assignee, "STATUSES"),
     formatDevMmSelectedKeys(assignee),
   ]).filter((text): text is string => text !== undefined));
   const verified = input.replies.filter((reply) => allowed.has(reply.message));

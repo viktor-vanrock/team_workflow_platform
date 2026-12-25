@@ -65,6 +65,21 @@ describe("dev polling at-most-once delivery", () => {
     expect(registerDirectDelivery.mock.invocationCallOrder[0]).toBeLessThan(store.recordDm.mock.invocationCallOrder[0]!);
   });
 
+  it("stores agent evidence with the private response origin", async () => {
+    const { input, store } = fixture();
+    const principalId = "11111111-1111-4111-8111-111111111111";
+    const botPostId = "d".repeat(26);
+    const evidence = { answer: "answer", reads: [] };
+    const registerDirectDelivery = vi.fn(async () => true);
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(Response.json({ id: botPostId, channel_id: channelId, user_id: devMattermostBotUserId,
+        message: "answer", root_id: "", type: "", delete_at: 0 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    expect((await deliverDevMmPoll({ ...input, store: { ...store, registerDirectDelivery }, post,
+      directContextPrincipalId: principalId, agentEvidence: evidence })).code).toBe("DELIVERED");
+    expect(registerDirectDelivery).toHaveBeenCalledWith(lease, expect.objectContaining({ evidence, botPostId }));
+  });
+
   it("does not register a private post with mismatched authorship", async () => {
     const { input, store } = fixture();
     const registerDirectDelivery = vi.fn(async () => true);
