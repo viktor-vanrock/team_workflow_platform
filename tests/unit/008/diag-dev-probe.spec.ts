@@ -39,6 +39,31 @@ it("probes three synthetic model request shapes and only returns safe results", 
   expect(output).not.toMatch(/private-token|private-answer/u);
 });
 
+it("compares previous and current agent requests without leaking response data", () => {
+  const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { compareAgentRequests } from "./tools/deploy/diag-hermes-model.mjs";
+    import { createDevMmAgentModel } from "./packages/runtime-composition/src/hermes/dev-mm-agent-model.ts";
+    import { devMmJiraToolDefinition } from "./packages/runtime-composition/src/hermes/dev-mm-jira-skill.ts";
+    const requests = [];
+    const transport = { fetch: async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return new Response("upstream connect error or disconnect/reset private-answer", { status: 503, headers: { server: "envoy private-token" } });
+    } };
+    const results = await compareAgentRequests({ createModel: createDevMmAgentModel, transport,
+      config: { endpoint: "https://example.test", model: "test" }, token: "private-token", timeoutMs: 1000, tool: devMmJiraToolDefinition });
+    const previous = requests[0].messages[0].content;
+    const current = requests[1].messages[0].content;
+    requests[0].messages[0].content = requests[1].messages[0].content;
+    console.log(results.join("\\n"));
+    console.log(JSON.stringify({ sameExceptPrompt: JSON.stringify(requests[0]) === JSON.stringify(requests[1]),
+      legacyPrompt: !previous.includes("Never claim that a task was created"), currentPrompt: current.includes("Never claim that a task was created"), toolCount: requests[0].tools.length }));
+  `], { encoding: "utf8" });
+  expect(output).toContain("case=PREVIOUS httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY");
+  expect(output).toContain("case=CURRENT httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY");
+  expect(output).toContain('"sameExceptPrompt":true,"legacyPrompt":true,"currentPrompt":true,"toolCount":1');
+  expect(output).not.toMatch(/private-token|private-answer/u);
+});
+
 it("reports a disabled synthetic Hermes model probe and only emits safe codes", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-model-"));
   try {
@@ -49,6 +74,8 @@ case "$*" in
   *"exec -i hermes-demo -c hermes -- node --import tsx"*)
     echo 'DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM'
     echo 'DEV_HERMES_HTTP_PROBE case=JSON httpStatus=503 category=private-token'
+    echo 'DEV_HERMES_AGENT_COMPARE case=PREVIOUS httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY'
+    echo 'DEV_HERMES_AGENT_COMPARE case=CURRENT httpStatus=503 signature=OTHER proxy=private-token'
     ;;
   *"exec hermes-demo -c hermes -- node --import tsx"*)
     echo 'DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0'
@@ -75,6 +102,8 @@ esac
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_CALL state=OK httpStatus=0");
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_RESULT state=WRONG_ANSWER httpStatus=0");
     expect(output).toContain("DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
+    expect(output).toContain("DEV_HERMES_AGENT_COMPARE case=PREVIOUS httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY");
+    expect(output).not.toContain("DEV_HERMES_AGENT_COMPARE case=CURRENT");
     expect(output).not.toContain("private-token");
     expect(output).not.toContain("DEV_HERMES_AGENT_PROBE case=CHAT");
     expect(output).not.toContain("arbitrary-");

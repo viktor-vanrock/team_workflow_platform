@@ -368,6 +368,7 @@ try {
   elif http_probe=$(oc -n "$namespace" exec -i "$hermes_pod" -c hermes -- node --import tsx --input-type=module - < tools/deploy/diag-hermes-model.mjs 2>/dev/null); then
     printf '%s\n' "$http_probe" | awk '
       /^DEV_HERMES_HTTP_PROBE state=(DISABLED|CONFIG_UNAVAILABLE)$/ ||
+      /^DEV_HERMES_AGENT_COMPARE case=(PREVIOUS|CURRENT) httpStatus=(0|[2-5][0-9][0-9]) signature=(NO_HEALTHY_UPSTREAM|ENVOY_CONNECT_FAILURE|OPENSHIFT_UNAVAILABLE|ENVOY_TIMEOUT|SERVICE_UNAVAILABLE|OTHER|NO_RESPONSE) proxy=(ENVOY|HAPROXY|NGINX|UVICORN|OTHER)$/ ||
       /^DEV_HERMES_HTTP_PROBE case=(PLAIN|JSON|TOOLS) httpStatus=(0|[2-5][0-9][0-9]) category=(NONE|UNCLASSIFIED|NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT|POLICY|FORMAT|UNKNOWN)(,(NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT))*$/ { print; found=1 }
       END { if (!found) print "DEV_HERMES_HTTP_PROBE state=RESULT_UNAVAILABLE" }
     '
