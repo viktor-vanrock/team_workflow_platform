@@ -1,12 +1,12 @@
 import type { DataSource } from "typeorm";
 
-import { assertExactRevisionRef, pilotContentHash, type ExactRevisionRef } from "@awp/platform-core";
+import { assertExactRevisionRef, type ExactRevisionRef,pilotContentHash } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 
-import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { loadDevMmCreatePublishedTarget } from "../jira/dev-mm-create-published-target.ts";
+import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { devMmCreateBindingsAllowed, type DeploymentPolicy } from "./deployment-config.ts";
+import { type DeploymentPolicy,devMmCreateBindingsAllowed } from "./deployment-config.ts";
 import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 

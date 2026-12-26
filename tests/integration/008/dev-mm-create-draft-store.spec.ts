@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { sha256 } from "../../../packages/platform-contracts/src/index.ts";
 import { M0295DevMmCreateDrafts1700000000295 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0295-dev-mm-create-drafts.ts";
 import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
-import { DevMmCreateDraftStore } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-draft-store.ts";
 import { completeDevMmCreateInTransaction } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-completion.ts";
+import { DevMmCreateDraftStore } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-draft-store.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
 
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("Mattermost create draft store", () => {

@@ -1,5 +1,5 @@
-import { expect, it, vi } from "vitest";
 import type { DataSource } from "typeorm";
+import { expect, it, vi } from "vitest";
 
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
 import { devJiraConfigurationIds, devMmJiraCreateConfigurationIds } from "../../../tools/deploy/dev-jira-configuration.mts";

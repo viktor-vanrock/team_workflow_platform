@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
-import { readDevMmCreateTarget } from "../../../packages/runtime-composition/src/jira/dev-mm-create-target.ts";
 import { designContractRegistry } from "../../../packages/platform-contracts/src/index.ts";
+import { readDevMmCreateTarget } from "../../../packages/runtime-composition/src/jira/dev-mm-create-target.ts";
 import { devJiraMapping, devMmJiraCreateMapping, devMmJiraCreateProfile } from "../../../tools/deploy/dev-jira-configuration.mts";
 
 function fixture() {

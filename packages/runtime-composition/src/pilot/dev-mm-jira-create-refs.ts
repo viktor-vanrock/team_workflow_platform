@@ -4,7 +4,7 @@ import { assertExactRevisionRef, type ExactRevisionRef, pilotContentHash } from 
 
 import { loadDevMmCreatePublishedTarget } from "../jira/dev-mm-create-published-target.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { devMmCreateBindingsAllowed, type DeploymentPolicy } from "./deployment-config.ts";
+import { type DeploymentPolicy,devMmCreateBindingsAllowed } from "./deployment-config.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { EntityManager } from "typeorm";
 
-import { defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy, type AuthorizationBasisRef } from "@awp/platform-core";
+import { type AuthorizationBasisRef,defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy } from "@awp/platform-core";
 import { TypeOrmScopedAccessRepository } from "@awp/platform-persistence-typeorm";
 
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";

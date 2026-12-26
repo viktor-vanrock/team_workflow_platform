@@ -18,7 +18,7 @@ export function readDevMmCreateTarget(input: {
   const allowlist = mapping.outputFieldAllowlist;
   const fixedFields = mapping.requestCreateFixedFields === undefined ? {} : object(mapping.requestCreateFixedFields);
   const labels = fixedFields.labels;
-  const requiredLabel = Array.isArray(labels) && labels.length === 1 ? labels[0] : undefined;
+  const requiredLabel: unknown = Array.isArray(labels) && labels.length === 1 ? labels[0] : undefined;
   const customFields = Object.fromEntries(Object.entries(fixedFields).filter(([field]) => field !== "labels"));
   const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
   if (typeof project.id !== "string" || !id.test(project.id) ||

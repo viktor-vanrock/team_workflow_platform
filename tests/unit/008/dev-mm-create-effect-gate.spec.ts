@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { sha256 } from "../../../packages/platform-contracts/src/index.ts";
-import { devQaProjectId, devQaWorkspaceId } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
-import { renderDevMmCreatePreview } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-preview.ts";
 import { createDevMmCreateInvocationFence, revalidateDevMmCreateCommandEffect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-effect-gate.ts";
+import { renderDevMmCreatePreview } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-preview.ts";
+import { devQaProjectId, devQaWorkspaceId } from "../../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
 
 const mocks = vi.hoisted(() => ({ authority: vi.fn(), config: vi.fn(), guard: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({

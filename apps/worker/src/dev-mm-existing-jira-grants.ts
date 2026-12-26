@@ -1,5 +1,5 @@
-import { devMmCreateBindingsAllowed, pilotContentHash, type CorporateConnectorGrant,
-  type DeploymentPolicy } from "@awp/runtime-composition";
+import { type CorporateConnectorGrant,
+  type DeploymentPolicy,devMmCreateBindingsAllowed, pilotContentHash } from "@awp/runtime-composition";
 
 export function devMmExistingJiraGrants(input: {
   grants: readonly CorporateConnectorGrant[];

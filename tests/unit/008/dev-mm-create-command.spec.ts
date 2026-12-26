@@ -1,9 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { CommandGateway } from "../../../packages/platform-core/src/index.ts";
-
-import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 import { enqueueDevMmCreateCommand } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-command.ts";
+import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 
 const mocks = vi.hoisted(() => ({ authority: vi.fn(), target: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({
@@ -27,7 +26,7 @@ const draft = { projectKey: "TEST", fields: { project: { id: "1" }, issuetype: {
   customfield_1: { id: "4" } } };
 const query = vi.fn();
 const source = {};
-const manager = { query, connection: source, queryRunner: { isTransactionActive: true } };
+const manager = { query, dataSource: source, queryRunner: { isTransactionActive: true } };
 const admission = { persist: vi.fn(), assertReplay: vi.fn() };
 const input = { source: source as never, manager: manager as never, env: {}, authorId: "a".repeat(26), principalId,
   draftId, draft, bindingRef, profileRef, mappingRef, admission };

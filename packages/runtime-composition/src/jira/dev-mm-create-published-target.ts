@@ -1,5 +1,6 @@
-import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 import type { DataSource } from "typeorm";
+
+import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
 import { readDevMmCreateTarget } from "./dev-mm-create-target.ts";

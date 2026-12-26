@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 
+import type { DevMmAgentModel } from "../../../packages/runtime-composition/src/hermes/dev-mm-agent.ts";
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { processDevMmCreateConfirmation } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-confirmation-flow.ts";
 import { answerDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-answer.ts";
@@ -101,7 +102,7 @@ it("does not expose creation skills to a user without create permission", async 
   const { input, item } = fixture();
   vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
   vi.mocked(currentDevMmPollCreateAuthority).mockResolvedValue({ state: "DENIED" });
-  const model = vi.fn().mockResolvedValue({ answer: "ответ" });
+  const model = vi.fn<DevMmAgentModel>().mockResolvedValue({ answer: "ответ" });
   const createContext = vi.fn();
   await processDevMmDirect({ ...input,
     source: { transaction: async (fn: (manager: object) => Promise<unknown>) => await fn({}) } as never,

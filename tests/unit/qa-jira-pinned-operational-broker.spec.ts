@@ -14,8 +14,8 @@ import {
   type QaJiraResolvedPins,
   qaJiraSourceRefFromObservation,
 } from "../../packages/runtime-composition/src/index.ts";
-import { qaUs1OperationalRoute } from "../../packages/runtime-composition/src/qa/operational-composition.ts";
 import { createQaJiraPinnedRequestCreatePort } from "../../packages/runtime-composition/src/jira/qa-operational-broker.ts";
+import { qaUs1OperationalRoute } from "../../packages/runtime-composition/src/qa/operational-composition.ts";
 
 const hash = (value: string): `sha256:${string}` => `sha256:${value.padEnd(64, "0").slice(0, 64)}`;
 const ref = (id: string, version = 1) => Object.freeze({ id, version });

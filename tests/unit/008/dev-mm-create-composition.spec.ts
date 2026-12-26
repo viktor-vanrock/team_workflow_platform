@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createPilotNonLocalComposition } from "../../../packages/runtime-composition/src/pilot/composition.ts";
+
 vi.mock("../../../packages/runtime-composition/src/pilot/connector-factories.ts", () => ({
   CorporateConnectorFactories: class {},
 }));
 vi.mock("../../../packages/runtime-composition/src/pilot/published-deployment-references.ts", () => ({
   createPublishedDeploymentStartup: () => ({}),
 }));
-
-import { createPilotNonLocalComposition } from "../../../packages/runtime-composition/src/pilot/composition.ts";
 
 const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
 const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";

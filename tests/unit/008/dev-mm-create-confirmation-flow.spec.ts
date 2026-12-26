@@ -12,7 +12,7 @@ it("enqueues only after a verified confirmation of a presented draft", async () 
     type: "", message: "text", root_id: "", delete_at: 0, edit_at: 0 });
   const posts = [post(postId, authorId), post(previewId, devMattermostBotUserId)];
   const store = { findPresented: vi.fn().mockResolvedValue({ id: "draft", preview: "preview" }),
-    confirmAndEnqueue: vi.fn().mockResolvedValue(true) };
+    confirmAndEnqueue: vi.fn<Parameters<typeof processDevMmCreateConfirmation>[0]["store"]["confirmAndEnqueue"]>().mockResolvedValue(true) };
   const enqueue = vi.fn().mockResolvedValue(undefined);
   const input = { authorId, channelId, postId, fetchPage: async () => ({ order: posts.map((item) => item.id),
     posts: Object.fromEntries(posts.map((item) => [item.id, item])) }), store, enqueue };
@@ -20,7 +20,7 @@ it("enqueues only after a verified confirmation of a presented draft", async () 
   expect(store.confirmAndEnqueue).toHaveBeenCalledWith({ draftId: "draft", channelId, previewPostId: previewId,
     preview: "preview", confirmationPostId: postId, enqueue: expect.any(Function) });
   const callback = store.confirmAndEnqueue.mock.calls[0]![0].enqueue;
-  const manager = {};
+  const manager = {} as Parameters<typeof callback>[0];
   const snapshot = { summary: "task" };
   await callback(manager, snapshot);
   expect(enqueue).toHaveBeenCalledExactlyOnceWith(manager, snapshot, "draft");

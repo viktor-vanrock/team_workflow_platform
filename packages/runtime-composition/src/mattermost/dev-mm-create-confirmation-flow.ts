@@ -1,5 +1,6 @@
-import { readDevMmDirectPreviousBotPost } from "./dev-mm-direct-page.ts";
 import type { EntityManager } from "typeorm";
+
+import { readDevMmDirectPreviousBotPost } from "./dev-mm-direct-page.ts";
 
 export async function processDevMmCreateConfirmation(input: {
   channelId: string;

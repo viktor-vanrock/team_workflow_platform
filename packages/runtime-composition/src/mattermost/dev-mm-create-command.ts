@@ -68,7 +68,7 @@ export async function enqueueDevMmCreateCommand(input: {
     assertReplay(manager: EntityManager, command: ConnectorCommand): Promise<void>;
   }>;
 }) {
-  if (!input.manager.queryRunner?.isTransactionActive || input.manager.connection !== input.source ||
+  if (!input.manager.queryRunner?.isTransactionActive || input.manager.dataSource !== input.source ||
     typeof input.admission?.persist !== "function" || typeof input.admission?.assertReplay !== "function" ||
     !/^[a-z0-9]{26}$/u.test(input.authorId) ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(input.draftId))

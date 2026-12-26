@@ -27,7 +27,7 @@ it("loads only the exact published create chain sharing the QA connection", asyn
   mocks.load.mockResolvedValue({ publications: [publication] });
   mocks.target.mockResolvedValue({});
   const manager = { query: vi.fn().mockResolvedValue([{ content: profile }]) };
-  const source = { transaction: vi.fn(async (_isolation, action) => await action(manager)) };
+  const source = { transaction: vi.fn(async (_isolation: string, action: (value: typeof manager) => Promise<unknown>) => await action(manager)) };
   const deployment = { workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c", projectIds: [projectId],
     connectorBindings: [{ provider: "jira", ref: ref("qa-jira-binding") },
       { provider: "jira", ref: ref("mm-jira-create-binding") },

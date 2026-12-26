@@ -4,7 +4,7 @@ import {
   pilotContentHash,
 } from "@awp/platform-core";
 
-import { devMmCreateBindingsAllowed, type DeploymentPolicy } from "./deployment-config.ts";
+import { type DeploymentPolicy,devMmCreateBindingsAllowed } from "./deployment-config.ts";
 
 export const devQaWorkspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
 export const devQaProjectId = "014a1180-bd9d-4904-9b77-91e917967aaa";

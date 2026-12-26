@@ -12,10 +12,10 @@ import {
   devJiraConnection,
   devJiraMapping,
   devJiraProfile,
+  type DevJiraPublishedRef,
   devMmJiraCreateConfigurationIds,
   devMmJiraCreateMapping,
   devMmJiraCreateProfile,
-  type DevJiraPublishedRef,
 } from "./dev-jira-configuration.mts";
 
 const descriptors = [
