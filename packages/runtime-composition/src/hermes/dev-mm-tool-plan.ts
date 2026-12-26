@@ -32,7 +32,7 @@ function parseDevMmDialogue(value: unknown, botMessageLimit: number): DevMmDirec
 }
 
 export function parseDevMmDirectMessages(value: unknown): DevMmDirectMessage[] {
-  return parseDevMmDialogue(value, 2000);
+  return parseDevMmDialogue(value, 4000);
 }
 
 export function parseDevMmDirectPlan(value: unknown, messages: readonly DevMmDirectMessage[]): DevMmDirectPlan {

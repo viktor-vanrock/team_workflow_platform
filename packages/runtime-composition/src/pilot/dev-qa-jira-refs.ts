@@ -5,7 +5,7 @@ import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-cor
 
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import { type DeploymentPolicy, devJiraOnlyWorker } from "./deployment-config.ts";
+import { type DeploymentPolicy, devJiraOnlyWorker, devMmCreateBindingsAllowed } from "./deployment-config.ts";
 import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
@@ -25,12 +25,14 @@ export async function loadDevQaJiraRefs(
     (entry) => entry.provider === "mattermost",
   );
   const gitlabBindings = deployment.connectorBindings.filter((entry) => entry.provider === "gitlab");
+  const createEnabled = devMmCreateBindingsAllowed(deployment, env);
+  const qaJira = jiraBindings.filter((entry) => entry.ref.id === "qa-jira-binding");
   const gitlabAllowed = gitlabBindings.length === 0 ||
     (gitlabBindings.length === 1 && gitlabBindings[0]?.ref.id === "qa-gitlab-read-binding" &&
       devGitLabEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" }));
-  const jiraOnly = deployment.connectorBindings.length === 1 + gitlabBindings.length;
+  const jiraOnly = !createEnabled && deployment.connectorBindings.length === 1 + gitlabBindings.length;
   const jiraAndMattermost =
-    deployment.connectorBindings.length === 2 + gitlabBindings.length &&
+    deployment.connectorBindings.length === (createEnabled ? 3 : 2) + gitlabBindings.length &&
     mattermostBindings.length === 1 &&
     devMattermostEnabled(env, {
       workspaceId: deployment.workspaceId,
@@ -45,8 +47,8 @@ export async function loadDevQaJiraRefs(
     deployment.projectIds[0] !== devQaProjectId ||
     !gitlabAllowed ||
     (!jiraOnly && !jiraAndMattermost) ||
-    jiraBindings.length !== 1 ||
-    jiraBindings[0]?.ref.id !== "qa-jira-binding"
+    (jiraBindings.length !== 1 && !createEnabled) ||
+    qaJira.length !== 1
   )
     return fail();
   const approved = await new PublishedDeploymentReferences(source, deployment, 5000, {
@@ -54,7 +56,7 @@ export async function loadDevQaJiraRefs(
     env,
   }).load(deployment, AbortSignal.timeout(5000));
   const bindings = approved.publications.filter(
-    (row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === jiraBindings[0]!.ref.id,
+    (row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === qaJira[0]!.ref.id,
   );
   const projects = bindings[0]?.document.projects;
   if (bindings.length !== 1 || !Array.isArray(projects) || projects.length !== 1) return fail();
@@ -120,7 +122,8 @@ export async function loadDevQaPublishedPins(
   const { resolvePublishedQaProjectConfiguration } =
     await import("../jira/qa-local-project-configuration.ts");
   const scope = { workspaceId: devQaWorkspaceId, projectId: devQaProjectId };
-  const selected = await resolvePublishedQaProjectConfiguration(source, scope);
+  const selected = await resolvePublishedQaProjectConfiguration(source, scope,
+    devMmCreateBindingsAllowed(deployment, env) ? { mattermostCreateBinding: true } : undefined);
   if (
     selected.bindingRef.id !== refs.bindingRef.id ||
     selected.bindingRef.version !== refs.bindingRef.version ||

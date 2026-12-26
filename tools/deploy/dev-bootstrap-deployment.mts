@@ -30,7 +30,11 @@ export function generateDevBootstrapDeployment(
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
   gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
+  jiraCreate?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
 ) {
+  if (jiraCreate && (!jira || !mattermost || env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" ||
+    jira.ref.id !== "qa-jira-binding" || jiraCreate.ref.id !== "mm-jira-create-binding"))
+    throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   if (mattermost && (!jira || !devMattermostEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
     throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
   if (gitlab && (!jira || !devGitLabEnabled(env, { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId })))
@@ -52,6 +56,8 @@ export function generateDevBootstrapDeployment(
       : []),
     ...(mattermost ? [{ kind: "CONNECTOR_BINDING" as const, ref: mattermost.ref,
       document: mattermost.document, validUntil: mattermost.validUntil }] : []),
+    ...(jiraCreate ? [{ kind: "CONNECTOR_BINDING" as const, ref: jiraCreate.ref,
+      document: jiraCreate.document, validUntil: jiraCreate.validUntil }] : []),
     ...(gitlab ? [{ kind: "CONNECTOR_BINDING" as const, ref: gitlab.ref,
       document: gitlab.document, validUntil: gitlab.validUntil }] : []),
   ];
@@ -97,6 +103,7 @@ export function generateDevBootstrapDeployment(
       recoveryPolicyRef: ref("RECOVERY_POLICY"),
       connectorBindings: [
         ...(jira ? [{ provider: "jira", ref: jira.ref }] : []),
+        ...(jiraCreate ? [{ provider: "jira", ref: jiraCreate.ref }] : []),
         ...(mattermost ? [{ provider: "mattermost", ref: mattermost.ref }] : []),
         ...(gitlab ? [{ provider: "gitlab", ref: gitlab.ref }] : []),
       ],

@@ -156,6 +156,30 @@ describe("008 deployment policy", () => {
       parseDeploymentPolicy({ ...demo, connectorBindings: [demo.connectorBindings[1]] }, options),
     ).toThrow("REQUIRED_CONNECTOR_MISSING");
   });
+  it("permits only the exact isolated create binding alongside QA in the enabled dev workspace", () => {
+    const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev",
+      AWP_DEV_MATTERMOST_ENABLED: "true", AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+    const options = { component: "worker" as const, env };
+    const jira = { provider: "jira", ref: { ...ref, id: "qa-jira-binding" } };
+    const create = { provider: "jira", ref: { ...ref, id: "mm-jira-create-binding" } };
+    const mm = { provider: "mattermost", ref: { ...ref, id: "qa-mattermost-binding" } };
+    const demo = { ...policy(), workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+      projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"], connectorBindings: [jira, create, mm] };
+    expect(parseDeploymentPolicy(demo, options).connectorBindings).toHaveLength(3);
+    expect(parseDeploymentPolicy({ ...demo, connectorBindings: [create, jira, mm] }, options).connectorBindings).toHaveLength(3);
+    for (const denied of [
+      { ...options, env: { ...env, AWP_DEV_MM_JIRA_CREATE_ENABLED: "false" } },
+      { ...options, env: { ...env, AWP_SUPERADMIN_ENVIRONMENT: "prod" } },
+    ]) expect(() => parseDeploymentPolicy(demo, denied)).toThrow();
+    for (const connectorBindings of [
+      [jira, jira, mm], [jira, create, create, mm], [jira, { ...create, ref: { ...create.ref, id: "other" } }, mm],
+      [jira, { ...create, ref: { ...create.ref, version: 2 } }, mm],
+      [{ ...jira, ref: { ...jira.ref, version: 2 } }, create, mm], [jira, create],
+      [jira, create, { ...mm, ref: { ...mm.ref, id: "other" } }],
+      [jira, create, { ...mm, ref: { ...mm.ref, version: 2 } }],
+    ]) expect(() => parseDeploymentPolicy({ ...demo, connectorBindings }, options)).toThrow();
+    expect(() => parseDeploymentPolicy({ ...demo, projectIds: ["other"] }, options)).toThrow();
+  });
   it("allows only the specified dev browser host with both flags", () => {
     const bothFlags = { AWP_QA_WITHOUT_PROVIDERS_DEV: "true", AWP_SUPERADMIN_ENVIRONMENT: "dev" };
     const options = { component: "api" as const, env: bothFlags };

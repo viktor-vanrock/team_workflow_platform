@@ -12,6 +12,9 @@ import {
   devJiraConnection,
   devJiraMapping,
   devJiraProfile,
+  devMmJiraCreateConfigurationIds,
+  devMmJiraCreateMapping,
+  devMmJiraCreateProfile,
   type DevJiraPublishedRef,
 } from "./dev-jira-configuration.mts";
 
@@ -19,6 +22,11 @@ const descriptors = [
   { kind: "CONNECTION", table: "connection", key: "connection" },
   { kind: "MAPPING", table: "connector_mapping", key: "mapping" },
   { kind: "PROFILE", table: "connector_profile", key: "profile" },
+] as const;
+
+const mattermostCreateDescriptors = [
+  { kind: "MAPPING", table: "connector_mapping", key: "mmCreateMapping" },
+  { kind: "PROFILE", table: "connector_profile", key: "mmCreateProfile" },
 ] as const;
 
 const artifacts = {
@@ -63,7 +71,8 @@ const artifacts = {
   },
 } as const;
 
-export async function publishDevJiraConfiguration(source: DataSource, env: NodeJS.ProcessEnv) {
+export async function publishDevJiraConfiguration(source: DataSource, env: NodeJS.ProcessEnv,
+  options: Readonly<{ includeMattermostCreate?: boolean }> = {}) {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_JIRA_PUBLICATION_ENVIRONMENT_DENIED");
   return await source.transaction("SERIALIZABLE", async (manager) => {
@@ -168,17 +177,26 @@ export async function publishDevJiraConfiguration(source: DataSource, env: NodeJ
       }
       artifactRefs[key] = ref;
     }
-    const refs = {} as Record<(typeof descriptors)[number]["key"], DevJiraPublishedRef>;
-    for (const descriptor of descriptors) {
-      const id = devJiraConfigurationIds[descriptor.key];
+    const refs = {} as Record<(typeof descriptors)[number]["key"], DevJiraPublishedRef> &
+      Partial<Record<(typeof mattermostCreateDescriptors)[number]["key"], DevJiraPublishedRef>>;
+    const selected = options.includeMattermostCreate ? [...descriptors, ...mattermostCreateDescriptors] : descriptors;
+    for (const descriptor of selected) {
+      const id = descriptor.key === "mmCreateMapping" ? devMmJiraCreateConfigurationIds.mapping
+        : descriptor.key === "mmCreateProfile" ? devMmJiraCreateConfigurationIds.profile
+        : devJiraConfigurationIds[descriptor.key];
       const revisionId = randomUUID();
       const semantic =
         descriptor.key === "connection"
           ? connection
           : descriptor.key === "mapping"
             ? mapping
-            : devJiraProfile({ ...artifactRefs, mapping: refs.mapping });
-      if (descriptor.key === "profile") {
+            : descriptor.key === "mmCreateMapping"
+              ? devMmJiraCreateMapping()
+              : descriptor.key === "mmCreateProfile"
+                ? devMmJiraCreateProfile({ ...artifactRefs, mapping: refs.mmCreateMapping! })
+                : devJiraProfile({ ...artifactRefs, mapping: refs.mapping });
+      if (descriptor.key === "mmCreateMapping") designContractRegistry.validate((semantic as typeof mapping).mapping);
+      if (descriptor.key === "profile" || descriptor.key === "mmCreateProfile") {
         if (!devJiraPublicationReady(env, { ...artifactRefs, mapping: refs.mapping }))
           throw new Error("DEV_JIRA_PUBLICATION_NOT_READY");
         const profile = semantic as ReturnType<typeof devJiraProfile>;

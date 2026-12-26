@@ -556,6 +556,7 @@ export async function materializeQaJiraRequestConfirmation(
   pins: QaJiraResolvedPins,
   externalObservation?: CompleteOperationalObservation,
   corporateResponseChannels?: QaResponseChannelResolver,
+  options?: Readonly<{ mattermostCreateBinding?: boolean }>,
 ): Promise<void> {
   if (!command.source.intakeDraftId || command.actor.kind !== "HUMAN")
     throw new Error("QA_JIRA_CONFIRMATION_SOURCE_INVALID");
@@ -580,7 +581,7 @@ export async function materializeQaJiraRequestConfirmation(
       QaWorkspaceContext["authorizationBasis"]
     >,
   });
-  const selected = await resolveLocalQaProjectConfiguration(manager, command);
+  const selected = await resolveLocalQaProjectConfiguration(manager, command, options);
   if (
     selected.bindingRef.id !== command.bindingRef.id ||
     selected.bindingRef.version !== command.bindingRef.version ||

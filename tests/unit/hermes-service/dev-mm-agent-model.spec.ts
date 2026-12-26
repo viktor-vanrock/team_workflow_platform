@@ -42,6 +42,8 @@ it("sends tool schemas and parses native tool calls", async () => {
   const payload = JSON.parse(fetch.mock.calls[0]![1].body as string);
   expect(payload.tool_choice).toBe("auto");
   expect(payload.tools[0].function.name).toBe("jira_search");
+  expect(payload.messages[0].content).toContain("a prepared preview or queued request is not a created task");
+  expect(payload.messages[0].content).toContain("private chat with the bot");
 });
 
 it("rejects invalid tool arguments and reports model HTTP failure", async () => {

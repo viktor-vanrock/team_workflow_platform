@@ -23,6 +23,21 @@ import { generateDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-netw
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("passes agent and creation flags to the bootstrap job only when explicitly enabled", () => {
+    const template = readFileSync(
+      new URL("../../../tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", import.meta.url),
+      "utf8",
+    );
+    for (const flag of ["AWP_DEV_HERMES_MM_AGENT_ENABLED", "AWP_DEV_MM_JIRA_CREATE_ENABLED"]) {
+      expect(template).toContain(
+        `{{- if eq (default "" .Values.configMap.config.${flag}) "true" }}\n            - name: ${flag}\n              value: "true"\n            {{- end }}`,
+      );
+      for (const component of ["qa-api", "worker", "hermes"]) {
+        const values = readFileSync(new URL(`../../../envs/dev/${component}.yaml`, import.meta.url), "utf8");
+        expect(values).not.toContain(flag);
+      }
+    }
+  });
   it("restricts Jira provisioning routes to the create-only workflow", () => {
     const endpoint = devBootstrapJiraEndpoint();
     expect(endpoint.origin).toBe("https://tasks.sberdevices.ru");
@@ -41,6 +56,12 @@ describe("dev runtime bootstrap template", () => {
         match: "EXACT",
         methods: ["GET"],
         queryKeys: ["jql", "fields", "maxResults", "startAt"],
+      },
+      {
+        path: "/rest/api/2/issue/createmeta",
+        match: "EXACT",
+        methods: ["GET"],
+        queryKeys: ["projectIds", "issuetypeIds", "expand"],
       },
       { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
       {
@@ -159,6 +180,10 @@ describe("dev runtime bootstrap template", () => {
       const policies = generateDevBootstrapPolicies(env);
       const jiraEnv = { ...env, AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" };
       const jira = generateDevNetworkDeadlinePolicy(jiraEnv, false, false);
+      const legacyEndpoint = jira.previous.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru");
+      expect(legacyEndpoint).toEqual({ ...devBootstrapJiraEndpoint(), routes: devBootstrapJiraEndpoint().routes.filter((route) => route.path !== "/rest/api/2/issue/createmeta") });
+      const createPolicy = generateDevNetworkDeadlinePolicy({ ...jiraEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" }, false, false);
+      expect(createPolicy.previous.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru")).toEqual(legacyEndpoint);
       expect(jira.previous.document).toMatchObject({ deadlineMs: 5000 });
       expect(jira.document).toEqual({ ...jira.previous.document, deadlineMs: 25_000 });
       expect(

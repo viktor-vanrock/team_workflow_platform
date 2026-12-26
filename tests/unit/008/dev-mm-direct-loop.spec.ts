@@ -1,18 +1,20 @@
 import { expect, it, vi } from "vitest";
 
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { processDevMmCreateConfirmation } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-confirmation-flow.ts";
 import { answerDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-answer.ts";
 import { readDevMmDirectContext } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-context.ts";
 import { deliverDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-delivery.ts";
 import { processDevMmDirect } from "../../../packages/runtime-composition/src/mattermost/dev-mm-direct-loop.ts";
-import { currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
+import { currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts";
 import { verifyDevMmThreadReplies } from "../../../packages/runtime-composition/src/mattermost/dev-mm-thread-verified-replies.ts";
 
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-answer.ts", () => ({ answerDevMmDirect: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-context.ts", () => ({ readDevMmDirectContext: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-direct-delivery.ts", () => ({ deliverDevMmDirect: vi.fn() }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-thread-verified-replies.ts", () => ({ verifyDevMmThreadReplies: vi.fn() }));
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({ currentDevMmPollReadAuthority: vi.fn() }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-read-authority.ts", () => ({ currentDevMmPollReadAuthority: vi.fn(), currentDevMmPollCreateAuthority: vi.fn() }));
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-create-confirmation-flow.ts", () => ({ processDevMmCreateConfirmation: vi.fn() }));
 
 function fixture() {
   const principalId = "11111111-1111-4111-8111-111111111111";
@@ -78,6 +80,60 @@ it("uses the agent in direct messages and rechecks the conversation before deliv
   expect(await delivery.beforeSend()).toBe(true);
   vi.mocked(readDevMmDirectContext).mockResolvedValue([{ ...context[0]!, message: "изменено" }]);
   expect(await delivery.beforeSend()).toBe(false);
+});
+
+it("enqueues an explicitly confirmed draft before acknowledging it in private", async () => {
+  const { input, item } = fixture();
+  vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
+  vi.mocked(currentDevMmPollCreateAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
+  vi.mocked(processDevMmCreateConfirmation).mockResolvedValue({ state: "QUEUED" });
+  const createContext = vi.fn(() => ({ store: {}, enqueue: vi.fn(), runtime: {} }));
+  await processDevMmDirect({ ...input,
+    source: { transaction: async (fn: (manager: object) => Promise<unknown>) => await fn({}) } as never,
+    env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev", AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true", AWP_DEV_HERMES_MM_AGENT_ENABLED: "true" },
+    agentModel: vi.fn(), agentSearch: vi.fn(), createContext: createContext as never,
+  });
+  expect(processDevMmCreateConfirmation).toHaveBeenCalledBefore(vi.mocked(deliverDevMmDirect));
+  expect(vi.mocked(deliverDevMmDirect).mock.calls[0]![0].text).toContain("поставлено в очередь");
+});
+
+it("does not expose creation skills to a user without create permission", async () => {
+  const { input, item } = fixture();
+  vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
+  vi.mocked(currentDevMmPollCreateAuthority).mockResolvedValue({ state: "DENIED" });
+  const model = vi.fn().mockResolvedValue({ answer: "ответ" });
+  const createContext = vi.fn();
+  await processDevMmDirect({ ...input,
+    source: { transaction: async (fn: (manager: object) => Promise<unknown>) => await fn({}) } as never,
+    env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev", AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true", AWP_DEV_HERMES_MM_AGENT_ENABLED: "true" },
+    agentModel: model, agentSearch: vi.fn(), createContext,
+  });
+  expect(createContext).not.toHaveBeenCalled();
+  expect(model.mock.calls[0]![0].tools.map((tool: { name: string }) => tool.name)).not.toContain("prepare_task_creation");
+});
+
+it("delivers a server-generated preview rather than a model creation claim", async () => {
+  const { input, item } = fixture();
+  vi.mocked(currentDevMmPollReadAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
+  vi.mocked(currentDevMmPollCreateAuthority).mockResolvedValue({ state: "ALLOWED", principalId: item.principalId });
+  vi.mocked(processDevMmCreateConfirmation).mockResolvedValue({ state: "NO_PREVIEW" });
+  const draft = { projectKey: "RNDB2C" };
+  const store = { prepare: vi.fn().mockResolvedValue({ id: "draft" }), preview: vi.fn().mockResolvedValue("server preview"),
+    presented: vi.fn().mockResolvedValue(true) };
+  const createContext = () => ({ store, enqueue: vi.fn(), runtime: { readSkills: [], revalidate: vi.fn().mockResolvedValue(true),
+    proposal: { skill: { name: "prepare_task_creation", description: "prepare", parameters: {}, execute: vi.fn() },
+      proposal: () => draft, revalidate: async () => true } } });
+  await processDevMmDirect({ ...input,
+    source: { transaction: async (fn: (manager: object) => Promise<unknown>) => await fn({}) } as never,
+    env: { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev", AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true", AWP_DEV_HERMES_MM_AGENT_ENABLED: "true" },
+    agentModel: vi.fn().mockResolvedValue({ answer: "Задача создана" }), agentSearch: vi.fn(), createContext: createContext as never,
+  });
+  const delivery = vi.mocked(deliverDevMmDirect).mock.calls[0]![0];
+  expect(delivery.text).toBe("server preview");
+  expect(await delivery.beforeSend()).toBe(true);
+  await delivery.onDeliveredPost!({ channelId: item.channelId, postId: "d".repeat(26), text: "server preview" });
+  expect(store.presented).toHaveBeenCalledOnce();
+  expect(delivery.agentEvidence).toBeUndefined();
 });
 
 it("includes the confirmed public source with its verified private response and rechecks it", async () => {

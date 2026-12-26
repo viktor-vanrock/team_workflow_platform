@@ -43,6 +43,29 @@ it("records agent evidence together with the confirmed direct response", async (
   expect(store.finishDirect).toHaveBeenCalledWith(lease, item, "SENT", { botPostId, sourcePostId, sourceKind: "PUBLIC", evidence });
 });
 
+it("provides only the validated sent post to a preview recorder", async () => {
+  const { input, store } = fixture();
+  const onDeliveredPost = vi.fn(async () => {});
+  expect((await deliverDevMmDirect({ ...input, onDeliveredPost })).code).toBe("DELIVERED");
+  expect(onDeliveredPost).toHaveBeenCalledExactlyOnceWith({ channelId: item.channelId, postId: botPostId, text: "answer" });
+  expect(onDeliveredPost.mock.invocationCallOrder[0]).toBeLessThan(store.finishDirect.mock.invocationCallOrder[0]!);
+});
+
+it("does not record a preview for an invalid response and fails closed if recording fails", async () => {
+  const invalid = fixture();
+  invalid.post.mockReset().mockResolvedValueOnce(Response.json({ id: item.channelId }))
+    .mockResolvedValueOnce(Response.json({ id: botPostId, channel_id: item.channelId, user_id: item.authorId,
+      message: "answer", root_id: "", type: "", delete_at: 0 }));
+  const onDeliveredPost = vi.fn(async () => {});
+  expect((await deliverDevMmDirect({ ...invalid.input, onDeliveredPost })).code).toBe("AMBIGUOUS");
+  expect(onDeliveredPost).not.toHaveBeenCalled();
+  const failure = fixture();
+  expect((await deliverDevMmDirect({ ...failure.input, onDeliveredPost: async () => { throw new Error("unavailable"); } })).code)
+    .toBe("AMBIGUOUS");
+  expect(failure.post).toHaveBeenCalledTimes(2);
+  expect(failure.store.finishDirect).toHaveBeenCalledWith(lease, item, "UNKNOWN");
+});
+
 it("does not send the message if permissions or facts change after opening the channel", async () => {
   const { input, store, post, beforeSend } = fixture();
   beforeSend.mockResolvedValueOnce(true).mockResolvedValueOnce(false);

@@ -226,6 +226,7 @@ export async function deliverDevMmPoll(input: {
   readonly clarification?: { readonly id: string; readonly principalId: string };
   readonly beforeClarificationSend?: () => Promise<boolean>;
   readonly beforePrivateSend?: () => Promise<boolean>;
+  readonly onDeliveredPrivatePost?: (post: { channelId: string; postId: string; text: string }) => Promise<void>;
   readonly beforeThreadSend?: () => Promise<boolean>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
@@ -284,7 +285,7 @@ export async function deliverDevMmPoll(input: {
       message: text,
     });
     if (!dm) throw new Error("DEV_MM_POLL_POST_FAILED");
-    if (input.clarification || input.directContextPrincipalId) {
+    if (input.clarification || input.directContextPrincipalId || input.onDeliveredPrivatePost) {
       if (!input.bound || (input.clarification && !input.store.recordClarificationDm) ||
         (input.directContextPrincipalId && !input.store.registerDirectDelivery))
         throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
@@ -303,6 +304,9 @@ export async function deliverDevMmPoll(input: {
         created.delete_at !== 0
       )
         throw new Error("DEV_MM_CLARIFICATION_DELIVERY_INVALID");
+      if (input.onDeliveredPrivatePost) await input.onDeliveredPrivatePost({
+        channelId: (channel as { id: string }).id, postId: created.id, text,
+      });
       if (input.clarification) {
         await input.store.recordClarificationDm!(input.lease, {
           postId: input.postId,

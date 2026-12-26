@@ -46,6 +46,7 @@ import { M0275DevMmClarifications1700000000275 } from "./0275-dev-mm-clarificati
 import { M0280DevMmAssigneeOptions1700000000280 } from "./0280-dev-mm-assignee-options.ts";
 import { M0285DevMmDialogueChoice1700000000285 } from "./0285-dev-mm-dialogue-choice.ts";
 import { M0290DevMmAgentEvidence1700000000290 } from "./0290-dev-mm-agent-evidence.ts";
+import { M0295DevMmCreateDrafts1700000000295 } from "./0295-dev-mm-create-drafts.ts";
 
 export const coreMigrationRegistry = Object.freeze([
   { order: 1, owner: "core", migration: M0001PlatformPrimitives1700000000001 },
@@ -95,6 +96,7 @@ export const coreMigrationRegistry = Object.freeze([
   { order: 280, owner: "core", migration: M0280DevMmAssigneeOptions1700000000280 },
   { order: 285, owner: "core", migration: M0285DevMmDialogueChoice1700000000285 },
   { order: 290, owner: "core", migration: M0290DevMmAgentEvidence1700000000290 },
+  { order: 295, owner: "core", migration: M0295DevMmCreateDrafts1700000000295 },
 ] satisfies readonly OwnedMigration[]);
 
 export {
@@ -151,3 +153,4 @@ export { M0275DevMmClarifications1700000000275 };
 export { M0280DevMmAssigneeOptions1700000000280 };
 export { M0285DevMmDialogueChoice1700000000285 };
 export { M0290DevMmAgentEvidence1700000000290 };
+export { M0295DevMmCreateDrafts1700000000295 };

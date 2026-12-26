@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { devMattermostBotUserId } from "./dev-mattermost-policy.ts";
 
 const identifier = /^[a-z0-9]{26}$/u;
@@ -101,7 +103,8 @@ export async function readDevMmDirectHistory(input: {
           !post.message.trim() || post.message.length > 2000) return null;
         found = true;
       }
-      if (post.type === "" && !post.deleted && !post.edited && post.message.trim() && post.message.length <= 2000) {
+      if (post.type === "" && !post.deleted && !post.edited && post.message.trim() &&
+        post.message.length <= (post.authorId === devMattermostBotUserId ? 4000 : 2000)) {
         history.push({ postId: post.id, role: post.authorId === input.authorId ? "USER" : "BOT", message: post.message, rootId: post.rootId });
         if (history.length === 50) break;
       }
@@ -129,4 +132,111 @@ export async function readDevMmDirectBotPosts(input: {
       result.push({ postId: post.id, message: post.message });
   }
   return result.reverse();
+}
+
+export async function verifyDevMmDirectPreview(input: {
+  channelId: string;
+  authorId: string;
+  previewPostId: string;
+  previewDigest: string;
+  fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<boolean> {
+  if (!identifier.test(input.channelId) || !identifier.test(input.authorId) ||
+    input.authorId === devMattermostBotUserId || !identifier.test(input.previewPostId) ||
+    !/^[a-f0-9]{64}$/u.test(input.previewDigest)) throw new Error("DEV_MM_DIRECT_INPUT_INVALID");
+  const seen = new Set<string>();
+  for (let number = 0; number < maximumPages; number += 1) {
+    const posts = parsePage(await input.fetchPage(number, pageSize), input.channelId, input.authorId);
+    for (const post of posts) {
+      if (seen.has(post.id)) throw new Error("DEV_MM_DIRECT_PAGE_INVALID");
+      seen.add(post.id);
+      if (post.id === input.previewPostId) {
+        return post.authorId === devMattermostBotUserId && post.type === "" && !post.deleted && !post.edited &&
+          createHash("sha256").update(post.message).digest("hex") === input.previewDigest;
+      }
+    }
+    if (posts.length < pageSize) return false;
+  }
+  return false;
+}
+
+export async function verifyDevMmDirectConfirmation(input: {
+  channelId: string;
+  authorId: string;
+  previewPostId: string;
+  previewDigest: string;
+  confirmationPostId: string;
+  fetchPage: (page: number, perPage: number) => Promise<unknown>;
+  interpret: (input: { preview: string; reply: string }) => Promise<"CONFIRM" | "OTHER">;
+  propagateErrors?: boolean;
+}): Promise<boolean> {
+  if (!identifier.test(input.channelId) || !identifier.test(input.authorId) ||
+    input.authorId === devMattermostBotUserId || !identifier.test(input.previewPostId) ||
+    !identifier.test(input.confirmationPostId) || input.previewPostId === input.confirmationPostId ||
+    !/^[a-f0-9]{64}$/u.test(input.previewDigest)) throw new Error("DEV_MM_DIRECT_INPUT_INVALID");
+  const readPair = async (): Promise<{ preview: string; reply: string } | null> => {
+    const seen = new Set<string>();
+    let reply: string | undefined;
+    for (let number = 0; number < maximumPages; number += 1) {
+      const posts = parsePage(await input.fetchPage(number, pageSize), input.channelId, input.authorId);
+      for (const post of posts) {
+        if (seen.has(post.id)) throw new Error("DEV_MM_DIRECT_PAGE_INVALID");
+        seen.add(post.id);
+        if (post.id === input.confirmationPostId) {
+          if (post.authorId !== input.authorId || post.type !== "" || post.deleted || post.edited ||
+            !post.message.trim() || post.message.length > 2000) return null;
+          reply = post.message;
+        } else if (reply !== undefined && post.id === input.previewPostId) {
+          if (post.authorId !== devMattermostBotUserId || post.type !== "" || post.deleted || post.edited ||
+            createHash("sha256").update(post.message).digest("hex") !== input.previewDigest) return null;
+          return { preview: post.message, reply };
+        } else if (reply !== undefined && post.type === "") {
+          return null;
+        } else if (post.id === input.previewPostId) {
+          return null;
+        }
+      }
+      if (posts.length < pageSize) return null;
+    }
+    return null;
+  };
+  const pair = await readPair();
+  if (!pair) return false;
+  try {
+    if (await input.interpret(pair) !== "CONFIRM") return false;
+    const current = await readPair();
+    return current !== null && current.preview === pair.preview && current.reply === pair.reply;
+  } catch (error) {
+    if (input.propagateErrors) throw error;
+    return false;
+  }
+}
+
+export async function readDevMmDirectPreviousBotPost(input: {
+  channelId: string;
+  authorId: string;
+  postId: string;
+  fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<string | null> {
+  if (!identifier.test(input.channelId) || !identifier.test(input.authorId) ||
+    input.authorId === devMattermostBotUserId || !identifier.test(input.postId))
+    throw new Error("DEV_MM_DIRECT_INPUT_INVALID");
+  const seen = new Set<string>();
+  let found = false;
+  for (let number = 0; number < maximumPages; number += 1) {
+    const posts = parsePage(await input.fetchPage(number, pageSize), input.channelId, input.authorId);
+    for (const post of posts) {
+      if (seen.has(post.id)) throw new Error("DEV_MM_DIRECT_PAGE_INVALID");
+      seen.add(post.id);
+      if (!found && post.id === input.postId) {
+        if (post.authorId !== input.authorId || post.type !== "" || post.deleted || post.edited ||
+          !post.message.trim()) return null;
+        found = true;
+      } else if (found && post.type === "") {
+        return post.authorId === devMattermostBotUserId && !post.deleted && !post.edited ? post.id : null;
+      }
+    }
+    if (posts.length < pageSize) return null;
+  }
+  return null;
 }

@@ -48,6 +48,29 @@ function fixture() {
 }
 
 describe("dev polling at-most-once delivery", () => {
+  it("records a verified private preview before the public notification", async () => {
+    const { input } = fixture();
+    const botPostId = "d".repeat(26);
+    const onDeliveredPrivatePost = vi.fn(async () => {});
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(Response.json({ id: botPostId, channel_id: channelId, user_id: devMattermostBotUserId,
+        message: "answer", root_id: "", type: "", delete_at: 0 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    expect((await deliverDevMmPoll({ ...input, post, onDeliveredPrivatePost })).code).toBe("DELIVERED");
+    expect(onDeliveredPrivatePost).toHaveBeenCalledExactlyOnceWith({ channelId, postId: botPostId, text: "answer" });
+    expect(onDeliveredPrivatePost.mock.invocationCallOrder[0]).toBeLessThan(post.mock.invocationCallOrder[2]!);
+  });
+
+  it("does not record an unverified preview or retry after a recorder failure", async () => {
+    const { input, store } = fixture();
+    const onDeliveredPrivatePost = vi.fn(async () => { throw new Error("unavailable"); });
+    const post = vi.fn().mockResolvedValueOnce(Response.json({ id: channelId }))
+      .mockResolvedValueOnce(Response.json({ id: "d".repeat(26), channel_id: channelId, user_id: devMattermostBotUserId,
+        message: "answer", root_id: "", type: "", delete_at: 0 }));
+    expect((await deliverDevMmPoll({ ...input, post, onDeliveredPrivatePost })).code).toBe("OTHER");
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(store.finish).toHaveBeenCalledWith(lease, postId, "AMBIGUOUS");
+  });
   it("registers only a confirmed private bot post as dialogue origin", async () => {
     const { input, store } = fixture();
     const principalId = "11111111-1111-4111-8111-111111111111";

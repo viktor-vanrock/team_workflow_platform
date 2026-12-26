@@ -54,6 +54,14 @@ spec:
             - name: AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED
               value: "true"
             {{- end }}
+            {{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_AGENT_ENABLED) "true" }}
+            - name: AWP_DEV_HERMES_MM_AGENT_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if eq (default "" .Values.configMap.config.AWP_DEV_MM_JIRA_CREATE_ENABLED) "true" }}
+            - name: AWP_DEV_MM_JIRA_CREATE_ENABLED
+              value: "true"
+            {{- end }}
             {{- if eq (default "" .Values.configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED) "true" }}
             - name: AWP_DEV_HERMES_MM_CHAT_ENABLED
               value: "true"

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import type { DevMmAgentModel } from "../../../packages/runtime-composition/src/hermes/dev-mm-agent.ts";
+import { createDevMmCreateReadSkills } from "../../../packages/runtime-composition/src/hermes/dev-mm-create-skills.ts";
 import { createDevMmAgentBridge, createDevMmPreparedAgentBridge } from "../../../packages/runtime-composition/src/mattermost/dev-mm-agent-bridge.ts";
 
 it("passes the Jira tool result back to Hermes and rechecks access", async () => {
@@ -124,4 +125,49 @@ it("removes stale assistant answers before asking Hermes to handle the original 
   expect(model.mock.calls[2]![0].messages).toEqual([{ role: "user", content: "задачи" }, { role: "user", content: "статус?" }]);
   expect(next.answer).toBe("Done");
   expect(next.evidence).not.toEqual(first.evidence);
+});
+
+it("tracks creation skill evidence and checks it before delivery and on the next turn", async () => {
+  const options = vi.fn().mockResolvedValue({ projectKey: "TEST", priorities: [{ id: "1", name: "High" }] });
+  const skills = createDevMmCreateReadSkills({ authorize: vi.fn().mockResolvedValue(true), options,
+    findAssignees: vi.fn() });
+  const model = vi.fn<DevMmAgentModel>()
+    .mockResolvedValueOnce({ toolCalls: [{ id: "one", name: "get_task_creation_options", arguments: {} }] })
+    .mockResolvedValueOnce({ answer: "High" });
+  const prepare = createDevMmPreparedAgentBridge({ model, search: vi.fn(), authorize: vi.fn().mockResolvedValue(true),
+    renew: vi.fn(), creationReadSkills: skills });
+  const result = await prepare([{ role: "user", content: "приоритеты?" }]);
+  expect(result.evidence).toEqual([expect.objectContaining({ skill: "get_task_creation_options" })]);
+  expect(options).toHaveBeenCalledTimes(2);
+  options.mockResolvedValue({ projectKey: "TEST", priorities: [{ id: "2", name: "Low" }] });
+  await expect(result.revalidate()).rejects.toThrow("JIRA_CHANGED");
+  model.mockResolvedValueOnce({ answer: "уточните" });
+  await prepare([{ role: "user", content: "приоритеты?" }, { role: "assistant", content: "High" },
+    { role: "user", content: "дальше" }], result.evidence);
+  expect(model.mock.calls[2]![0].messages).toEqual([{ role: "user", content: "приоритеты?" },
+    { role: "user", content: "дальше" }]);
+});
+
+it("rejects unknown inherited skill evidence without running a tool", async () => {
+  const model = vi.fn<DevMmAgentModel>();
+  const prepare = createDevMmPreparedAgentBridge({ model, search: vi.fn(),
+    authorize: vi.fn().mockResolvedValue(true), renew: vi.fn() });
+  await expect(prepare([{ role: "user", content: "тест" }],
+    [{ skill: "unknown", args: {}, resultDigest: "a".repeat(64) }])).rejects.toThrow("EVIDENCE_INVALID");
+  expect(model).not.toHaveBeenCalled();
+});
+
+it("revalidates the creation status before delivering an answer", async () => {
+  const execute = vi.fn().mockResolvedValue({ state: "QUEUED" });
+  const model = vi.fn<DevMmAgentModel>()
+    .mockResolvedValueOnce({ toolCalls: [{ id: "one", name: "get_my_latest_task_creation_status", arguments: {} }] })
+    .mockResolvedValueOnce({ answer: "Задача создана RNDB2C-1" });
+  const prepare = createDevMmPreparedAgentBridge({ model, search: vi.fn(), authorize: vi.fn().mockResolvedValue(true),
+    renew: vi.fn(), creationReadSkills: [{ name: "get_my_latest_task_creation_status", description: "status",
+      parameters: { type: "object" }, execute }] });
+  const result = await prepare([{ role: "user", content: "что с задачей?" }]);
+  expect(result.answer).toBe("Запрос на создание задачи находится в очереди. Задача ещё не подтверждена как созданная.");
+  expect(result.evidence).toEqual([expect.objectContaining({ skill: "get_my_latest_task_creation_status" })]);
+  execute.mockResolvedValue({ state: "CREATED", issueKey: "RNDB2C-1" });
+  await expect(result.revalidate()).rejects.toThrow("JIRA_CHANGED");
 });

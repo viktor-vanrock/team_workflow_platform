@@ -70,6 +70,7 @@ export interface ConnectorCommand extends ConnectorCommandSnapshot {
     intakeCandidateId?: string;
     agentRunId?: string;
     notificationIntentId?: string;
+    mattermostCreateDraftId?: string;
     causalHumanPrincipalId?: string;
   }>;
   readonly recoveryPolicy?: "SAFE_RETRY" | "LOOKUP_REQUIRED" | "NONE_AMBIGUOUS";

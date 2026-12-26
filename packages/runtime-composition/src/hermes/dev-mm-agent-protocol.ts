@@ -1,13 +1,14 @@
 import { type DevMmAgentMessage, type DevMmAgentModel } from "./dev-mm-agent.ts";
-import { devMmJiraToolDefinition } from "./dev-mm-jira-skill.ts";
+import { devMmAgentSkillDefinitions } from "./dev-mm-agent-skills.ts";
 import { hermesObject } from "./service-contract.ts";
 
-export function parseDevMmAgentMessages(value: unknown): DevMmAgentMessage[] {
+export function parseDevMmAgentMessages(value: unknown, skillNames?: unknown): DevMmAgentMessage[] {
+  const skills = new Set(devMmAgentSkillDefinitions(skillNames).map((skill) => skill.name));
   if (
     !Array.isArray(value) ||
     value.length < 1 ||
     value.length > 70 ||
-    Buffer.byteLength(JSON.stringify(value), "utf8") > 12000
+    Buffer.byteLength(JSON.stringify(value), "utf8") > 15600
   )
     throw new Error("DEV_MM_AGENT_PROTOCOL_INVALID");
   const messages: DevMmAgentMessage[] = [];
@@ -39,7 +40,8 @@ export function parseDevMmAgentMessages(value: unknown): DevMmAgentMessage[] {
           typeof call.id !== "string" ||
           !/^[a-zA-Z0-9_-]{1,128}$/u.test(call.id) ||
           used.has(call.id) ||
-          call.name !== devMmJiraToolDefinition.name ||
+          typeof call.name !== "string" ||
+          !skills.has(call.name) ||
           !Object.hasOwn(call, "arguments") ||
           !call.arguments ||
           typeof call.arguments !== "object" ||
@@ -71,13 +73,15 @@ export async function runDevMmAgentModelTurn(
   value: unknown,
   model?: DevMmAgentModel,
   timeoutMs = 2000,
+  skillNames?: unknown,
 ) {
-  const messages = parseDevMmAgentMessages(value);
+  const tools = devMmAgentSkillDefinitions(skillNames);
+  const messages = parseDevMmAgentMessages(value, skillNames);
   if (!model || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 20000)
     throw new Error("DEV_MM_AGENT_MODEL_UNAVAILABLE");
   return await model({
     messages,
-    tools: [devMmJiraToolDefinition],
+    tools,
     signal: AbortSignal.timeout(timeoutMs),
   });
 }

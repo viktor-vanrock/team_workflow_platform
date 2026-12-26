@@ -4,7 +4,7 @@ import {
   pilotContentHash,
 } from "@awp/platform-core";
 
-import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devMmCreateBindingsAllowed, type DeploymentPolicy } from "./deployment-config.ts";
 
 export const devQaWorkspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
 export const devQaProjectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
@@ -42,7 +42,8 @@ export function buildDevQaConfigs(
       !(
         env.AWP_ENVIRONMENT === "NON_PROD" &&
         env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
-        deployment.connectorBindings.filter((entry) => entry.provider === "jira").length === 1 &&
+        (deployment.connectorBindings.filter((entry) => entry.provider === "jira").length === 1 ||
+          devMmCreateBindingsAllowed(deployment, env)) &&
         deployment.connectorBindings.filter((entry) => entry.provider === "mattermost").length <= 1 &&
         deployment.connectorBindings.filter((entry) => entry.provider === "gitlab").length <= 1 &&
         deployment.connectorBindings.every((entry) => entry.provider === "jira" ||

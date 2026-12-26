@@ -1,11 +1,12 @@
 import type { DataSource } from "typeorm";
 
-import { pilotContentHash } from "@awp/platform-core";
+import { assertExactRevisionRef, pilotContentHash, type ExactRevisionRef } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 
 import { devMattermostEnabled } from "../mattermost/dev-mattermost-policy.ts";
+import { loadDevMmCreatePublishedTarget } from "../jira/dev-mm-create-published-target.ts";
 import { integrationConfigurationHash } from "../onboarding/configuration-hash.ts";
-import type { DeploymentPolicy } from "./deployment-config.ts";
+import { devMmCreateBindingsAllowed, type DeploymentPolicy } from "./deployment-config.ts";
 import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { devQaProjectId, devQaWorkspaceId } from "./dev-qa-config.ts";
 
@@ -22,29 +23,32 @@ export async function assertDevJiraBinding(
   const jira = deployment.connectorBindings.filter((entry) => entry.provider === "jira");
   const mattermost = deployment.connectorBindings.filter((entry) => entry.provider === "mattermost");
   const gitlab = deployment.connectorBindings.filter((entry) => entry.provider === "gitlab");
+  const createAllowed = devMmCreateBindingsAllowed(deployment, env);
+  const qaJira = jira.find((entry) => entry.ref.id === "qa-jira-binding");
   const gitlabAllowed = gitlab.length === 0 || (gitlab.length === 1 &&
     devGitLabEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" }));
-  const combined = deployment.connectorBindings.length === 2 + gitlab.length && jira.length === 1 && mattermost.length === 1 &&
+  const combined = deployment.connectorBindings.length === 2 + gitlab.length + Number(createAllowed) && jira.length === 1 + Number(createAllowed) && mattermost.length === 1 &&
     devMattermostEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0] ?? "" });
   if (
     deployment.workspaceId !== devQaWorkspaceId ||
     deployment.projectIds.length !== 1 ||
     deployment.projectIds[0] !== devQaProjectId ||
-    !gitlabAllowed || (deployment.connectorBindings.length !== 1 + gitlab.length && !combined) || jira.length !== 1
+    !gitlabAllowed || (deployment.connectorBindings.length !== 1 + gitlab.length && !combined) ||
+    jira.length !== 1 + Number(createAllowed) || !qaJira
   )
     fail();
-  const bindings = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === jira[0]!.ref.id);
+  const bindings = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === qaJira!.ref.id);
   const publication = bindings[0];
   if (
     bindings.length !== 1 ||
     !publication ||
-    pilotContentHash(publication.ref) !== pilotContentHash(jira[0]!.ref) ||
+    pilotContentHash(publication.ref) !== pilotContentHash(qaJira!.ref) ||
     publication.ref.id !== "qa-jira-binding" ||
     publication.document.provider !== "jira"
   )
     fail();
   if (combined) {
-    if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 2 + gitlab.length) fail();
+    if (publications.filter((row) => row.kind === "CONNECTOR_BINDING").length !== 2 + gitlab.length + Number(createAllowed)) fail();
     const matches = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === mattermost[0]!.ref.id);
     const mm = matches[0];
     const projects = mm?.document.projects;
@@ -90,6 +94,7 @@ export async function assertDevJiraBinding(
     [devQaWorkspaceId, devQaProjectId],
   )) as { id: string }[];
   const allowedHeads = [ref.id, ...(combined ? ["0f8d6676-95bd-4fc2-bda8-bf6d9f149204"] : []),
+    ...(createAllowed ? ["0f8d6676-95bd-4fc2-bda8-bf6d9f149107"] : []),
     ...(gitlab.length ? ["0f8d6676-95bd-4fc2-bda8-bf6d9f149304"] : [])];
   if (heads.length !== allowedHeads.length || new Set(heads.map((head) => head.id)).size !== allowedHeads.length ||
     heads.some((head) => !allowedHeads.includes(head.id))) fail();
@@ -166,4 +171,48 @@ export async function assertDevJiraBinding(
     )
   )
     fail();
+  if (createAllowed) {
+    const selected = jira.find((entry) => entry.ref.id === "mm-jira-create-binding")!;
+    const matches = publications.filter((row) => row.kind === "CONNECTOR_BINDING" && row.ref.id === selected.ref.id);
+    const selectedPublication = matches[0];
+    const selectedProjects = selectedPublication?.document.projects;
+    if (matches.length !== 1 || !selectedPublication || selectedPublication.document.provider !== "jira" ||
+      pilotContentHash(selectedPublication.ref) !== pilotContentHash(selected.ref) ||
+      !Array.isArray(selectedProjects) || selectedProjects.length !== 1 || !selectedProjects[0] ||
+      typeof selectedProjects[0] !== "object" || Array.isArray(selectedProjects[0])) fail();
+    const selectedProject = (selectedProjects as readonly unknown[])[0] as Record<string, unknown>;
+    const selectedRef = selectedProject.integrationBindingRef as ExactRevisionRef;
+    const selectedProfile = selectedProject.profileRef as ExactRevisionRef;
+    const selectedConnection = selectedProject.connectionRef as ExactRevisionRef;
+    try { [selectedRef, selectedProfile, selectedConnection].forEach(assertExactRevisionRef); }
+    catch { fail(); }
+    if (selectedProject.projectId !== devQaProjectId || selectedProject.connectorKey !== "jira.operational-authority" ||
+      selectedProject.endpoint !== "https://tasks.sberdevices.ru" ||
+      selectedRef.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149107" ||
+      selectedProfile.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149106" ||
+      selectedRef.version !== 1 || selectedProfile.version !== 1 ||
+      pilotContentHash(selectedConnection) !== pilotContentHash(connection)) fail();
+    const selectedRows = (await source.query(
+      `SELECT b.content AS binding, p.content AS profile FROM project_integration_binding_headers h JOIN project_integration_binding_revisions b ON b.workspace_id=h.workspace_id AND b.project_id=h.project_id AND b.header_id=h.id AND b.version=h.current_published_version AND b.status='PUBLISHED' JOIN connector_profile_headers ph ON ph.workspace_id=h.workspace_id AND ph.id=$6 JOIN connector_profile_revisions p ON p.workspace_id=ph.workspace_id AND p.header_id=ph.id AND p.version=ph.current_published_version AND p.status='PUBLISHED' WHERE h.workspace_id=$1 AND h.project_id=$2 AND h.id=$3 AND b.version=$4 AND b.content_hash=$5 AND p.version=$7 AND p.content_hash=$8`,
+      [devQaWorkspaceId, devQaProjectId, selectedRef.id, selectedRef.version, selectedRef.contentHash,
+        selectedProfile.id, selectedProfile.version, selectedProfile.contentHash],
+    )) as { binding: NonNullable<typeof value>["binding"]; profile: NonNullable<typeof value>["profile"] & { mappingRef: ExactRevisionRef } }[];
+    const selectedValue = selectedRows[0];
+    if (selectedRows.length !== 1 || !selectedValue ||
+      integrationConfigurationHash("project_integration_binding", selectedValue.binding as unknown as Record<string, unknown>) !== selectedRef.contentHash ||
+      integrationConfigurationHash("connector_profile", selectedValue.profile as unknown as Record<string, unknown>) !== selectedProfile.contentHash ||
+      selectedValue.profile.connectionRef?.id !== connection.id || selectedValue.profile.connectionRef?.version !== connection.version ||
+      !Array.isArray(selectedValue.binding.entries) || selectedValue.binding.entries.length !== 2 ||
+      new Set(selectedValue.binding.entries.map((entry) => entry.logicalRole)).size !== 2 ||
+      selectedValue.binding.entries.some((entry) => !["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT"].includes(entry.logicalRole) ||
+        entry.capabilityKey !== "operational-work-item" || entry.exactContractVersion !== "1.0.0" ||
+        entry.environmentScope !== "NON_PROD" || entry.profileRef?.id !== selectedProfile.id ||
+        entry.profileRef.version !== selectedProfile.version) ||
+      selectedValue.profile.mappingRef?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149105" ||
+      selectedValue.profile.mappingRef?.version !== 1) fail();
+    try {
+      await loadDevMmCreatePublishedTarget({ source, workspaceId: devQaWorkspaceId,
+        profileRef: selectedProfile, mappingRef: selectedValue!.profile.mappingRef });
+    } catch { fail(); }
+  }
 }

@@ -159,6 +159,24 @@ for chat_enabled in true false; do
     exit 1
   fi
 done
+for flag in AWP_DEV_HERMES_MM_AGENT_ENABLED AWP_DEV_MM_JIRA_CREATE_ENABLED; do
+  if grep -F -- "- name: $flag" "$check_dir/qa-api.yaml" >/dev/null; then
+    echo "$flag must be omitted from bootstrap by default" >&2
+    exit 1
+  fi
+  for enabled in true false; do
+    helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
+      --show-only templates/qa-api-dev-runtime-bootstrap.yaml \
+      --set-string "runtimeImageDigest=$digest" \
+      --set-string "configMap.config.$flag=$enabled" > "$check_dir/qa-api-bootstrap-create-flags.yaml"
+    if [ "$enabled" = true ]; then
+      grep -A 1 -F -- "- name: $flag" "$check_dir/qa-api-bootstrap-create-flags.yaml" | grep -F 'value: "true"' >/dev/null
+    elif grep -F -- "- name: $flag" "$check_dir/qa-api-bootstrap-create-flags.yaml" >/dev/null; then
+      echo "$flag must be omitted from bootstrap when disabled" >&2
+      exit 1
+    fi
+  done
+done
 grep -F 'name: AWP_WORKSPACE_CONFIG_PATH' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'AWP_DEV_BOOTSTRAP_SSO_CIDRS' "$check_dir/qa-api.yaml" >/dev/null
 grep -F "AWP_RUNTIME_IMAGE_DIGEST: \"$digest\"" "$check_dir/qa-api.yaml" >/dev/null

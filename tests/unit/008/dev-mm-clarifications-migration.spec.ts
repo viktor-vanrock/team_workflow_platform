@@ -7,7 +7,7 @@ import { M0290DevMmAgentEvidence1700000000290 } from "../../../packages/platform
 import { coreMigrationRegistry } from "../../../packages/platform-persistence-typeorm/src/migrations/core/index.ts";
 
 it("registers the bounded clarification store and protects rollback", async () => {
-  expect(coreMigrationRegistry.at(-4)).toMatchObject({ order: 275 });
+  expect(coreMigrationRegistry.at(-5)).toMatchObject({ order: 275 });
   const migration = new M0275DevMmClarifications1700000000275();
   const query = vi.fn().mockResolvedValue(undefined);
   await migration.up({ query } as never);
@@ -23,7 +23,7 @@ it("registers the bounded clarification store and protects rollback", async () =
 });
 
 it("adds assignee snapshots, expires old prompts and protects rollback", async () => {
-  expect(coreMigrationRegistry.at(-3)).toMatchObject({ order: 280 });
+  expect(coreMigrationRegistry.at(-4)).toMatchObject({ order: 280 });
   const migration = new M0280DevMmAssigneeOptions1700000000280();
   const query = vi.fn().mockResolvedValue(undefined);
   await migration.up({ query } as never);
@@ -40,7 +40,7 @@ it("adds assignee snapshots, expires old prompts and protects rollback", async (
 });
 
 it("registers dialogue choices without message contents and protects rollback", async () => {
-  expect(coreMigrationRegistry.at(-2)).toMatchObject({ order: 285 });
+  expect(coreMigrationRegistry.at(-3)).toMatchObject({ order: 285 });
   const migration = new M0285DevMmDialogueChoice1700000000285();
   const query = vi.fn().mockResolvedValue(undefined);
   await migration.up({ query } as never);
@@ -56,7 +56,7 @@ it("registers dialogue choices without message contents and protects rollback", 
 });
 
 it("registers bounded agent evidence and protects rollback", async () => {
-  expect(coreMigrationRegistry.at(-1)).toMatchObject({ order: 290 });
+  expect(coreMigrationRegistry.at(-2)).toMatchObject({ order: 290 });
   const migration = new M0290DevMmAgentEvidence1700000000290();
   const query = vi.fn().mockResolvedValue(undefined);
   await migration.up({ query } as never);

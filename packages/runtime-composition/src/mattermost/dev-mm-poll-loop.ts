@@ -18,6 +18,7 @@ import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
+import { deliverDevMmCreateResult } from "./dev-mm-create-result-delivery.ts";
 import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
 import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
 import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
@@ -33,7 +34,7 @@ import {
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadPublicDialogue, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
-import { devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
+import { devMmPollBoundRateSeconds, devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
 import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
   answerDevMmPollRequest,
@@ -59,6 +60,8 @@ export function createDevMmPollLoop(input: {
   bindingOrigin?: string;
   agentModel?: DevMmAgentModel;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
+  createContext?: Parameters<typeof processDevMmDirect>[0]["createContext"];
+  deliverCreateResults?: boolean;
   classify?: (message: string) => Promise<unknown>;
   planThread?: (rootMessage: string, message: string, history: string[], dialogue?: DevMmDirectMessage[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
   planDirect?: (history: DevMmDirectMessage[]) => Promise<DevMmDirectPlan>;
@@ -99,6 +102,8 @@ export function createDevMmPollLoop(input: {
   let nextAt = 0;
   let stopped = false;
   let running = false;
+  let resultCursor: string | null = null;
+  let nextResultAt = 0;
   return {
     async run(): Promise<void> {
       if (stopped || running || clock() < nextAt) return;
@@ -144,6 +149,15 @@ export function createDevMmPollLoop(input: {
         };
         await store.renew(lease);
         await http.verifyBot();
+        if (input.deliverCreateResults && clock() >= nextResultAt) {
+          const result = await store.nextCreateResult(lease, resultCursor);
+          resultCursor = result?.id ?? null;
+          if (result) {
+            nextResultAt = clock() + devMmPollBoundRateSeconds * 1_000;
+            const outcome = await deliverDevMmCreateResult({ store, lease, result, authorization: input.authorization, post: input.post });
+            console.log(`DEV_MM_CREATE_RESULT code=${outcome}`);
+          }
+        }
         if (input.openDirect && input.planDirect && input.classify && input.readAssigneeIdentity && input.toolPlan &&
           input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") {
           await store.cleanupDirect(lease);
@@ -165,6 +179,7 @@ export function createDevMmPollLoop(input: {
               readIdentity: input.readAssigneeIdentity, ...(input.readTask ? { readTask: input.readTask } : {}),
               ...(input.agentModel ? { agentModel: input.agentModel } : {}),
               ...(input.agentSearch ? { agentSearch: input.agentSearch } : {}),
+              ...(input.createContext ? { createContext: input.createContext } : {}),
               post: input.post, clock,
             });
             if (pauseMs) {

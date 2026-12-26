@@ -1,5 +1,6 @@
 import type { DataSource, EntityManager } from "typeorm";
 
+import type { ExactRevisionRef } from "@awp/platform-core";
 import { RuntimeConfigurationRepository } from "@awp/platform-persistence-typeorm";
 
 import type { DevMmAgentMessage } from "../hermes/dev-mm-agent.ts";
@@ -25,6 +26,8 @@ import { createDevMmRemoteAgentModel } from "./dev-mm-agent-remote.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { isDevMmClarificationActive } from "./dev-mm-clarifications.ts";
+import { createDevMmCreateDirectContext } from "./dev-mm-create-direct-context.ts";
+import { createDevMmCreateWorkerSupport } from "./dev-mm-create-worker-support.ts";
 import { isDevMmDirectChannelActive } from "./dev-mm-direct-authority.ts";
 import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
@@ -39,6 +42,8 @@ export async function createDevMmPollRuntime(input: {
   credentials: VaultWorkloadCredentials;
   validUntil: string;
   deployment?: DeploymentPolicy;
+  creation?: { connectionId: string; bindingRef: ExactRevisionRef; profileRef: ExactRevisionRef; mappingRef: ExactRevisionRef;
+    endpoint: string; transport: typeof fetch; admission: Parameters<typeof createDevMmCreateDirectContext>[0]["admission"] };
   ca?: string;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
   readAssignee?: (target: {
@@ -147,7 +152,7 @@ export async function createDevMmPollRuntime(input: {
       });
     });
   };
-  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; dialogue?: DevMmDirectMessage[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] } | { mode: "AGENT"; messages: readonly DevMmAgentMessage[] }, signal?: AbortSignal) => {
+  const requestPlan = async (payload: { message: string; mode: "TOOLS" } | { message: string; rootMessage: string; history?: string[]; dialogue?: DevMmDirectMessage[]; mode: "THREAD" } | { mode: "DIRECT"; messages: DevMmDirectMessage[] } | { mode: "AGENT"; messages: readonly DevMmAgentMessage[]; skills?: readonly string[] }, signal?: AbortSignal) => {
     const { document, ref } = devMmHermesNetworkPolicy(input.validUntil);
     const publication = await input.source.transaction(
       "REPEATABLE READ",
@@ -285,13 +290,20 @@ export async function createDevMmPollRuntime(input: {
     const result = await readHermesJson(response);
     return list ? parseDevMmListChatResponse(result, list) : parseDevMmChatResponse(result);
   };
-  return createDevMmPollLoop({
+  if (input.creation && (!input.deployment || input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" ||
+    input.env.AWP_DEV_HERMES_MM_AGENT_ENABLED !== "true")) throw new Error("DEV_MM_CREATE_RUNTIME_CONFIG_INVALID");
+  const createSupport = input.creation && input.deployment ? createDevMmCreateWorkerSupport({
+    source: input.source, env: input.env, deployment: input.deployment, ...input.creation,
+    providerNamespace: "jira.local", model: createDevMmRemoteAgentModel({ request: requestPlan }), open: openDirect,
+  }) : undefined;
+  const loop = createDevMmPollLoop({
     source: input.source,
     env: input.env,
     ...(input.readAssignee ? { readAssignee: input.readAssignee } : {}),
     ...(input.readAssigneeIdentity ? { readAssigneeIdentity: input.readAssigneeIdentity } : {}),
     ...(input.readTask ? { readTask: input.readTask } : {}),
     authorization,
+    ...(input.creation ? { deliverCreateResults: true } : {}),
     openClarification,
     openDirect,
     get: async (path) => await fetch("GET", path),
@@ -303,6 +315,10 @@ export async function createDevMmPollRuntime(input: {
       ? { agentModel: createDevMmRemoteAgentModel({ request: requestPlan }),
           ...(input.agentSearch ? { agentSearch: input.agentSearch } : {}) }
       : {}),
+    ...(input.creation && input.deployment ? { createContext: (context) => createDevMmCreateDirectContext({
+      source: input.source, env: input.env, deployment: input.deployment!, ...input.creation!, ...context,
+      model: createDevMmRemoteAgentModel({ request: requestPlan }),
+    }) } : {}),
     classify: plan,
     planThread: async (rootMessage, message, history, dialogue = []) => parseDevMmThreadPlan(await requestPlan({ rootMessage, message, ...(history.length ? { history } : {}), ...(dialogue.length ? { dialogue } : {}), mode: "THREAD" }), [message, ...history, ...dialogue.map((entry) => entry.message)]),
     planDirect: async (history) => {
@@ -313,4 +329,5 @@ export async function createDevMmPollRuntime(input: {
     chat,
     ...(bindingOrigin ? { bindingOrigin } : {}),
   });
+  return { ...loop, createSupport };
 }

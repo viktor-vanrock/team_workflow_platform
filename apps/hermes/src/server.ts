@@ -94,10 +94,10 @@ export function createHermesServer(config: HermesServiceConfig) {
           const input = await body(request);
           if (input && typeof input === "object" && !Array.isArray(input) && "mode" in input) {
             const candidate = input as Record<string, unknown>;
-            if (candidate.mode === "AGENT" && Object.keys(candidate).length === 2 && "messages" in candidate) {
+            if (candidate.mode === "AGENT" && Object.keys(candidate).every((key) => ["mode", "messages", "skills"].includes(key)) && "messages" in candidate) {
               if (!config.devMmAgentModel) return send(response, 503, { code: "HERMES_AGENT_UNAVAILABLE" });
               try {
-                return send(response, 200, await runDevMmAgentModelTurn(candidate.messages, config.devMmAgentModel, config.modelTimeoutMs));
+                return send(response, 200, await runDevMmAgentModelTurn(candidate.messages, config.devMmAgentModel, config.modelTimeoutMs, candidate.skills));
               } catch (error) {
                 const formatError = error instanceof Error && ["HERMES_CONTRACT_INVALID", "DEV_MM_AGENT_PROTOCOL_INVALID", "DEV_MM_AGENT_MODEL_RESPONSE_INVALID"].includes(error.message);
                 const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");

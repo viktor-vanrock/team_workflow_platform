@@ -5,13 +5,16 @@ import type { DevMmTaskFacts } from "../hermes/dev-mm-chat.ts";
 import { type DevMmDirectMessage, type DevMmDirectPlan, parseDevMmDirectMessages } from "../hermes/dev-mm-tool-plan.ts";
 import type { createDevMmLabelledSearch } from "../jira/dev-mm-labelled-search.ts";
 import { createDevMmPreparedAgentBridge, type DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
+import { processDevMmCreateConfirmation } from "./dev-mm-create-confirmation-flow.ts";
+import type { createDevMmCreateDirectContext } from "./dev-mm-create-direct-context.ts";
+import { prepareDevMmCreatePresentation } from "./dev-mm-create-presentation.ts";
 import { answerDevMmDirect } from "./dev-mm-direct-answer.ts";
 import { readDevMmDirectContext } from "./dev-mm-direct-context.ts";
 import { deliverDevMmDirect } from "./dev-mm-direct-delivery.ts";
 import type { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
 import { devMmAgentFailure } from "./dev-mm-poll-diagnostics.ts";
 import { readDevMmPollThreadRoot, readDevMmPollVerifiedSource } from "./dev-mm-poll-page.ts";
-import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import { currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import type { DevMmAgentEvidence, DevMmDirectChannel, DevMmPollLease, DevMmPollStore } from "./dev-mm-poll-store.ts";
 import { verifyDevMmThreadReplies } from "./dev-mm-thread-verified-replies.ts";
 
@@ -32,6 +35,9 @@ export async function processDevMmDirect(input: {
   clock?: () => number;
   agentModel?: DevMmAgentModel;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
+  createContext?: (input: { authorId: string; principalId: string; channelId: string;
+    fetchPage: (page: number, perPage: number) => Promise<unknown>; renew: () => Promise<void> }) =>
+      ReturnType<typeof createDevMmCreateDirectContext>;
 }): Promise<number> {
   console.log("DEV_MM_CONTEXT stage=DIRECT code=PICKED");
   const agentEnabled = input.env.AWP_ENVIRONMENT === "NON_PROD" && input.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
@@ -108,9 +114,26 @@ export async function processDevMmDirect(input: {
         await input.store.finishDirect(input.lease, input.item, "SKIPPED");
         return 0;
       }
+      const createAuthority = input.createContext ? await input.source.transaction((manager) =>
+        currentDevMmPollCreateAuthority(manager, input.env, input.item.authorId, ["INTERNAL"])) : undefined;
+      const creation = createAuthority?.state === "ALLOWED" && createAuthority.principalId === input.item.principalId
+        ? input.createContext?.({ authorId: input.item.authorId, principalId: input.item.principalId,
+          channelId: input.item.channelId, fetchPage: reader.page, renew: async () => await input.store.renew(input.lease) })
+        : undefined;
+      if (creation) {
+        const confirmed = await processDevMmCreateConfirmation({ ...input.item, fetchPage: reader.page,
+          store: creation.store, enqueue: creation.enqueue });
+        if (confirmed.state === "QUEUED") {
+          const delivered = await deliverDevMmDirect({ ...input, text: "Подтверждение получено. Создание задачи поставлено в очередь.",
+            beforeSend: authorize });
+          if (delivered.code === "DENIED") await input.store.deferDirect(input.lease, input.item);
+          return delivered.retryAfterMs;
+        }
+      }
       let text = "Не удалось обработать запрос через Hermes. Попробуйте позже.";
       let revalidate: (() => Promise<void>) | undefined;
       let evidence: DevMmAgentEvidence | undefined;
+      let presentation: Awaited<ReturnType<typeof prepareDevMmCreatePresentation>> | undefined;
       try {
         if (!input.agentModel || !input.agentSearch) throw new Error("DEV_MM_AGENT_UNAVAILABLE");
         if (!(await authorize()) || JSON.stringify(await readContext()) !== JSON.stringify(context))
@@ -124,19 +147,27 @@ export async function processDevMmDirect(input: {
         }
         console.log(`DEV_MM_AGENT_CONTEXT scope=DIRECT users=${messages.filter((entry) => entry.role === "user").length} bots=${messages.filter((entry) => entry.role === "assistant").length} reads=${inherited.length}`);
         const prepared = await createDevMmPreparedAgentBridge({ model: input.agentModel, search: input.agentSearch,
-          authorize, renew: async () => { await input.store.renew(input.lease); } })(messages, inherited);
+          authorize, renew: async () => { await input.store.renew(input.lease); },
+          ...(creation ? { creationReadSkills: creation.runtime.readSkills, creationProposal: creation.runtime.proposal } : {}) })(messages, inherited);
         text = prepared.answer;
         revalidate = prepared.revalidate;
-        evidence = { answer: text, reads: prepared.evidence };
+        if (prepared.proposal && creation) {
+          presentation = await prepareDevMmCreatePresentation({ draft: prepared.proposal, channelId: input.item.channelId,
+            sourcePostId: input.item.postId, expiresAt: new Date((input.clock ?? Date.now)() + 600_000),
+            revalidate: creation.runtime.revalidate, store: creation.store });
+          text = presentation.text;
+        } else evidence = { answer: text, reads: prepared.evidence };
         console.log("DEV_MM_AGENT stage=DIRECT code=OK");
       } catch (error) { console.log(`DEV_MM_AGENT stage=DIRECT code=${devMmAgentFailure(error)}`); }
       const delivered = await deliverDevMmDirect({ ...input, text,
+        ...(presentation ? { onDeliveredPost: presentation.onDeliveredPost } : {}),
         ...(evidence ? { origin: { sourceKind: "DIRECT" as const, sourcePostId: input.item.postId }, agentEvidence: evidence } : {}),
         beforeSend: async () => {
         try {
           if (!(await authorize()) || JSON.stringify(await readContext()) !== JSON.stringify(context) ||
             await input.store.directClarificationState(input.lease, input.item, current.rootId) !== "NONE") return false;
           if (revalidate) await revalidate();
+          if (presentation && !(await presentation.beforeSend())) return false;
           return await authorize();
         } catch { return false; }
       } });

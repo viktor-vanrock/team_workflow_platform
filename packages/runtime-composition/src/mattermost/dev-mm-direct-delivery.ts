@@ -17,6 +17,7 @@ export async function deliverDevMmDirect(input: {
   origin?: DevMmDirectOrigin;
   agentEvidence?: DevMmAgentEvidence;
   beforeSend: () => Promise<boolean>;
+  onDeliveredPost?: (post: { channelId: string; postId: string; text: string }) => Promise<void>;
   post: (path: string, body: unknown) => Promise<Response>;
   clock?: () => number;
 }): Promise<{ code: "DELIVERED" | "DENIED" | "AMBIGUOUS"; retryAfterMs: number }> {
@@ -53,6 +54,7 @@ export async function deliverDevMmDirect(input: {
       post.channel_id !== input.item.channelId || post.user_id !== devMattermostBotUserId ||
       post.message !== input.text || post.root_id !== "" || post.type !== "" || post.delete_at !== 0)
       throw new Error("DEV_MM_DIRECT_DELIVERY_INVALID");
+    if (input.onDeliveredPost) await input.onDeliveredPost({ channelId: input.item.channelId, postId: post.id, text: input.text });
     await input.store.finishDirect(input.lease, input.item, "SENT", input.origin
       ? { botPostId: post.id, ...input.origin, ...(input.agentEvidence ? { evidence: input.agentEvidence } : {}) } : undefined);
     return { code: "DELIVERED", retryAfterMs: 0 };

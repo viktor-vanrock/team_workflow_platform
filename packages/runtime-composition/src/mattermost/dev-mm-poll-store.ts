@@ -6,9 +6,10 @@ import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
 import type { DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
 import { type DevMmDialogueChoice, devMmDialogueLoginDigest } from "./dev-mm-dialogue-choice.ts";
+import { isDevMmDirectChannelActive } from "./dev-mm-direct-authority.ts";
 import { resolveDevMmLiveClarificationChoice } from "./dev-mm-live-clarifications.ts";
 import { devMmPollBoundRateSeconds, devMmPollingEnabled } from "./dev-mm-poll-policy.ts";
-import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import { currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import { answerDevMmPollRequest } from "./dev-mm-poll-requests.ts";
 
 const scope = [devQaWorkspaceId, devQaProjectId, devMattermostChannelId] as const;
@@ -46,6 +47,8 @@ export interface DevMmDirectChannel {
 }
 export type DevMmDirectOrigin = { sourcePostId: string; sourceKind: "PUBLIC" | "DIRECT" };
 export type DevMmAgentEvidence = { answer: string; reads: readonly DevMmAgentReadEvidence[] };
+export type DevMmCreateResult = { id: string; authorId: string; principalId: string; channelId: string;
+  state: "CREATED" | "NOT_SENT" | "AMBIGUOUS"; issueKey: string | null };
 
 const answerDigest = (answer: string) => createHash("sha256").update(answer).digest("hex");
 
@@ -86,6 +89,60 @@ export class DevMmPollStore {
       [...scope, lease.owner, lease.fence],
     )) as unknown[];
     if (rows.length !== 1) throw new Error("DEV_MM_POLL_LEASE_LOST");
+  }
+
+  async nextCreateResult(lease: DevMmPollLease, after: string | null): Promise<DevMmCreateResult | null> {
+    if (after !== null && !uuid.test(after)) throw new Error("DEV_MM_CREATE_RESULT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const rows = await manager.query(`SELECT id,author_mm_user_id,principal_id,channel_id,state,jira_issue_key
+        FROM dev_mm_create_drafts d WHERE workspace_id=$1 AND project_id=$2
+          AND state IN ('CREATED','NOT_SENT','AMBIGUOUS') AND ($3::uuid IS NULL OR id>$3::uuid)
+          AND NOT EXISTS (SELECT 1 FROM consumer_inbox i WHERE i.consumer_key='dev-mm-create-result-v1'
+            AND i.message_id=d.id::text || ':' || d.state)
+        ORDER BY id LIMIT 1`, [devQaWorkspaceId, devQaProjectId, after]) as
+        { id: string; author_mm_user_id: string; principal_id: string; channel_id: string;
+          state: DevMmCreateResult["state"]; jira_issue_key: string | null }[];
+      const row = rows[0];
+      return row ? { id: row.id, authorId: row.author_mm_user_id, principalId: row.principal_id,
+        channelId: row.channel_id, state: row.state, issueKey: row.jira_issue_key } : null;
+    });
+  }
+
+  async checkCreateResult(lease: DevMmPollLease, result: DevMmCreateResult, reserve: boolean): Promise<boolean> {
+    if (!uuid.test(result.id) || !uuid.test(result.principalId) || !mmId.test(result.authorId) ||
+      !mmId.test(result.channelId) || !["CREATED", "NOT_SENT", "AMBIGUOUS"].includes(result.state) ||
+      (result.state === "CREATED" ? !/^RNDB2C-[1-9][0-9]{0,15}$/u.test(result.issueKey ?? "")
+        : result.state === "NOT_SENT" && result.issueKey !== null)) throw new Error("DEV_MM_CREATE_RESULT_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollCreateAuthority(manager, this.env, result.authorId, ["INTERNAL"]);
+      if (authority.state !== "ALLOWED" || authority.principalId !== result.principalId ||
+        !(await isDevMmDirectChannelActive(manager, this.env, result))) return false;
+      const rows = await manager.query(`SELECT id FROM dev_mm_create_drafts WHERE id=$1 AND workspace_id=$2
+        AND project_id=$3 AND author_mm_user_id=$4 AND principal_id=$5 AND channel_id=$6
+        AND state=$7 AND jira_issue_key IS NOT DISTINCT FROM $8 FOR SHARE`, [result.id, devQaWorkspaceId,
+        devQaProjectId, result.authorId, result.principalId, result.channelId, result.state, result.issueKey]) as unknown[];
+      if (rows.length !== 1) return false;
+      const messageId = `${result.id}:${result.state}`;
+      const recent = await manager.query(`SELECT EXISTS (
+        SELECT 1 FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND author_mm_user_id=$3
+          AND dm_attempted_at>clock_timestamp()-($4::integer * interval '1 second')
+        UNION ALL SELECT 1 FROM dev_mm_direct_inbox WHERE workspace_id=$1 AND project_id=$2 AND author_mm_user_id=$3
+          AND delivery_attempted_at>clock_timestamp()-($4::integer * interval '1 second')
+        UNION ALL SELECT 1 FROM consumer_inbox i JOIN dev_mm_create_drafts d
+          ON i.message_id IN (d.id::text || ':CREATED',d.id::text || ':NOT_SENT',d.id::text || ':AMBIGUOUS')
+          WHERE i.consumer_key='dev-mm-create-result-v1' AND i.message_id<>$5 AND d.workspace_id=$1
+            AND d.project_id=$2 AND d.author_mm_user_id=$3
+            AND i.processed_at>clock_timestamp()-($4::integer * interval '1 second')
+      ) AS busy`, [devQaWorkspaceId, devQaProjectId, result.authorId, devMmPollBoundRateSeconds, messageId]) as { busy: boolean }[];
+      if (recent[0]?.busy !== false) return false;
+      if (!reserve) return true;
+      const inserted = returned(await manager.query(`INSERT INTO consumer_inbox(consumer_key,message_id,message_hash,processed_at)
+        VALUES('dev-mm-create-result-v1',$1,$2,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING message_id`,
+      [messageId, createHash("sha256").update(messageId).digest("hex")]));
+      return inserted.length === 1;
+    });
   }
 
   private async saveAgentEvidence(manager: EntityManager, channelId: string, botPostId: string, evidence: DevMmAgentEvidence): Promise<void> {

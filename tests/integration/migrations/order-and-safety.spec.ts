@@ -42,6 +42,6 @@ describe("migration prefix order and safety", () => {
     const fake = { isInitialized: true, query: async () => [{ version: 260 }] };
     const runner = new OneShotMigrationRunner(fake as never, "core", 255);
     await expect(runner.assertCurrentSchema()).rejects.toThrow(/expected 255/u);
-    expect(coreMigrationRegistry.at(-1)).toMatchObject({ order: 290, owner: "core" });
+    expect(coreMigrationRegistry.at(-1)).toMatchObject({ order: 295, owner: "core" });
   });
 });

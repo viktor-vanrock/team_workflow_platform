@@ -18,6 +18,7 @@ import { pilotContentHash } from "../../../packages/platform-core/src/index.ts";
 import { activateQaDemoCreateOnly } from "../../../packages/runtime-composition/src/bootstrap/qa-demo-create-only.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { devMmPollOperatorPrincipalId } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
 import { PublishedPilotFence } from "../../../packages/runtime-composition/src/pilot/published-fence.ts";
 import { localPersonaIds } from "../../../packages/runtime-composition/src/seed/local-seed.ts";
 import { publishDevJiraProjectBinding } from "../../../tools/deploy/dev-jira-binding.mts";
@@ -26,8 +27,10 @@ import { publishDevJiraConfiguration } from "../../../tools/deploy/dev-jira-publ
 import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
 import { publishDevMattermostNetworkChain } from "../../../tools/deploy/dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
+import { publishDevMmPoll } from "../../../tools/deploy/dev-mm-poll-publication.mts";
 import { publishGeneratedDevRuntime } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 import { startBindingHttpFixture } from "../../support/007-binding-http-fixture.ts";
+import { exerciseDevMmCreateJourney } from "../../support/008-dev-mm-create-journey.ts";
 import { seedDevPilotFixture } from "../../support/008-dev-pilot-fixture.ts";
 import { startJiraHttpFixture008 } from "../../support/008-jira-http-fixture.ts";
 import { POSTGRES_TEST_IMAGES } from "../../testcontainers.config.ts";
@@ -151,6 +154,59 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             lostResponse: false,
             crashAfterResponse: false,
             draftOnboarding: false,
+            noValidate: true,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            scenario: "preserves QA creation with the additional Mattermost Jira binding",
+          },
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            mattermostTask: true,
+            scenario: "creates a Mattermost draft through durable admission and the Jira consumer",
+          },
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            mattermostTask: true,
+            mattermostPoll: true,
+            scenario: "creates a Mattermost task through HTTP polling and native Hermes tool calls",
+          },
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            mattermostTask: true,
+            mattermostOutcome: "AMBIGUOUS" as const,
+            scenario: "does not repeat Mattermost Jira creation after a lost response and consumer restart",
+          },
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            mattermostTask: true,
+            mattermostOutcome: "REVOKED" as const,
+            scenario: "does not send a confirmed Mattermost task after creation access is revoked",
+          },
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
             scenario: "validates, confirms idempotently and exposes the Jira link",
           },
           {
@@ -209,6 +265,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           mattermostLostResponse: false,
           noValidate: false,
           delayCreate: false,
+          mattermostCreateBinding: false,
+          mattermostTask: false,
+          mattermostPoll: false,
+          mattermostOutcome: "CREATED" as "CREATED" | "AMBIGUOUS" | "REVOKED",
           ...scenario,
         })),
       ),
@@ -223,6 +283,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         mattermostLostResponse,
         noValidate,
         delayCreate,
+        mattermostCreateBinding,
+        mattermostTask,
+        mattermostPoll,
+        mattermostOutcome,
       }) => {
         const log =
           lostResponse || crashAfterResponse || mattermostLostResponse
@@ -242,6 +306,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         }[] = [];
         const mattermost = createServer((request, response) => {
           void (async () => {
+            if (request.method === "GET") {
+              response.writeHead(503, { "content-type": "application/json" });
+              response.end("{}");
+              return;
+            }
             const observed = {
               method: request.method,
               path: request.url,
@@ -294,7 +363,6 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             mattermost.listen(0, "127.0.0.1", resolve);
           });
           endpoints.mattermostPort = (mattermost.address() as AddressInfo).port;
-          jira = await startJiraHttpFixture008(fixture.postgres.url);
           const originalIssue = Object.getOwnPropertyDescriptor(
             TypeOrmJiraRepository.prototype,
             "issue",
@@ -302,12 +370,14 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           const issue = vi
             .spyOn(TypeOrmJiraRepository.prototype, "issue")
             .mockImplementation(async function (this: TypeOrmJiraRepository, id: string) {
-              const result = await originalIssue.call(this, id);
+              const result = await originalIssue.call(this, mattermostTask && /^RNDB2C-[1-9][0-9]*$/u.test(id)
+                ? id.slice("RNDB2C-".length) : id);
               if (!result || result.projectId !== "20803") return result;
               if (result.key !== `QAC-${result.id}`) throw new Error("TEST_JIRA_KEY_INVALID");
               return { ...result, key: `RNDB2C-${result.id}` };
             });
           restoreJiraIssue = () => issue.mockRestore();
+          jira = await startJiraHttpFixture008(fixture.postgres.url);
           endpoints.jiraPort = Number(new URL(jira.origin).port);
           const source = fixture.source;
           await source.query(
@@ -427,6 +497,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
             AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
             AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
+            AWP_DEV_MM_JIRA_CREATE_ENABLED: mattermostCreateBinding ? "true" : undefined,
+            AWP_DEV_HERMES_MM_POLLING_ENABLED: mattermostCreateBinding ? "true" : undefined,
+            AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: mattermostCreateBinding ? "true" : undefined,
+            AWP_DEV_HERMES_MM_AGENT_ENABLED: mattermostCreateBinding ? "true" : undefined,
             ...(mattermostEnabled
               ? { AWP_DEV_MATTERMOST_ENABLED: "true" }
               : { AWP_DEV_MATTERMOST_ENABLED: undefined }),
@@ -434,8 +508,12 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await activateQaDemoCreateOnly(source, workspaceId, env);
           await publishGeneratedDevRuntime(source, env);
           await publishDevJiraNetworkPolicy(source, env);
-          const refs = await publishDevJiraConfiguration(source, env);
+          const refs = await publishDevJiraConfiguration(source, env,
+            mattermostCreateBinding ? { includeMattermostCreate: true } : undefined);
           const binding = await publishDevJiraProjectBinding(source, env, refs);
+          const createBinding = mattermostCreateBinding ? await publishDevJiraProjectBinding(source, env,
+            { connection: refs.connection, profile: refs.mmCreateProfile!, mapping: refs.mmCreateMapping! },
+            { kind: "MATTERMOST_CREATE" }) : undefined;
           await seedDevPilotFixture(
             source,
             env,
@@ -451,8 +529,15 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
               channelId: "knqa7tsun7fht8stxzh6zifa9o",
             });
             mm = await publishDevMattermostConfiguration(source, env, evidence.ref);
+            if (mattermostCreateBinding) {
+              await source.query(
+                "INSERT INTO identities(id,issuer,subject,kind,display_name) VALUES($1,'test','poll-operator','HUMAN','operator')",
+                [devMmPollOperatorPrincipalId],
+              );
+              await publishDevMmPoll(source, env);
+            }
           }
-          const deployment = await publishGeneratedDevRuntime(source, env, binding, mm);
+          const deployment = await publishGeneratedDevRuntime(source, env, binding, mm, undefined, createBinding);
           const environment: Record<string, string | undefined> = {
             ...env,
             NODE_ENV: "test",
@@ -483,6 +568,20 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           };
           for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
           qa = await startCorporateQaHost();
+          if (mattermostTask) {
+            if (mattermostOutcome === "AMBIGUOUS") await jira.setScenario("TIMEOUT_AFTER_EFFECT");
+            await exerciseDevMmCreateJourney({ source, deployment, env: process.env,
+              createCalls: jira.createCalls, outcome: mattermostOutcome, poll: mattermostPoll });
+            const issues = await jira.source.query("SELECT fields FROM jira_mock_issues") as
+              { fields: Record<string, unknown> }[];
+            expect(issues).toHaveLength(mattermostOutcome === "REVOKED" ? 0 : 1);
+            for (const issue of issues) {
+              expect(issue.fields.labels).toContain("awp");
+              expect(issue.fields).not.toHaveProperty("priority");
+              expect(issue.fields.assignee).toEqual({ name: "mm-test-assignee" });
+            }
+            return;
+          }
           worker = await startCorporateWorkerHost();
           expect((await fetch(`${await worker.getUrl()}/health/ready`)).status).toBe(200);
           const authorize = async (principalId: string, permission: string) => {

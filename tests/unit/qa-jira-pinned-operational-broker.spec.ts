@@ -15,6 +15,7 @@ import {
   qaJiraSourceRefFromObservation,
 } from "../../packages/runtime-composition/src/index.ts";
 import { qaUs1OperationalRoute } from "../../packages/runtime-composition/src/qa/operational-composition.ts";
+import { createQaJiraPinnedRequestCreatePort } from "../../packages/runtime-composition/src/jira/qa-operational-broker.ts";
 
 const hash = (value: string): `sha256:${string}` => `sha256:${value.padEnd(64, "0").slice(0, 64)}`;
 const ref = (id: string, version = 1) => Object.freeze({ id, version });
@@ -187,6 +188,31 @@ function requestInput(
 }
 
 describe("qa-jira worker pinned operational broker", () => {
+  it("accepts one configured fixed label for a label-scoped DC Jira profile", () => {
+    const base = resolvedPins();
+    const primary = { ...base.entries[0]!, pin: { ...base.entries[0]!.pin, adapterFamily: "jira-dc-10-v2" } };
+    const auxiliary = { ...base.entries[1]!, pin: { ...base.entries[1]!.pin, adapterFamily: "jira-dc-10-v2" } };
+    const profile = { ...base.profileContent, projectDiscriminatorStrategy: "LABEL", projectDiscriminatorFieldId: "labels",
+      effectMarkerStrategy: "LABEL", effectMarkerFieldId: "labels", markerProjectKey: "QA", serviceReporter: "service",
+      identityPolicy: { providerIdentityKind: "DC_STABLE_USER_ID", requesterMode: "SERVICE_REPORTER_AWP_DRAFT" },
+      directImport: { confirmationMode: "DISABLED" } };
+    const connection = { ...base.connectionContent, adapterFamily: "jira-dc-10-v2" };
+    const mapping = { ...base.mappingContent, projectDiscriminatorStrategy: "LABEL",
+      outputFieldAllowlist: ["summary", "description", "labels", "priority", "assignee"],
+      requestCreateFieldIds: { summary: "summary", description: "description" },
+      requestCreateFixedFields: { labels: ["awp"] } };
+    const resolved = { ...base, entries: [{ ...primary, profileContent: profile, mappingContent: mapping, connectionContent: connection },
+      { ...auxiliary, connectionContent: connection }], profileContent: profile, mappingContent: mapping,
+      connectionContent: connection, adapterFamily: "jira-dc-10-v2" } as QaJiraResolvedPins;
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    expect(() => createQaJiraPinnedRequestCreatePort(resolved, fetch, projectId)).not.toThrow();
+    for (const labels of [[], ["awp", "other"], ["bad label"], "awp"]) {
+      expect(() => createQaJiraPinnedRequestCreatePort({ ...resolved, mappingContent: {
+        ...mapping, requestCreateFixedFields: { labels } } }, fetch, projectId))
+        .toThrow("JIRA_PINNED_FIXED_FIELD_INVALID");
+    }
+  });
+
   it("formats v2 Jira descriptions but leaves v1 fields unchanged", async () => {
     const requests: Readonly<Record<string, unknown>>[] = [];
     const broker = createQaJiraPinnedOperationalBrokerMap(resolvedPins(), fetch, {

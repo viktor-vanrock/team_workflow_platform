@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 
+import { devMmCreateOptionsDefinition } from "../../../packages/runtime-composition/src/hermes/dev-mm-create-skills.ts";
 import { devMmJiraToolDefinition } from "../../../packages/runtime-composition/src/hermes/dev-mm-jira-skill.ts";
 import { createDevMmRemoteAgentModel } from "../../../packages/runtime-composition/src/mattermost/dev-mm-agent-remote.ts";
 
@@ -39,4 +40,18 @@ it("rejects transcripts that exceed the Hermes protocol limit before the request
   await expect(model({ messages, tools: [devMmJiraToolDefinition], signal: new AbortController().signal }))
     .rejects.toThrow("CONTEXT_LIMIT");
   expect(request).not.toHaveBeenCalled();
+});
+
+it("negotiates selected skills and accepts only tool calls among them", async () => {
+  const request = vi.fn().mockResolvedValue({ toolCalls: [{ id: "one", name: devMmCreateOptionsDefinition.name, arguments: {} }] });
+  const model = createDevMmRemoteAgentModel({ request });
+  const signal = new AbortController().signal;
+  const messages = [{ role: "user" as const, content: "создай задачу" }];
+  await expect(model({ messages, tools: [devMmJiraToolDefinition, devMmCreateOptionsDefinition], signal }))
+    .resolves.toMatchObject({ toolCalls: [{ name: devMmCreateOptionsDefinition.name }] });
+  expect(request).toHaveBeenCalledWith({ mode: "AGENT", messages,
+    skills: [devMmJiraToolDefinition.name, devMmCreateOptionsDefinition.name] }, signal);
+  request.mockResolvedValue({ toolCalls: [{ id: "two", name: "find_awp_task_assignees", arguments: {} }] });
+  await expect(model({ messages, tools: [devMmJiraToolDefinition, devMmCreateOptionsDefinition], signal }))
+    .rejects.toThrow("DEV_MM_AGENT_REMOTE_RESPONSE_INVALID");
 });
