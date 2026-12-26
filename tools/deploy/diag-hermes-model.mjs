@@ -1,5 +1,15 @@
 import { readFileSync } from "node:fs";
 
+export function sanitizeModelError(body, token) {
+  let text = body.slice(0, 16384);
+  if (token) text = text.split(token).join("[REDACTED]");
+  text = text
+    .replace(/\bBearer\s+[^\s"'<>]+/giu, "Bearer [REDACTED]")
+    .replace(/(["']?(?:api[_-]?key|authorization|token|password|secret)["']?\s*[:=]\s*["']?)[^\s,"'<>}]+/giu, "$1[REDACTED]")
+    .replace(/https?:\/\/[^\s"'<>]+/giu, "[URL REDACTED]");
+  return text.slice(0, 1500);
+}
+
 export function classifyModelResponse(body) {
   const text = body.toLowerCase();
   const categories = [];
@@ -143,6 +153,8 @@ export async function runModelHttpProbes({ transport, config, token, timeoutMs }
       results.push(
         `DEV_HERMES_HTTP_PROBE case=${name} httpStatus=${response.status} category=${category}`,
       );
+      if (!response.ok && name === "PLAIN")
+        results.push(`DEV_HERMES_HTTP_ERROR case=PLAIN body=${JSON.stringify(sanitizeModelError(body, token))}`);
     } catch (error) {
       const category = ["POLICY", "NETWORK", "TIMEOUT", "FORMAT"].includes(error?.category)
         ? error.category

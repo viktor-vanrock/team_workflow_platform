@@ -35,8 +35,20 @@ it("probes three synthetic model request shapes and only returns safe results", 
   expect(output).toContain("case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
   expect(output).toContain("case=JSON httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
   expect(output).toContain("case=TOOLS httpStatus=0 category=NETWORK");
+  expect(output).toContain('DEV_HERMES_HTTP_ERROR case=PLAIN body="no healthy upstream private-answer"');
   expect(output).toContain("[[false,false],[true,false],[false,true]]");
-  expect(output).not.toMatch(/private-token|private-answer/u);
+  expect(output).not.toMatch(/private-token/u);
+});
+
+it("redacts known credentials and prevents injected log lines in the synthetic error", () => {
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { sanitizeModelError } from "./tools/deploy/diag-hermes-model.mjs";
+    const text = 'bad private-token Bearer other-token password=secret-value https://example.test/private\\nINJECTED';
+    console.log('DEV_HERMES_HTTP_ERROR case=PLAIN body=' + JSON.stringify(sanitizeModelError(text, 'private-token')));
+  `], { encoding: "utf8" });
+  expect(output).not.toMatch(/private-token|other-token|secret-value|example\.test/u);
+  expect(output.trim().split("\n")).toHaveLength(1);
+  expect(output).toContain("[REDACTED]");
 });
 
 it("compares previous and current agent requests without leaking response data", () => {
@@ -73,6 +85,7 @@ case "$*" in
   *"get pod hermes-demo"*status.phase*) echo Running ;;
   *"exec -i hermes-demo -c hermes -- node --import tsx"*)
     echo 'DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM'
+    echo 'DEV_HERMES_HTTP_ERROR case=PLAIN body="synthetic failure"'
     echo 'DEV_HERMES_HTTP_PROBE case=JSON httpStatus=503 category=private-token'
     echo 'DEV_HERMES_AGENT_COMPARE case=PREVIOUS httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY'
     echo 'DEV_HERMES_AGENT_COMPARE case=CURRENT httpStatus=503 signature=OTHER proxy=private-token'
@@ -102,6 +115,7 @@ esac
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_CALL state=OK httpStatus=0");
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_RESULT state=WRONG_ANSWER httpStatus=0");
     expect(output).toContain("DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
+    expect(output).toContain('DEV_HERMES_HTTP_ERROR case=PLAIN body="synthetic failure"');
     expect(output).toContain("DEV_HERMES_AGENT_COMPARE case=PREVIOUS httpStatus=503 signature=ENVOY_CONNECT_FAILURE proxy=ENVOY");
     expect(output).not.toContain("DEV_HERMES_AGENT_COMPARE case=CURRENT");
     expect(output).not.toContain("private-token");
