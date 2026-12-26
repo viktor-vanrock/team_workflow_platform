@@ -5,7 +5,7 @@ import { coreMigrationRegistry } from "../../../packages/platform-persistence-ty
 
 describe("dev MM binding challenge migration", () => {
   it("registers the migration and preserves the approved constraints", async () => {
-    expect(coreMigrationRegistry.at(-1)).toMatchObject({
+    expect(coreMigrationRegistry.find(({ order }) => order === 265)).toMatchObject({
       order: 265,
       migration: M0265DevMmBindingChallenges1700000000265,
     });

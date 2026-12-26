@@ -4,9 +4,10 @@ import type { DataSource } from "typeorm";
 
 import { pilotContentHash } from "../../packages/platform-core/src/index.ts";
 import { RuntimeConfigurationRepository } from "../../packages/platform-persistence-typeorm/src/index.ts";
+import { readDevMmCreateTarget } from "../../packages/runtime-composition/src/jira/dev-mm-create-target.ts";
 import { integrationConfigurationHash } from "../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 import { devBootstrapProjectId, devBootstrapWorkspaceId } from "./dev-bootstrap-policies.mts";
-import { devJiraConfigurationIds, type DevJiraPublishedRef } from "./dev-jira-configuration.mts";
+import { devJiraConfigurationIds, type DevJiraPublishedRef, devMmJiraCreateConfigurationIds } from "./dev-jira-configuration.mts";
 
 const bindingId = "0f8d6676-95bd-4fc2-bda8-bf6d9f149104";
 const bindingKey = "dev-jira-project-binding";
@@ -21,13 +22,20 @@ export async function publishDevJiraProjectBinding(
   source: DataSource,
   env: NodeJS.ProcessEnv,
   refs: Refs,
+  options: Readonly<{ kind?: "QA" | "MATTERMOST_CREATE" }> = {},
 ) {
   if (env.AWP_ENVIRONMENT !== "NON_PROD" || env.AWP_SUPERADMIN_ENVIRONMENT !== "dev")
     throw new Error("DEV_JIRA_BINDING_ENVIRONMENT_DENIED");
+  if (options.kind !== undefined && options.kind !== "QA" && options.kind !== "MATTERMOST_CREATE")
+    throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+  const mattermostCreate = options.kind === "MATTERMOST_CREATE";
+  const expected = mattermostCreate ? devMmJiraCreateConfigurationIds : devJiraConfigurationIds;
+  const selectedBindingId = mattermostCreate ? devMmJiraCreateConfigurationIds.binding : bindingId;
+  const selectedBindingKey = mattermostCreate ? "dev-mm-jira-create-project-binding" : bindingKey;
   if (
     refs.connection.id !== devJiraConfigurationIds.connection ||
-    refs.mapping.id !== devJiraConfigurationIds.mapping ||
-    refs.profile.id !== devJiraConfigurationIds.profile ||
+    refs.mapping.id !== expected.mapping ||
+    refs.profile.id !== expected.profile ||
     [refs.connection, refs.mapping, refs.profile].some((ref) => ref.version !== 1)
   )
     throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
@@ -64,7 +72,7 @@ export async function publishDevJiraProjectBinding(
     };
     const connection = await current("connection", refs.connection);
     const profile = await current("connector_profile", refs.profile);
-    await current("connector_mapping", refs.mapping);
+    const mapping = await current("connector_mapping", refs.mapping);
     if (
       profile.connectionRef?.id !== refs.connection.id ||
       profile.connectionRef?.version !== refs.connection.version ||
@@ -73,6 +81,13 @@ export async function publishDevJiraProjectBinding(
       connection.endpoint !== "https://tasks.sberdevices.ru"
     )
       throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+    if (mattermostCreate) {
+      try {
+        readDevMmCreateTarget({ profile, mapping });
+      } catch {
+        throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+      }
+    }
     const capabilities = profile.capabilityConfigurations;
     const capability = capabilities?.find(
       (item) =>
@@ -88,7 +103,7 @@ export async function publishDevJiraProjectBinding(
     )
       throw new Error("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
     const semantic = {
-      key: bindingKey,
+      key: selectedBindingKey,
       dataClassificationKey: "INTERNAL",
       entries: ["QA_REQUEST_AUTHORITY", "SOURCE_CONTEXT"].map((logicalRole) => ({
         logicalRole,
@@ -104,30 +119,33 @@ export async function publishDevJiraProjectBinding(
       ...semantic,
       revisionId: "deterministic",
     }) as `sha256:${string}`;
-    const ref: DevJiraPublishedRef = { id: bindingId, version: 1, contentHash };
+    const ref: DevJiraPublishedRef = { id: selectedBindingId, version: 1, contentHash };
     const rows = (await manager.query(
       "SELECT h.id,h.key,h.project_id,h.current_published_version,r.status,r.content,r.content_hash FROM project_integration_binding_headers h LEFT JOIN project_integration_binding_revisions r ON r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.version=1 WHERE h.workspace_id=$1 AND (h.id=$2 OR (h.project_id=$3 AND h.key=$4)) FOR UPDATE OF h",
-      [devBootstrapWorkspaceId, bindingId, devBootstrapProjectId, bindingKey],
-    )) as { id: string; key: string; project_id: string; current_published_version: number; status: string; content_hash: string; content: Record<string, unknown> & { createdBy?: string } }[];
+      [devBootstrapWorkspaceId, selectedBindingId, devBootstrapProjectId, selectedBindingKey],
+    )) as { id: string; key: string; project_id: string; current_published_version: number | null; status: string; content_hash: string; content: Record<string, unknown> & { createdBy?: string } }[];
+    let resume = false;
     if (rows.length) {
       const row = rows[0]!;
       if (
         rows.length !== 1 ||
-        row.id !== bindingId ||
-        row.key !== bindingKey ||
+        row.id !== selectedBindingId ||
+        row.key !== selectedBindingKey ||
         row.project_id !== devBootstrapProjectId ||
-        row.current_published_version !== 1 ||
+        (row.current_published_version !== 1 && !(mattermostCreate &&
+          env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true" && row.current_published_version === null)) ||
         row.status !== "PUBLISHED" ||
         row.content_hash !== contentHash ||
         row.content.createdBy !== actor ||
         integrationConfigurationHash("project_integration_binding", row.content) !== contentHash
       )
         throw new Error("DEV_JIRA_BINDING_CONFLICT");
+      resume = row.current_published_version === null;
     } else {
       const revisionId = randomUUID();
       const content = {
         ...semantic,
-        id: bindingId,
+        id: selectedBindingId,
         revisionId,
         workspaceId: devBootstrapWorkspaceId,
         projectId: devBootstrapProjectId,
@@ -145,7 +163,7 @@ export async function publishDevJiraProjectBinding(
       };
       await manager.query(
         "INSERT INTO project_integration_binding_headers(id,workspace_id,project_id,key,current_published_version,row_version) VALUES($1,$2,$3,$4,1,1)",
-        [bindingId, devBootstrapWorkspaceId, devBootstrapProjectId, bindingKey],
+        [selectedBindingId, devBootstrapWorkspaceId, devBootstrapProjectId, selectedBindingKey],
       );
       await manager.query(
         "INSERT INTO project_integration_binding_revisions(id,workspace_id,project_id,header_id,version,status,content,content_hash,created_at) VALUES($1,$2,$3,$4,1,'PUBLISHED',$5,$6,clock_timestamp())",
@@ -153,7 +171,7 @@ export async function publishDevJiraProjectBinding(
           revisionId,
           devBootstrapWorkspaceId,
           devBootstrapProjectId,
-          bindingId,
+          selectedBindingId,
           JSON.stringify(content),
           contentHash,
         ],
@@ -164,7 +182,7 @@ export async function publishDevJiraProjectBinding(
           randomUUID(),
           devBootstrapWorkspaceId,
           devBootstrapProjectId,
-          bindingId,
+          selectedBindingId,
           contentHash,
           JSON.stringify({
             checks: [{ key: "dev-bootstrap-fixed-demo-binding", outcome: "PASS" }],
@@ -200,7 +218,7 @@ export async function publishDevJiraProjectBinding(
       ],
     };
     const runtimeRef = {
-      id: "qa-jira-binding",
+      id: mattermostCreate ? "mm-jira-create-binding" : "qa-jira-binding",
       version: 1,
       contentHash: pilotContentHash(document) as `sha256:${string}`,
     };
@@ -268,6 +286,19 @@ export async function publishDevJiraProjectBinding(
           { demo: true, ref: runtimeRef },
         ],
       );
+    }
+    if (resume) {
+      await manager.query(`UPDATE project_integration_binding_headers
+        SET current_published_version=1,row_version=row_version+1
+        WHERE workspace_id=$1 AND project_id=$2 AND id=$3`,
+      [devBootstrapWorkspaceId, devBootstrapProjectId, selectedBindingId]);
+      const correlation = randomUUID();
+      await manager.query(`INSERT INTO audit_events(id,workspace_id,project_id,occurred_at,actor,action,outcome,
+        reason_code,correlation_id,causation_id,authorization_basis,classification_key,attributes)
+        VALUES($1,$2,$3,clock_timestamp(),$4,'jira-binding.resume','SUCCEEDED','DEV_BOOTSTRAP',
+          $5,$5,NULL,'INTERNAL',$6)`,
+      [randomUUID(), devBootstrapWorkspaceId, devBootstrapProjectId,
+        { kind: "SERVICE", principalId: actor, serviceKey: "dev-runtime-bootstrap" }, correlation, { ref }]);
     }
     return { integrationBindingRef: ref, ref: runtimeRef, document, validUntil };
   });

@@ -16,6 +16,8 @@ vi.stubGlobal("window", dom.window);
 vi.stubGlobal("document", dom.window.document);
 vi.stubGlobal("navigator", dom.window.navigator);
 vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+vi.stubGlobal("ShadowRoot", dom.window.ShadowRoot);
+vi.stubGlobal("DocumentFragment", dom.window.DocumentFragment);
 vi.stubGlobal("sessionStorage", dom.window.sessionStorage);
 vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
   setTimeout(() => callback(performance.now()), 0),
@@ -49,6 +51,34 @@ const project = { projectId: "p", projectKey: "QA", permissions: ["work-item.rea
 const draft = { draftId: "draft-id", title: "Мой запрос", createdAt: "2026-01-01T00:00:00Z" };
 
 describe("QA drafts UI", () => {
+  it("hides a draft only after confirmation without confirming it", async () => {
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/hide") && init?.method === "POST") return Response.json({ hidden: true });
+      if (path.endsWith("qa-status")) return Response.json({ state: "DRAFT", command_id: null });
+      return Response.json({ items: [draft] });
+    });
+    const view = render(
+      createElement(OwnQaDrafts, { ...context, projects: [project], request, navigate: vi.fn() }),
+    );
+    await waitFor(() => expect(view.getByText("Мой запрос")).toBeTruthy());
+    fireEvent.click(
+      view.container.querySelector('[aria-label="Удалить черновик Мой запрос"]') as HTMLElement,
+    );
+    expect(view.getByText("Удалить черновик?")).toBeTruthy();
+    expect(view.getByText("Черновик исчезнет из списка.")).toBeTruthy();
+    expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.click(view.getByText("Отмена"));
+    expect(view.getByText("Мой запрос")).toBeTruthy();
+    expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.click(
+      view.container.querySelector('[aria-label="Удалить черновик Мой запрос"]') as HTMLElement,
+    );
+    fireEvent.click(view.getByText("Ок"));
+    await waitFor(() => expect(view.queryByText("Мой запрос")).toBeNull());
+    expect(request.mock.calls.filter(([, init]) => init?.method === "POST")[0]?.[0]).toContain(
+      "/qa/drafts/draft-id/hide",
+    );
+  });
   it("shows the five newest drafts across projects and expands or collapses the rest", async () => {
     const otherProject = { ...project, projectId: "other", projectKey: "OTHER" };
     const items = Array.from({ length: 7 }, (_value, index) => ({

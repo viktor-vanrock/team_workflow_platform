@@ -12,7 +12,8 @@ type QuerySource = Pick<DataSource | EntityManager, "query">;
 type Scope = Readonly<{ workspaceId: string; projectId: string }>;
 
 /** Resolve one current published Jira chain in the exact local project scope. */
-export async function resolveLocalQaProjectConfiguration(source: QuerySource, scope: Scope) {
+export async function resolveLocalQaProjectConfiguration(source: QuerySource, scope: Scope,
+  options?: Readonly<{ mattermostCreateBinding?: boolean }>) {
   if (
     scope.workspaceId === localSeedIds.workspaceFunctional &&
     scope.projectId === localSeedIds.alpha
@@ -22,11 +23,12 @@ export async function resolveLocalQaProjectConfiguration(source: QuerySource, sc
       profileRef: qaJiraLocalSeedRefs.profile,
       projectContextId: qaLocalSeedIds.context,
     };
-  return await resolvePublishedQaProjectConfiguration(source, scope);
+  return await resolvePublishedQaProjectConfiguration(source, scope, options);
 }
 
 /** Resolve project-specific published configuration without local fixture fallback. */
-export async function resolvePublishedQaProjectConfiguration(source: QuerySource, scope: Scope) {
+export async function resolvePublishedQaProjectConfiguration(source: QuerySource, scope: Scope,
+  options?: Readonly<{ mattermostCreateBinding?: boolean }>) {
   const rows = (await source.query(
     `SELECT h.id,r.version,r.content,r.content_hash FROM project_integration_binding_headers h
      JOIN project_integration_binding_revisions r ON r.workspace_id=h.workspace_id AND r.project_id=h.project_id AND r.header_id=h.id AND r.version=h.current_published_version
@@ -45,6 +47,16 @@ export async function resolvePublishedQaProjectConfiguration(source: QuerySource
     if (primary.length > 1) throw new Error("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
     return primary.length === 1 ? [{ row, entry: primary[0]! }] : [];
   });
+  if (options?.mattermostCreateBinding) {
+    const additional = candidates.filter(({ row }) => row.id === "0f8d6676-95bd-4fc2-bda8-bf6d9f149107");
+    const candidate = additional[0];
+    const ref = candidate?.entry.profileRef as { id?: unknown; version?: unknown } | undefined;
+    if (additional.length !== 1 || !candidate || candidate.row.version !== 1 ||
+      integrationConfigurationHash("project_integration_binding", candidate.row.content) !== candidate.row.content_hash ||
+      ref?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149106" || ref.version !== 1)
+      throw new Error("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
+    candidates.splice(candidates.indexOf(candidate), 1);
+  }
   if (candidates.length === 0) throw new Error("QA_PROJECT_JIRA_BINDING_NOT_CONFIGURED");
   if (candidates.length !== 1) throw new Error("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
   const { row, entry } = candidates[0]!;

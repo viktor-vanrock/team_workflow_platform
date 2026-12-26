@@ -824,10 +824,7 @@ export class QaPackController {
         /^https:\/\/tasks\.sberdevices\.ru\/browse\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u.test(url)
       )
         return { ...status, external_web_url: url };
-      if (
-        typeof status.command_id === "string" &&
-        status.command_state !== "CONFIRMED"
-      )
+      if (typeof status.command_id === "string" && status.command_state !== "CONFIRMED")
         return { ...status, jira_command_incomplete: true };
     }
     return status;
@@ -843,7 +840,7 @@ export class QaPackController {
     const rows = (await this.source.query(
       `SELECT d.id,d.state,d.row_version,d.intake_payload,d.created_at,d.updated_at
        FROM intake_drafts d JOIN work_type_definitions t ON t.id=d.work_type_definition_id
-       WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.created_by=$3 AND d.state='DRAFT'
+       WHERE d.workspace_id=$1 AND d.project_id=$2 AND d.created_by=$3 AND d.state='DRAFT' AND d.hidden_at IS NULL
          AND t.work_type_key='qa.validation' AND ($4::uuid IS NULL OR d.id=$4::uuid)
        ORDER BY d.created_at DESC,d.id`,
       [workspaceId, projectId, access.principalId, draftId ?? null],
@@ -862,6 +859,28 @@ export class QaPackController {
         return false;
       }
     });
+  }
+
+  @Post("qa/drafts/:draftId/hide")
+  async hideOwnDraft(
+    @Req() request: QaSessionRequest,
+    @Param("workspaceId") workspaceId: string,
+    @Param("projectId") projectId: string,
+    @Param("draftId") draftId: string,
+  ) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(draftId))
+      throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    const [draft] = await this.#ownDrafts(request, workspaceId, projectId, draftId);
+    if (!draft) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
+    const rows = (await this.source.query(
+      `UPDATE intake_drafts SET hidden_at=clock_timestamp()
+       WHERE workspace_id=$1 AND project_id=$2 AND id=$3 AND created_by=$4
+         AND state='DRAFT' AND hidden_at IS NULL RETURNING id`,
+      [workspaceId, projectId, draftId, access.principalId],
+    )) as { id: string }[];
+    if (!rows.length) throw new NotFoundException("QA_DRAFT_NOT_FOUND");
+    return { hidden: true };
   }
 
   @Get("qa/drafts")
@@ -1065,15 +1084,28 @@ export class QaPackController {
   ) {
     response.setHeader("Cache-Control", "no-store");
     const access = await this.#scope(request, workspaceId, projectId, "work-item.read");
-    if (!this.devGitLabSearch || workspaceId !== "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" ||
-      projectId !== "014a1180-bd9d-4904-9b77-91e917967aaa" || !defaultClassificationCatalog.permits(
-      defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
-      defaultClassificationCatalog.reference("INTERNAL"),
-    ) || !(await this.backlog(request, workspaceId, projectId)).items.some(
-      (item) => item.requestExtension.workItemId === workItemId,
-    )) throw new NotFoundException("QA_REQUEST_NOT_FOUND");
-    if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).length !== 1 || !("query" in body) || typeof body.query !== "string" || body.query.length > 512)
+    if (
+      !this.devGitLabSearch ||
+      workspaceId !== "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" ||
+      projectId !== "014a1180-bd9d-4904-9b77-91e917967aaa" ||
+      !defaultClassificationCatalog.permits(
+        defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
+        defaultClassificationCatalog.reference("INTERNAL"),
+      ) ||
+      !(await this.backlog(request, workspaceId, projectId)).items.some(
+        (item) => item.requestExtension.workItemId === workItemId,
+      )
+    )
+      throw new NotFoundException("QA_REQUEST_NOT_FOUND");
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      Object.keys(body).length !== 1 ||
+      !("query" in body) ||
+      typeof body.query !== "string" ||
+      body.query.length > 512
+    )
       throw new BadRequestException("DEV_GITLAB_INPUT_INVALID");
     try {
       return await this.devGitLabSearch(body.query, AbortSignal.timeout(180_000));
@@ -1199,10 +1231,15 @@ export class QaPackController {
       "ETag",
       `W/"${(detail.requestExtension as { resourceVersion: number }).resourceVersion}"`,
     );
-    if (this.devGitLabSearch && workspaceId === "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" &&
+    if (
+      this.devGitLabSearch &&
+      workspaceId === "50bd3ab1-059f-418a-82e2-3e6ffb98c59c" &&
       projectId === "014a1180-bd9d-4904-9b77-91e917967aaa" &&
-      defaultClassificationCatalog.permits(defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
-        defaultClassificationCatalog.reference("INTERNAL")))
+      defaultClassificationCatalog.permits(
+        defaultClassificationCatalog.reference(access.authorization.classificationCeiling),
+        defaultClassificationCatalog.reference("INTERNAL"),
+      )
+    )
       response.setHeader("X-AWP-Dev-GitLab", "enabled");
     return detail;
   }

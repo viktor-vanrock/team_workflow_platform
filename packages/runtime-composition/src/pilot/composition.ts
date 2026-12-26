@@ -22,7 +22,7 @@ import {
   CorporateConnectorFactories,
   type CorporateConnectorFactoryOptions,
 } from "./connector-factories.ts";
-import { devJiraOnlyWorker, qaApiWithoutProvidersDev } from "./deployment-config.ts";
+import { devJiraOnlyWorker, devMmCreateBindingsAllowed, qaApiWithoutProvidersDev } from "./deployment-config.ts";
 import { devGitLabEnabled } from "./dev-gitlab-network.ts";
 import { createPublishedDeploymentStartup } from "./published-deployment-references.ts";
 import type { DeploymentStartupOptions } from "./startup.ts";
@@ -120,7 +120,8 @@ export function devWorkerLoopKeys(
   env: Readonly<Record<string, string | undefined>>,
 ): readonly string[] {
   const keys = mattermost ? devJiraMattermostWorkerKeys : devJiraWorkerKeys;
-  return mattermost && devMmPollingEnabled(env) ? Object.freeze([...keys, "dev-mm-poll"]) : keys;
+  return mattermost && devMmPollingEnabled(env) ? Object.freeze([...keys, "dev-mm-poll",
+    ...(env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true" ? ["dev-mm-jira-create"] : [])]) : keys;
 }
 
 export interface PilotNonLocalCompositionOptions {
@@ -168,18 +169,23 @@ export function createPilotNonLocalComposition(
     devGitLabEnabled(options.startup.policyValidation?.env ?? {}, {
       workspaceId: environment.deployment.workspaceId, projectId: environment.deployment.projectIds[0]!,
     }) && environment.deployment.connectorBindings.some(({ provider }) => provider === "gitlab");
+  const devMmCreate = (devWorker || qaApiWithoutProvidersDev({
+    ...options.startup.policyValidation, component: options.component,
+  })) && devMmCreateBindingsAllowed(
+    environment.deployment, options.startup.policyValidation?.env ?? {},
+  );
   const devProviders = ["jira", ...(devMattermost ? ["mattermost"] : []), ...(devGitLab ? ["gitlab"] : [])];
   if (
     (devWorker &&
       (environment.deployment.projectIds.length !== 1 ||
-        environment.deployment.connectorBindings.length !== devProviders.length ||
+        environment.deployment.connectorBindings.length !== devProviders.length + Number(devMmCreate) ||
         devProviders.some(
           (provider) =>
             environment.deployment!.connectorBindings.filter(
               (binding) => binding.provider === provider,
-            ).length !== 1,
+            ).length !== 1 + Number(provider === "jira" && devMmCreate),
         ) ||
-        options.connectorFactories?.bindings.length !== devProviders.length)) ||
+        options.connectorFactories?.bindings.length !== devProviders.length + Number(devMmCreate))) ||
     (options.connectorFactories &&
       options.connectorFactories.network !== options.startup.network) ||
     (!qaApiWithoutProvidersDev({
@@ -195,12 +201,13 @@ export function createPilotNonLocalComposition(
   const required = new Set(
     environment.deployment.projectIds.flatMap((projectId) =>
       environment.deployment!.connectorBindings.map(
-        ({ provider }) => `${projectId}:${provider.toUpperCase()}`,
+        ({ provider, ref }) => `${projectId}:${provider.toUpperCase()}${devMmCreate && provider === "jira" ?
+          `:${ref.id === "qa-jira-binding" ? "0f8d6676-95bd-4fc2-bda8-bf6d9f149104" : "0f8d6676-95bd-4fc2-bda8-bf6d9f149107"}` : ""}`,
       ),
     ),
   );
   for (const { binding } of options.connectorFactories?.bindings ?? []) {
-    const key = `${binding.projectId}:${binding.provider}`;
+    const key = `${binding.projectId}:${binding.provider}${devMmCreate && binding.provider === "JIRA" ? `:${binding.ref.id}` : ""}`;
     if (
       binding.workspaceId !== environment.deployment.workspaceId ||
       binding.mode !== "CORPORATE" ||

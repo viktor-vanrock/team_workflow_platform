@@ -8,7 +8,9 @@ import {
 } from "@awp/platform-core";
 import type { RuntimeConfigurationPublication } from "@awp/platform-persistence-typeorm";
 import {
+  type DeploymentPolicy,
   type DeploymentPolicyValidationOptions,
+  devMmCreateBindingsAllowed,
   qaApiWithoutProvidersDev,
   type QaCompletionPins,
   type QaDefectPublicationPins,
@@ -192,10 +194,36 @@ export function assertCorporateQaDeploymentPins(
   config: CorporateQaHostConfig,
   publications: readonly RuntimeConfigurationPublication[],
   options: DeploymentPolicyValidationOptions = {},
+  deployment?: DeploymentPolicy,
 ): void {
-  const jira = publications.filter(
+  let jira = publications.filter(
     (item) => item.kind === "CONNECTOR_BINDING" && item.document.provider === "jira",
   );
+  if (deployment && devMmCreateBindingsAllowed(deployment, options.env ?? process.env)) {
+    const selected = (id: string) => jira.filter((item) => item.ref.id === id &&
+      deployment.connectorBindings.some((binding) => binding.provider === "jira" &&
+        pilotContentHash(binding.ref) === pilotContentHash(item.ref)));
+    const primary = selected("qa-jira-binding");
+    const additional = selected("mm-jira-create-binding");
+    const project = additional[0]?.document.projects;
+    const qaProjects = primary[0]?.document.projects;
+    if (jira.length !== 2 || primary.length !== 1 || additional.length !== 1 ||
+      !Array.isArray(project) || project.length !== 1 || !project[0] || typeof project[0] !== "object" ||
+      Array.isArray(project[0]) || !Array.isArray(qaProjects) || qaProjects.length !== 1 ||
+      !qaProjects[0] || typeof qaProjects[0] !== "object" || Array.isArray(qaProjects[0]))
+      throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
+    const create = project[0] as Record<string, unknown>;
+    const qa = qaProjects[0] as Record<string, unknown>;
+    const binding = create.integrationBindingRef as ExactRevisionRef | undefined;
+    const profile = create.profileRef as ExactRevisionRef | undefined;
+    if (create.projectId !== deployment.projectIds[0] || create.projectId !== qa.projectId ||
+      create.connectorKey !== "jira.operational-authority" || create.endpoint !== "https://tasks.sberdevices.ru" ||
+      binding?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149107" || binding.version !== 1 ||
+      profile?.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149106" || profile.version !== 1 ||
+      !create.connectionRef || !qa.connectionRef || pilotContentHash(create.connectionRef) !== pilotContentHash(qa.connectionRef))
+      throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
+    jira = primary;
+  }
   if (jira.length > 1 || (jira.length === 0 && !qaApiWithoutProvidersDev(options)))
     throw new Error("CORPORATE_QA_DEPLOYMENT_PINS_INVALID");
   if (jira.length && !Array.isArray(jira[0]!.document.projects))

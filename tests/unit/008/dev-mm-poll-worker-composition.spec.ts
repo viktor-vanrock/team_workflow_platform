@@ -45,4 +45,20 @@ describe("dev polling worker composition", () => {
       PilotNonLocalWorkerAppModule.register(source, base, devWorkerLoopKeys(true, {})),
     ).not.toThrow();
   });
+
+  it("requires the separate creation consumer only with polling and the creation flag", () => {
+    const creationEnabled = { ...enabled, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+    const creation = closeDispatcherOnlyWorkerContribution("dev-mm-jira-create", step);
+    expect(devWorkerLoopKeys(true, creationEnabled)).toEqual([
+      "qa-jira", "mattermost", "project-onboarding-probes", "dev-mm-poll", "dev-mm-jira-create",
+    ]);
+    expect(() => PilotNonLocalWorkerAppModule.register(source, [...base, polling, creation],
+      devWorkerLoopKeys(true, creationEnabled))).not.toThrow();
+    expect(() => PilotNonLocalWorkerAppModule.register(source, [...base, polling],
+      devWorkerLoopKeys(true, creationEnabled))).toThrow("PILOT_NON_LOCAL_WORKER_BINDINGS_REQUIRED");
+    expect(devWorkerLoopKeys(true, enabled)).not.toContain("dev-mm-jira-create");
+    expect(devWorkerLoopKeys(false, creationEnabled)).not.toContain("dev-mm-jira-create");
+    expect(devWorkerLoopKeys(true, { ...creationEnabled, AWP_DEV_HERMES_MM_POLLING_ENABLED: "false" }))
+      .not.toContain("dev-mm-jira-create");
+  });
 });

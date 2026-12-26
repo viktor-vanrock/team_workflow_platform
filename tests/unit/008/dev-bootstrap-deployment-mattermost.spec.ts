@@ -10,6 +10,7 @@ import { createCorporateStartupComposition } from "../../../packages/runtime-com
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
 import { DeploymentStartup } from "../../../packages/runtime-composition/src/pilot/startup.ts";
 import { generateDevBootstrapDeployment } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
+import { previousDevMmCreateDeployment } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev deployment Mattermost publication", () => {
   it("preserves Jira-only without the flag and pins Mattermost only with every flag", () => {
@@ -35,6 +36,14 @@ describe("dev deployment Mattermost publication", () => {
       const enabled = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" };
       const current = generateDevBootstrapDeployment(enabled, jira, mattermost);
       expect(current.deployment.connectorBindings.map((entry) => entry.provider)).toEqual(["jira", "mattermost"]);
+      const jiraCreate = { ref: ref("mm-jira-create-binding"), document: { provider: "jira" }, validUntil: new Date(Date.now() + 3_600_000).toISOString() } as never;
+      expect(() => generateDevBootstrapDeployment(enabled, jira, mattermost, undefined, jiraCreate)).toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+      const withCreate = generateDevBootstrapDeployment({ ...enabled, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" }, jira, mattermost, undefined, jiraCreate);
+      expect(withCreate.deployment.connectorBindings.map((entry) => entry.ref.id)).toEqual(["qa-jira-binding", "mm-jira-create-binding", "qa-mattermost-binding"]);
+      expect(withCreate.policies.filter((policy) => policy.kind === "CONNECTOR_BINDING").map((policy) => policy.ref.id)).toEqual(["qa-jira-binding", "qa-mattermost-binding", "mm-jira-create-binding"]);
+      expect(previousDevMmCreateDeployment(withCreate.deployment, { ...enabled, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" })).toEqual(current.deployment);
+      expect(previousDevMmCreateDeployment(withCreate.deployment, enabled)).toBeUndefined();
+      expect(previousDevMmCreateDeployment(current.deployment, { ...enabled, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" })).toBeUndefined();
       expect(current.deployment.networkPolicyRef.version).toBe(3);
       expect(current.deployment.endpoints).toContainEqual({ purpose: "mattermost", url: "https://mm.sberdevices.ru", allowedOrigin: "https://mm.sberdevices.ru" });
       const publication = current.policies.find((policy) => policy.kind === "NETWORK_POLICY")!;

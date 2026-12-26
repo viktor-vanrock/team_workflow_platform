@@ -121,6 +121,7 @@ export class TypeOrmCommandOutboxRepository {
       workspaceId: string;
       projectIds: readonly string[];
       operations: readonly string[];
+      mattermostCreateSource?: "ONLY" | "EXCLUDE";
     }>,
   ): Promise<readonly ClaimedCommandOutboxRecord[]> {
     assertDate(now, "COMMAND_OUTBOX_CLAIM_TIME_INVALID");
@@ -139,6 +140,7 @@ export class TypeOrmCommandOutboxRepository {
       (!scope.workspaceId ||
         !scope.projectIds.length ||
         !scope.operations.length ||
+        (scope.mattermostCreateSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostCreateSource)) ||
         new Set(scope.projectIds).size !== scope.projectIds.length ||
         new Set(scope.operations).size !== scope.operations.length)
     )
@@ -153,6 +155,8 @@ export class TypeOrmCommandOutboxRepository {
            OR (o.state='ENQUEUED' AND o.next_republish_at IS NOT NULL AND o.next_republish_at<=$1))
           AND ($3::text[] IS NULL OR c.capability_key=ANY($3::text[]))
           AND ($4::uuid IS NULL OR (o.workspace_id=$4 AND o.project_id=ANY($5::uuid[]) AND c.operation=ANY($6::text[])))
+          AND ($7::text IS NULL OR ($7='ONLY' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NOT NULL)
+            OR ($7='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NULL))
         ORDER BY CASE
           WHEN o.state='READY' THEN o.available_at
           WHEN o.state='LEASED' THEN o.lease_until
@@ -167,6 +171,7 @@ export class TypeOrmCommandOutboxRepository {
         scope?.workspaceId ?? null,
         scope ? [...scope.projectIds] : null,
         scope ? [...scope.operations] : null,
+        scope?.mattermostCreateSource ?? null,
       ],
     )) as Row[];
     if (selected.length === 0) return Object.freeze([]);

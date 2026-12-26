@@ -19,6 +19,7 @@ import {
   parseDeploymentPolicy,
 } from "../../packages/runtime-composition/src/index.ts";
 import { devMattermostChannelId, devMattermostEnabled } from "../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { type DeploymentPolicy, devMmCreateBindingsAllowed } from "../../packages/runtime-composition/src/pilot/deployment-config.ts";
 import { devGitLabEnabled } from "../../packages/runtime-composition/src/pilot/dev-gitlab-network.ts";
 import { devPilotPrincipalId } from "../../packages/runtime-composition/src/pilot/dev-pilot-proof.ts";
 import { buildDevQaConfigs } from "../../packages/runtime-composition/src/pilot/dev-qa-config.ts";
@@ -38,6 +39,7 @@ import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
 import { publishDevMattermostMembershipEvidence } from "./dev-mattermost-evidence-publication.mts";
 import { generateDevMattermostNetworkPolicy, publishDevMattermostNetworkChain } from "./dev-mattermost-network-bootstrap.mts";
 import { publishDevMattermostConfiguration } from "./dev-mattermost-publication.mts";
+import { suspendDevMmCreateBinding } from "./dev-mm-create-suspension.mts";
 import { publishDevMmDmProbeNetwork } from "./dev-mm-dm-probe-network.mts";
 import { publishDevMmPoll } from "./dev-mm-poll-publication.mts";
 import { generateDevNetworkDeadlinePolicy, networkDeadlineDiagnosticCode, publishDevNetworkDeadlinePolicy } from "./dev-network-deadline-bootstrap.mts";
@@ -46,8 +48,13 @@ import { publishDevQaPolicies } from "./dev-qa-policy-bootstrap.mts";
 
 export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
+export function previousDevMmCreateDeployment(policy: DeploymentPolicy, env: NodeJS.ProcessEnv): DeploymentPolicy | undefined {
+  if (!devMmCreateBindingsAllowed(policy, env)) return undefined;
+  return { ...policy, connectorBindings: policy.connectorBindings.filter((entry) => entry.ref.id !== "mm-jira-create-binding") };
+}
+
 export const devRuntimeBootstrapSteps = [
-  "JIRA_NETWORK", "JIRA_CONFIGURATION", "JIRA_BINDING", "MATTERMOST_EVIDENCE",
+  "JIRA_NETWORK", "JIRA_CONFIGURATION", "JIRA_BINDING", "JIRA_CREATE_BINDING", "MATTERMOST_EVIDENCE",
   "MATTERMOST_CONFIGURATION", "GITLAB_CONFIGURATION", "JIRA_NETWORK_DEADLINE",
   "DEPLOYMENT_POLICY_REFS", "QA_POLICIES", "RUNTIME_BUNDLE", "PINS_CONFIGURATION",
   "VAULT_CONFIGURATION",
@@ -73,6 +80,7 @@ const diagnosticCodes = new Set([
   "DEV_RUNTIME_BOOTSTRAP_IDENTITY_POLICY_MISMATCH", "DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID",
   "DEV_RUNTIME_BOOTSTRAP_INVALID", "DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED",
   "DEV_RUNTIME_BOOTSTRAP_QA_IDENTITY_CONFLICT", "RUNTIME_CONFIGURATION_CONFLICT",
+  "DEV_MM_CREATE_SUSPENSION_CONFLICT",
   "PILOT_VERSION_CONFLICT", "PILOT_IMMUTABLE_CONFLICT", "23505", "23503", "40001", "40P01",
 ]);
 
@@ -428,6 +436,10 @@ export async function publishDevRuntimeBundle(
         );
       }
     }
+    if (generated && env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" &&
+      devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: policy.projectIds[0]! }) &&
+      policy.connectorBindings.some((entry) => entry.ref.id === "qa-jira-binding"))
+      await suspendDevMmCreateBinding({ manager, deployment: policy, env, actorId });
     for (const { record: rawRecord, expectedRowVersion } of bundle.deployments) {
       const { contentHash: _contentHash, ...rawBody } = rawRecord;
       void _contentHash;
@@ -471,9 +483,12 @@ export async function publishDevRuntimeBundle(
           current.semantic_body.kind !== "DEPLOYMENT"
         )
           throw new Error("DEV_RUNTIME_BOOTSTRAP_CONFLICT");
+        const historicalCreateEnv = generated && env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" &&
+          devMattermostEnabled(env, { workspaceId: policy.workspaceId, projectId: record.projectId })
+          ? { ...env, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" } : env;
         const currentPolicy = parseDeploymentPolicy(current.semantic_body.body, {
           component: "api",
-          env,
+          env: historicalCreateEnv,
         });
         const expectedPolicy = {
           ...policy,
@@ -481,6 +496,9 @@ export async function publishDevRuntimeBundle(
           imageDigest: currentPolicy.imageDigest,
         };
         const samePolicy = pilotContentHash(currentPolicy) === pilotContentHash(expectedPolicy);
+        const suspendedPolicy = previousDevMmCreateDeployment(currentPolicy, historicalCreateEnv);
+        const suspendingCreate = env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" && suspendedPolicy &&
+          pilotContentHash(suspendedPolicy) === pilotContentHash(expectedPolicy);
         const legacyNetwork = generateDevBootstrapPolicies(env).find(
           (item) => item.kind === "NETWORK_POLICY",
         );
@@ -491,7 +509,9 @@ export async function publishDevRuntimeBundle(
             (endpoint) => endpoint.purpose !== "jira" && endpoint.purpose !== "vault",
           ),
         };
+        const beforeMmCreate = previousDevMmCreateDeployment(expectedPolicy, env);
         const legacyPolicies = [
+          ...(beforeMmCreate ? [beforeMmCreate] : []),
           ...(expectedPolicy.connectorBindings.some((entry) => entry.provider === "jira")
             ? [{ ...withoutJira, networkPolicyRef: generateDevNetworkDeadlinePolicy(env,
                 expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"),
@@ -527,7 +547,7 @@ export async function publishDevRuntimeBundle(
                   expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"), false).ref }] : []),
         ];
         if (
-          !samePolicy &&
+          !samePolicy && !suspendingCreate &&
           !legacyPolicies.some(
             (legacy) => pilotContentHash(currentPolicy) === pilotContentHash(legacy),
           )
@@ -599,6 +619,7 @@ export async function publishGeneratedDevRuntime(
   jira?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
   mattermost?: Awaited<ReturnType<typeof publishDevMattermostConfiguration>>,
   gitlab?: Awaited<ReturnType<typeof publishDevGitLabConfiguration>>,
+  jiraCreate?: Awaited<ReturnType<typeof publishDevJiraProjectBinding>>,
 ) {
   if (jira) await devRuntimeBootstrapStep("JIRA_NETWORK_DEADLINE", () =>
     publishDevNetworkDeadlinePolicy(source, env, Boolean(mattermost), Boolean(gitlab)));
@@ -607,7 +628,7 @@ export async function publishGeneratedDevRuntime(
     policies,
     identityDocument,
   } = await devRuntimeBootstrapStep("DEPLOYMENT_POLICY_REFS", () =>
-    generateDevBootstrapDeployment(env, jira, mattermost, gitlab));
+    generateDevBootstrapDeployment(env, jira, mattermost, gitlab, jiraCreate));
   if (jira) await devRuntimeBootstrapStep("QA_POLICIES", () => publishDevQaPolicies(source, env));
   const publishedAt = new Date().toISOString();
   const validUntil = policies[0]!.validUntil;
@@ -714,12 +735,17 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
     stage = "DATABASE_CONNECT";
     await source.initialize();
     let jira: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
+    let jiraCreate: Awaited<ReturnType<typeof publishDevJiraProjectBinding>> | undefined;
     let mattermost: Awaited<ReturnType<typeof publishDevMattermostConfiguration>> | undefined;
     let gitlab: Awaited<ReturnType<typeof publishDevGitLabConfiguration>> | undefined;
     if (generate) {
       stage = "PUBLISH_JIRA_NETWORK";
       const scope = { workspaceId: devBootstrapWorkspaceId, projectId: devBootstrapProjectId, channelId: devMattermostChannelId };
       const enableMattermost = devMattermostEnabled(process.env, scope);
+      const enableCreate = process.env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true";
+      if (enableCreate && (!enableMattermost || process.env.AWP_DEV_HERMES_MM_POLLING_ENABLED !== "true" ||
+        process.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" || process.env.AWP_DEV_HERMES_MM_AGENT_ENABLED !== "true"))
+        throw new Error("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
       await devRuntimeBootstrapStep("JIRA_NETWORK", async () => {
         const selected = generateDevNetworkDeadlinePolicy(process.env, enableMattermost, false);
         const currentNetwork = (await source!.query("SELECT current_version,current_hash FROM runtime_configuration_headers WHERE workspace_id=$1 AND configuration_id=$2", [devBootstrapWorkspaceId, selected.ref.id])) as { current_version: number; current_hash: string }[];
@@ -733,9 +759,16 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
         }
       });
       stage = "PUBLISH_JIRA_CONFIGURATION";
-      const refs = await devRuntimeBootstrapStep("JIRA_CONFIGURATION", () => publishDevJiraConfiguration(source!, process.env));
+      const refs = await devRuntimeBootstrapStep("JIRA_CONFIGURATION", () => publishDevJiraConfiguration(source!, process.env,
+        { includeMattermostCreate: enableCreate }));
       stage = "PUBLISH_JIRA_BINDING";
       jira = await devRuntimeBootstrapStep("JIRA_BINDING", () => publishDevJiraProjectBinding(source!, process.env, refs));
+      if (enableCreate) {
+        if (!refs.mmCreateMapping || !refs.mmCreateProfile) throw new Error("DEV_RUNTIME_BOOTSTRAP_SCOPE_INVALID");
+        jiraCreate = await devRuntimeBootstrapStep("JIRA_CREATE_BINDING", () => publishDevJiraProjectBinding(source!, process.env,
+          { connection: refs.connection, mapping: refs.mmCreateMapping!, profile: refs.mmCreateProfile! },
+          { kind: "MATTERMOST_CREATE" }));
+      }
       if (enableMattermost) {
         stage = "PUBLISH_MATTERMOST_EVIDENCE";
         const evidence = await devRuntimeBootstrapStep("MATTERMOST_EVIDENCE", () => publishDevMattermostMembershipEvidence(source!, process.env, scope));
@@ -748,7 +781,7 @@ if (process.argv[1]?.endsWith("dev-runtime-bootstrap.mts")) {
       }
     }
     stage = "PUBLISH";
-    if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost, gitlab);
+    if (generate) await publishGeneratedDevRuntime(source, process.env, jira, mattermost, gitlab, jiraCreate);
     else await devRuntimeBootstrapStep("RUNTIME_BUNDLE", () => publishDevRuntimeBundle(source!, bundle, process.env));
     if (process.env.AWP_DEV_HERMES_MM_DM_PROBE_ENABLED === "true")
       await publishDevMmDmProbeNetwork(source, process.env);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
+  devMmClarificationNetworkPolicy,
   devMmPollingEnabled,
   devMmPollNetworkPolicy,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-policy.ts";
@@ -19,6 +20,17 @@ describe("dev MM polling policy", () => {
     expect(devMmPollingEnabled(enabled)).toBe(true);
     for (const key of Object.keys(enabled))
       expect(devMmPollingEnabled({ ...enabled, [key]: undefined })).toBe(false);
+  });
+
+  it("publishes a separate private-channel network ceiling", async () => {
+    const { document, ref } = devMmClarificationNetworkPolicy(new Date(Date.now() + 60_000).toISOString());
+    const network = new PinnedNetworkTransport({ ...document, ref }, { resolve: async () => ["172.20.10.109"] });
+    const origin = "https://mm.sberdevices.ru";
+    expect(ref.id).toBe("dev-mm-clarification-network");
+    expect(await network.authorizeEndpoint(`${origin}/api/v4/channels/${"a".repeat(26)}/posts?page=0&per_page=50`, "GET")).toBe(true);
+    expect(await network.authorizeEndpoint(`${origin}/api/v4/channels/direct`, "POST")).toBe(true);
+    expect(await network.authorizeEndpoint(`${origin}/api/v4/posts`, "POST")).toBe(false);
+    expect(await network.authorizeEndpoint(`${origin}/api/v4/users/me`, "GET")).toBe(false);
   });
 
   it("permits only four exact paths with a restricted query", async () => {

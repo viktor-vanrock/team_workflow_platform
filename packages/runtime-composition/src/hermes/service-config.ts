@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 
 import { type OutboundNetworkPolicy, PinnedNetworkTransport } from "../pilot/network-policy.ts";
+import type { DevMmAgentModel } from "./dev-mm-agent.ts";
+import { createDevMmAgentModel } from "./dev-mm-agent-model.ts";
 import {
   createChatCompletionsModel,
   createHermesJsonModel,
@@ -39,11 +41,22 @@ export interface HermesServiceConfig {
   mode: "deterministic" | "openai-compatible";
   model?: ProjectModel;
   jsonModel?: HermesJsonModel;
+  devMmAgentModel?: DevMmAgentModel;
   modelTimeoutMs?: number;
+  devMmClassifierEnabled?: boolean;
+  devMmChatEnabled?: boolean;
   ready: () => boolean;
 }
 export function loadHermesServiceConfig(env = process.env): HermesServiceConfig {
   try {
+    const devMmClassifierEnabled =
+      env.AWP_ENVIRONMENT === "NON_PROD" &&
+      env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true";
+    const devMmChatEnabled =
+      env.AWP_ENVIRONMENT === "NON_PROD" &&
+      env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+      env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true";
     const token = hermesServiceToken(env),
       port = Number(env.PORT ?? 3020);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
@@ -64,7 +77,7 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
     );
     if (config.mode === "deterministic") {
       if (Object.keys(config).length !== 1) throw new Error();
-      return { token, port, mode: "deterministic", ready: () => true };
+      return { token, port, mode: "deterministic", devMmClassifierEnabled, devMmChatEnabled, ready: () => true };
     }
     if (
       config.mode !== "openai-compatible" ||
@@ -128,13 +141,20 @@ export function loadHermesServiceConfig(env = process.env): HermesServiceConfig 
     };
     const model = createChatCompletionsModel(options),
       jsonModel = createHermesJsonModel(options);
+    const agentNetwork = new PinnedNetworkTransport(network, ca ? { tls: { ca } } : {});
+    const devMmAgentModel = devMmClassifierEnabled
+      ? createDevMmAgentModel({ ...options, fetch: async (url, init) => await agentNetwork.fetch(url, init) })
+      : undefined;
     return {
       token,
       port,
       mode: "openai-compatible",
       model,
       jsonModel,
+      ...(devMmAgentModel ? { devMmAgentModel } : {}),
       modelTimeoutMs,
+      devMmClassifierEnabled,
+      devMmChatEnabled,
       ready: () => Date.now() < Date.parse(network.validUntil),
     };
   } catch {

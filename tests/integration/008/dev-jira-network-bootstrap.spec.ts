@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
+import { readDevMmCreateTarget } from "../../../packages/runtime-composition/src/jira/dev-mm-create-target.ts";
+import { resolvePublishedQaProjectConfiguration } from "../../../packages/runtime-composition/src/jira/qa-local-project-configuration.ts";
+import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { loadDevQaJiraRefs } from "../../../packages/runtime-composition/src/pilot/dev-qa-jira-refs.ts";
 import { PublishedDeploymentReferences } from "../../../packages/runtime-composition/src/pilot/published-deployment-references.ts";
 import { parseCorporateVaultConfig } from "../../../packages/runtime-composition/src/security/corporate-vault-config.ts";
@@ -17,6 +21,8 @@ import {
   devJiraPublicationReady,
   publishDevJiraConfiguration,
 } from "../../../tools/deploy/dev-jira-publication.mts";
+import { publishDevMattermostMembershipEvidence } from "../../../tools/deploy/dev-mattermost-evidence-publication.mts";
+import { publishDevMattermostConfiguration } from "../../../tools/deploy/dev-mattermost-publication.mts";
 import {
   generateDevNetworkDeadlinePolicy,
   publishDevNetworkDeadlinePolicy,
@@ -41,6 +47,125 @@ vi.mock(
 describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
   "dev Jira network publication",
   () => {
+    it.each(POSTGRES_TEST_IMAGES)("upgrades an existing Mattermost deployment for task creation on %s", async (image) => {
+      const fixture = await startUs3DatabaseFixture({ postgresImage: image });
+      const directory = mkdtempSync(join(tmpdir(), "awp-mm-create-upgrade-"));
+      const path = join(directory, "workspace.json");
+      const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
+      const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
+      try {
+        await fixture.source.query("INSERT INTO workspaces(id,key,name,state) VALUES($1,'bootstrap-qa','QA','ACTIVE')", [workspaceId]);
+        await fixture.source.query("INSERT INTO projects(id,workspace_id,key,name,state,classification_key) VALUES($1,$2,'bootstrap-qa','QA','ACTIVE','INTERNAL')", [projectId, workspaceId]);
+        const original = loadWorkspaceInstallationConfig({ AWP_WORKSPACE_CONFIG_PATH: "infra/deploy/workspace.config.example.json" });
+        writeFileSync(path, JSON.stringify(finalizeWorkspaceIdentityPolicy({ ...original,
+          tokens: { ...original.tokens, issuer: "https://sso.sberdevices.ru/realms/sberdevices" },
+          session: { ...original.session, browserOrigin: "https://workflow-platform.dev.sberdevices.ru",
+            callbackUrl: "https://workflow-platform.dev.sberdevices.ru/api/v1/auth/callback" },
+          network: { ...original.network, validUntil: new Date(Date.now() + 3_600_000).toISOString() } })));
+        const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev", AWP_QA_WITHOUT_PROVIDERS_DEV: "true",
+          AWP_WORKSPACE_CONFIG_PATH: path, AWP_DEV_BOOTSTRAP_SSO_CIDRS: "192.0.2.1/32",
+          AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32", AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}` };
+        await publishDevJiraNetworkPolicy(fixture.source, env);
+        const refs = await publishDevJiraConfiguration(fixture.source, env);
+        const jira = await publishDevJiraProjectBinding(fixture.source, env, refs);
+        await seedDevPilotFixture(fixture.source, env, jira.integrationBindingRef);
+        await publishGeneratedDevRuntime(fixture.source, env, jira);
+        const mmEnv = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" };
+        await publishDevNetworkDeadlinePolicy(fixture.source, mmEnv, true, false);
+        const evidence = await publishDevMattermostMembershipEvidence(fixture.source, mmEnv,
+          { workspaceId, projectId, channelId: devMattermostChannelId });
+        const mattermost = await publishDevMattermostConfiguration(fixture.source, mmEnv, evidence.ref);
+        const oldDeployment = await publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost);
+        const createEnv = { ...mmEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+        const createRefs = await publishDevJiraConfiguration(fixture.source, createEnv, { includeMattermostCreate: true });
+        const create = await publishDevJiraProjectBinding(fixture.source, createEnv,
+          { connection: createRefs.connection, profile: createRefs.mmCreateProfile!, mapping: createRefs.mmCreateMapping! },
+          { kind: "MATTERMOST_CREATE" });
+        const upgraded = await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, create);
+        expect(upgraded.version).toBe(oldDeployment.version + 1);
+        expect(upgraded.connectorBindings.map((entry) => entry.ref.id)).toEqual([
+          "qa-jira-binding", "mm-jira-create-binding", "qa-mattermost-binding",
+        ]);
+        expect(await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, create)).toEqual(upgraded);
+        const scope = { workspaceId, projectId };
+        await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope)).rejects.toThrow("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
+        await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope, { mattermostCreateBinding: true }))
+          .resolves.toMatchObject({ bindingRef: { id: jira.integrationBindingRef.id }, profileRef: { id: refs.profile.id } });
+        await fixture.source.query(`UPDATE project_integration_binding_revisions SET content=jsonb_set(content, '{key}', '"tampered"'::jsonb)
+          WHERE workspace_id=$1 AND project_id=$2 AND header_id=$3 AND version=1`,
+        [workspaceId, projectId, create.integrationBindingRef.id]);
+        await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope, { mattermostCreateBinding: true }))
+          .rejects.toThrow("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
+        await expect(publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost))
+          .rejects.toThrow("DEV_MM_CREATE_SUSPENSION_CONFLICT");
+        expect(await fixture.source.query(`SELECT current_published_version FROM project_integration_binding_headers
+          WHERE workspace_id=$1 AND id=$2`, [workspaceId, create.integrationBindingRef.id]))
+          .toEqual([{ current_published_version: 1 }]);
+        const originalBinding = (await fixture.source.query(`SELECT content FROM project_integration_binding_revisions
+          WHERE workspace_id=$1 AND header_id=$2 AND version=1`,
+        [workspaceId, create.integrationBindingRef.id]))[0].content as Record<string, unknown>;
+        await fixture.source.query(`UPDATE project_integration_binding_revisions SET content=$3
+          WHERE workspace_id=$1 AND header_id=$2 AND version=1`,
+        [workspaceId, create.integrationBindingRef.id, { ...originalBinding, key: "dev-mm-jira-create-project-binding" }]);
+        const beforeRevision = await fixture.source.query(`SELECT * FROM project_integration_binding_revisions
+          WHERE workspace_id=$1 AND header_id=$2 ORDER BY version`, [workspaceId, create.integrationBindingRef.id]);
+        const states = ["PREPARED", "PRESENTED", "CONFIRMED", "DISPATCHING", "AMBIGUOUS", "CREATED", "NOT_SENT"];
+        for (const [index, state] of states.entries()) {
+          await fixture.source.query(`INSERT INTO dev_mm_create_drafts(id,workspace_id,project_id,principal_id,
+            author_mm_user_id,channel_id,source_post_id,preview_channel_id,preview_post_id,preview_digest,
+            confirmation_post_id,draft,draft_digest,state,jira_issue_key,expires_at)
+            VALUES($1,$2,$3,$4,$5,$5,$5,$5,$5,$6,$5,'{}',$6,$7,$8,clock_timestamp()+interval '1 hour')`,
+          [randomUUID(), workspaceId, projectId, "30000000-0000-4000-8000-000000000003",
+            String(index + 1).padStart(26, "d"), "a".repeat(64), state, state === "CREATED" ? "RNDB2C-1" : null]);
+        }
+        const suspended = await publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost);
+        expect(suspended.version).toBe(upgraded.version + 1);
+        expect(suspended.connectorBindings).toEqual(oldDeployment.connectorBindings);
+        await new PublishedDeploymentReferences(fixture.source, suspended, 5000, { component: "api", env: mmEnv })
+          .load(suspended, AbortSignal.timeout(5000));
+        await expect(loadDevQaJiraRefs(fixture.source, suspended, mmEnv)).resolves.toMatchObject({ bindingRef: jira.integrationBindingRef });
+        await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope))
+          .resolves.toMatchObject({ bindingRef: { id: jira.integrationBindingRef.id, version: 1 } });
+        expect(await fixture.source.query(`SELECT current_published_version FROM project_integration_binding_headers
+          WHERE workspace_id=$1 AND id=$2`, [workspaceId, create.integrationBindingRef.id]))
+          .toEqual([{ current_published_version: null }]);
+        const draftStates = async () => await fixture.source.query(`SELECT state FROM dev_mm_create_drafts
+          WHERE workspace_id=$1 AND project_id=$2 ORDER BY source_post_id`, [workspaceId, projectId]);
+        const afterStates = ["CANCELLED", "CANCELLED", "NOT_SENT", "DISPATCHING", "AMBIGUOUS", "CREATED", "NOT_SENT"]
+          .map((state) => ({ state }));
+        expect(await draftStates()).toEqual(afterStates);
+        const audits = async () => await fixture.source.query(`SELECT action,attributes FROM audit_events
+          WHERE workspace_id=$1 AND action IN ('jira-binding.suspend','jira-binding.resume') ORDER BY occurred_at`, [workspaceId]) as { action: string; attributes: unknown }[];
+        expect(await audits()).toHaveLength(1);
+        expect(await publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost)).toEqual(suspended);
+        expect(await audits()).toHaveLength(1);
+        await expect(publishDevJiraProjectBinding(fixture.source, mmEnv,
+          { connection: createRefs.connection, profile: createRefs.mmCreateProfile!, mapping: createRefs.mmCreateMapping! },
+          { kind: "MATTERMOST_CREATE" })).rejects.toThrow("DEV_JIRA_BINDING_CONFLICT");
+        const resumedBinding = await publishDevJiraProjectBinding(fixture.source, createEnv,
+          { connection: createRefs.connection, profile: createRefs.mmCreateProfile!, mapping: createRefs.mmCreateMapping! },
+          { kind: "MATTERMOST_CREATE" });
+        expect(resumedBinding).toEqual(create);
+        expect(await publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost)).toEqual(suspended);
+        await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope))
+          .resolves.toMatchObject({ bindingRef: { id: jira.integrationBindingRef.id, version: 1 } });
+        expect(await publishDevJiraProjectBinding(fixture.source, createEnv,
+          { connection: createRefs.connection, profile: createRefs.mmCreateProfile!, mapping: createRefs.mmCreateMapping! },
+          { kind: "MATTERMOST_CREATE" })).toEqual(create);
+        const resumed = await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, resumedBinding);
+        expect(resumed.version).toBe(suspended.version + 1);
+        expect(resumed.connectorBindings).toEqual(upgraded.connectorBindings);
+        expect(await draftStates()).toEqual(afterStates);
+        expect((await audits()).map((entry: { action: string }) => entry.action))
+          .toEqual(["jira-binding.suspend", "jira-binding.resume", "jira-binding.suspend", "jira-binding.resume"]);
+        expect(await fixture.source.query(`SELECT * FROM project_integration_binding_revisions
+          WHERE workspace_id=$1 AND header_id=$2 ORDER BY version`, [workspaceId, create.integrationBindingRef.id]))
+          .toEqual(beforeRevision);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+        await stopUs3DatabaseFixture(fixture);
+      }
+    }, 120_000);
     it.each(POSTGRES_TEST_IMAGES)("publishes the deadline revision with PostgreSQL bigint row_version on %s", async (image) => {
       const fixture = await startUs3DatabaseFixture({ postgresImage: image });
       const directory = mkdtempSync(join(tmpdir(), "awp-jira-row-version-"));
@@ -422,6 +547,50 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             validUntil,
           });
 
+          const mmCreate = await publishDevJiraConfiguration(fixture.source, env, { includeMattermostCreate: true });
+          expect(mmCreate.mmCreateMapping).toBeDefined();
+          expect(mmCreate.mmCreateProfile).toBeDefined();
+          expect(mmCreate.mapping).toEqual(published.mapping);
+          expect(mmCreate.profile).toEqual(published.profile);
+          const [mmMapping] = await fixture.source.query(
+            "SELECT content FROM connector_mapping_revisions WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, mmCreate.mmCreateMapping!.id],
+          );
+          const [mmProfile] = await fixture.source.query(
+            "SELECT content FROM connector_profile_revisions WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, mmCreate.mmCreateProfile!.id],
+          );
+          expect(mmProfile.content.mappingRef).toEqual(mmCreate.mmCreateMapping);
+          expect(readDevMmCreateTarget({ profile: mmProfile.content, mapping: mmMapping.content }))
+            .toMatchObject({ projectKey: "RNDB2C", requiredLabel: "awp" });
+          const withMmAudits = await snapshot();
+          expect(withMmAudits).toHaveLength(9);
+          expect(await publishDevJiraConfiguration(fixture.source, env, { includeMattermostCreate: true })).toEqual(mmCreate);
+          expect(await snapshot()).toEqual(withMmAudits);
+          const mmRefs = { connection: mmCreate.connection, mapping: mmCreate.mmCreateMapping!, profile: mmCreate.mmCreateProfile! };
+          await expect(publishDevJiraProjectBinding(fixture.source, env, mmRefs))
+            .rejects.toThrow("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+          await expect(publishDevJiraProjectBinding(fixture.source, env, published, { kind: "MATTERMOST_CREATE" }))
+            .rejects.toThrow("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+          const mmBinding = await publishDevJiraProjectBinding(fixture.source, env, mmRefs, { kind: "MATTERMOST_CREATE" });
+          expect(mmBinding.ref.id).toBe("mm-jira-create-binding");
+          expect(mmBinding.integrationBindingRef.id).not.toBe(binding.integrationBindingRef.id);
+          expect(mmBinding.document.projects[0]).toMatchObject({ projectId, profileRef: mmRefs.profile,
+            connectionRef: mmRefs.connection, integrationBindingRef: mmBinding.integrationBindingRef });
+          expect(await publishDevJiraProjectBinding(fixture.source, env, mmRefs, { kind: "MATTERMOST_CREATE" }))
+            .toEqual(mmBinding);
+          expect(await publishDevJiraProjectBinding(fixture.source, env, published)).toEqual(binding);
+          await fixture.source.query(
+            "UPDATE connector_mapping_revisions SET content=jsonb_set(content, '{key}', to_jsonb($3::text)) WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, mmRefs.mapping.id, "conflicting-mm-mapping"],
+          );
+          await expect(publishDevJiraProjectBinding(fixture.source, env, mmRefs, { kind: "MATTERMOST_CREATE" }))
+            .rejects.toThrow("DEV_JIRA_BINDING_REFERENCE_CONFLICT");
+          await fixture.source.query(
+            "UPDATE connector_mapping_revisions SET content=$3 WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, mmRefs.mapping.id, mmMapping.content],
+          );
+
           await fixture.source.query(
             "UPDATE connection_headers SET key='conflicting-demo-connection' WHERE id=$1",
             [published.connection.id],
@@ -429,7 +598,7 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           await expect(publishDevJiraConfiguration(fixture.source, env)).rejects.toThrow(
             "DEV_JIRA_PUBLICATION_CONFLICT",
           );
-          expect(await snapshot()).toEqual(publicationAudits);
+          expect(await snapshot()).toEqual(withMmAudits);
           const records = async () =>
             await fixture.source.query(
               "SELECT semantic_body FROM runtime_configuration_revisions WHERE workspace_id=$1 AND configuration_id=$2 ORDER BY version",
@@ -532,6 +701,29 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           expect(withMattermost[2].semantic_body.document.deadlineMs).toBe(25_000);
           expect(await publishDevNetworkDeadlinePolicy(fixture.source, mattermostEnv, true, false)).toEqual(mattermostUpgrade);
           expect(await records()).toEqual(withMattermost);
+          const evidence = await publishDevMattermostMembershipEvidence(fixture.source, mattermostEnv,
+            { workspaceId, projectId, channelId: devMattermostChannelId });
+          const mattermost = await publishDevMattermostConfiguration(fixture.source, mattermostEnv, evidence.ref);
+          const createEnv = { ...mattermostEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+          const pairDeployment = { ...deployment, connectorBindings: [
+            { provider: "jira" as const, ref: mmBinding.ref },
+            { provider: "mattermost" as const, ref: mattermost.ref },
+            { provider: "jira" as const, ref: binding.ref },
+          ] };
+          const pairPublications = [...approved.publications,
+            { kind: "CONNECTOR_BINDING" as const, ref: mattermost.ref, document: mattermost.document },
+            { kind: "CONNECTOR_BINDING" as const, ref: mmBinding.ref, document: mmBinding.document },
+          ] as typeof approved.publications;
+          await expect(assertDevJiraBinding(fixture.source, pairDeployment, pairPublications, createEnv))
+            .resolves.toBeUndefined();
+          await expect(assertDevJiraBinding(fixture.source, pairDeployment, pairPublications, mattermostEnv))
+            .rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+          await fixture.source.query(
+            "UPDATE connector_mapping_revisions SET content=jsonb_set(content, '{key}', to_jsonb($3::text)) WHERE workspace_id=$1 AND header_id=$2 AND version=1",
+            [workspaceId, mmRefs.mapping.id, "conflicting-mm-mapping"],
+          );
+          await expect(assertDevJiraBinding(fixture.source, pairDeployment, pairPublications, createEnv))
+            .rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
         } finally {
           rmSync(directory, { recursive: true, force: true });
           await stopUs3DatabaseFixture(fixture);

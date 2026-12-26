@@ -8,12 +8,17 @@ import {
 import {
   assertDevJiraBinding,
   closeDispatcherOnlyWorkerContribution,
+  closeWorkerLoopContribution,
   CorporateWorkerCommandContext,
+  createCorporateJiraAuthoritativeReadHandler,
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
+  createDevMmCreateWorker,
+  createDevMmLabelledSearchHttp,
   createDevMmPollRuntime,
   createStoredPilotCommandEffectGuard,
+  createWorkerPilotTransactionalAdmission,
   createWorkspaceInstallationDataSource,
   devJiraOnlyWorker,
   devMmPollingEnabled,
@@ -21,6 +26,7 @@ import {
   devQaWorkspaceId,
   generateDevCorporateVaultConfig,
   loadCorporateVaultConfig,
+  loadDevMmJiraCreateRefs,
   loadDevQaDeployment,
   loadEnvironment,
   logDevMmPollLoop,
@@ -43,6 +49,7 @@ import {
   createCorporateWorkerContributions,
 } from "./corporate-contributions.ts";
 import { startCorporateWorkerHostStandard } from "./corporate-host-standard.ts";
+import { devMmExistingJiraGrants } from "./dev-mm-existing-jira-grants.ts";
 import { bootstrapWorker } from "./main.ts";
 
 /** Real provider ports must be supplied by the trusted host; absent ports never start a worker. */
@@ -82,6 +89,13 @@ export async function startCorporateWorkerHost(ports: CorporateWorkerPorts = {})
       CORPORATE_QA_DEPLOYMENT_SCOPE_MISMATCH: "CORPORATE_WORKER_DEV_DEPLOYMENT_INVALID",
       CORPORATE_QA_DEV_JIRA_BINDING_INVALID: "CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID",
       CORPORATE_QA_DEV_JIRA_REFS_INVALID: "CORPORATE_WORKER_DEV_JIRA_BINDING_INVALID",
+      DEV_MM_CREATE_REFS_INVALID: "CORPORATE_WORKER_DEV_MM_CREATE_REFS_INVALID",
+      DEV_MM_CREATE_PUBLICATION_INVALID: "CORPORATE_WORKER_DEV_MM_CREATE_PUBLICATION_INVALID",
+      DEV_MM_JIRA_CREATE_TARGET_INVALID: "CORPORATE_WORKER_DEV_MM_CREATE_TARGET_INVALID",
+      CORPORATE_VAULT_CONFIG_INVALID: "CORPORATE_WORKER_DEV_VAULT_CONFIG_INVALID",
+      DEV_MM_EXISTING_JIRA_GRANTS_INVALID: "CORPORATE_WORKER_DEV_MM_JIRA_GRANTS_INVALID",
+      DEV_MM_CREATE_POLL_REQUIRED: "CORPORATE_WORKER_DEV_MM_CREATE_POLL_REQUIRED",
+      DEV_MM_CREATE_RUNTIME_CONFIG_INVALID: "CORPORATE_WORKER_DEV_MM_CREATE_RUNTIME_CONFIG_INVALID",
       CORPORATE_QA_IMAGE_DIGEST_INVALID: "CORPORATE_WORKER_DEV_DIGEST_INVALID",
       CORPORATE_QA_DATABASE_MODE_DENIED: "CORPORATE_WORKER_DEV_DATABASE_INVALID",
       CORPORATE_QA_DATABASE_URL_MISMATCH: "CORPORATE_WORKER_DEV_DATABASE_INVALID",
@@ -193,6 +207,9 @@ async function startCorporateDevWorkerHost(
           policyValidation,
         )
       : loadCorporateVaultConfig(environment, approved.publications, process.env, policyValidation);
+    const existingGrants = devMmExistingJiraGrants({
+      grants: vaultConfig.connectors.map(({ grant }) => grant), deployment: deploymentPolicy, env: process.env,
+    });
     let liveGuard: PilotCommandEffectGuard | undefined;
     class DeferredGuard extends PilotCommandEffectGuard {
       constructor() {
@@ -232,6 +249,28 @@ async function startCorporateDevWorkerHost(
         ...(ca ? { ca } : {}),
       });
     let poll: Awaited<ReturnType<typeof createDevMmPollRuntime>> | undefined;
+    let creationAdmission: ReturnType<typeof createWorkerPilotTransactionalAdmission> | undefined;
+    if (process.env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true" && !devMmPollingEnabled(process.env))
+      throw new Error("DEV_MM_CREATE_POLL_REQUIRED");
+    let assigneeReader:
+      | ((target: { connectionId: string; externalEntityId: string }) => Promise<string | null>)
+      | undefined;
+    let assigneeIdentityReader:
+      | ((target: {
+          connectionId: string;
+          externalEntityId: string;
+        }) => ReturnType<
+          ReturnType<typeof createCorporateJiraAuthoritativeReadHandler>["readAssigneeIdentity"]
+        >)
+      | undefined;
+    let taskReader:
+      | ((target: {
+          connectionId: string;
+          externalEntityId: string;
+        }) => ReturnType<
+          ReturnType<typeof createCorporateJiraAuthoritativeReadHandler>["readTask"]
+        >)
+      | undefined;
     if (devMmPollingEnabled(process.env)) {
       if (
         deploymentPolicy.workspaceId !== devQaWorkspaceId ||
@@ -242,6 +281,50 @@ async function startCorporateDevWorkerHost(
         throw new Error("DEV_MM_POLL_SCOPE_DENIED");
       }
       try {
+        let creation: Parameters<typeof createDevMmPollRuntime>[0]["creation"];
+        if (process.env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true") {
+          const qa = existingGrants.filter(({ binding }) => binding.provider === "JIRA");
+          const create = vaultConfig.connectors.filter(({ grant }) => grant.binding.provider === "JIRA" &&
+            grant.binding.ref.id === "0f8d6676-95bd-4fc2-bda8-bf6d9f149107");
+          if (qa.length !== 1 || create.length !== 1) throw new Error("DEV_MM_CREATE_WORKER_BINDING_INVALID");
+          const refs = await loadDevMmJiraCreateRefs({ source, deployment: deploymentPolicy, env: process.env,
+            component: "worker", qaConnectionRef: qa[0]!.binding.connectionRef });
+          const binding = create[0]!.grant.binding;
+          if (!samePilotRef(binding.ref, refs.bindingRef) || !samePilotRef(binding.profileRef, refs.profileRef) ||
+            !samePilotRef(binding.connectionRef, refs.connectionRef)) throw new Error("DEV_MM_CREATE_WORKER_BINDING_INVALID");
+          creation = { connectionId: refs.connectionRef.id, bindingRef: refs.bindingRef,
+            profileRef: refs.profileRef, mappingRef: refs.mappingRef,
+            endpoint: binding.endpoint, transport: connectors.factories.jiraTransport(binding.ref.id),
+            admission: {
+              persist: async (manager, command) => {
+                if (!creationAdmission) throw new Error("DEV_MM_CREATE_ADMISSION_UNAVAILABLE");
+                await creationAdmission.persist(manager, command);
+              },
+              assertReplay: async (manager, command) => {
+                if (!creationAdmission) throw new Error("DEV_MM_CREATE_ADMISSION_UNAVAILABLE");
+                await creationAdmission.assertReplay(manager, command);
+              },
+            } };
+        }
+        let agentSearch: ReturnType<typeof createDevMmLabelledSearchHttp> | undefined;
+        if (
+          process.env.AWP_ENVIRONMENT === "NON_PROD" &&
+          process.env.AWP_SUPERADMIN_ENVIRONMENT === "dev" &&
+          process.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true" &&
+          process.env.AWP_DEV_HERMES_MM_AGENT_ENABLED === "true"
+        ) {
+          const jira = existingGrants.filter(({ binding }) => binding.provider === "JIRA");
+          const binding = jira[0]?.binding;
+          if (
+            jira.length !== 1 || !binding || binding.workspaceId !== devQaWorkspaceId ||
+            binding.projectId !== devQaProjectId || binding.mode !== "CORPORATE" ||
+            binding.endpoint !== "https://tasks.sberdevices.ru"
+          ) throw new Error("DEV_MM_AGENT_JIRA_BINDING_DENIED");
+          agentSearch = createDevMmLabelledSearchHttp({
+            endpoint: binding.endpoint,
+            transport: connectors.factories.jiraTransport(binding.ref.id),
+          });
+        }
         poll = await createDevMmPollRuntime({
           source,
           env: process.env,
@@ -250,6 +333,20 @@ async function startCorporateDevWorkerHost(
           credentials: connectors.workloadCredentials,
           validUntil: network.policy.validUntil,
           deployment: deploymentPolicy,
+          ...(creation ? { creation } : {}),
+          ...(agentSearch ? { agentSearch } : {}),
+          readAssignee: async (target) => {
+            if (!assigneeReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await assigneeReader(target);
+          },
+          readAssigneeIdentity: async (target) => {
+            if (!assigneeIdentityReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await assigneeIdentityReader(target);
+          },
+          readTask: async (target) => {
+            if (!taskReader) throw new Error("DEV_MM_JIRA_READ_UNAVAILABLE");
+            return await taskReader(target);
+          },
           ...(ca ? { ca } : {}),
         });
       } catch (error) {
@@ -325,6 +422,30 @@ async function startCorporateDevWorkerHost(
         composition,
         ...(devMode ? { environment } : {}),
         contributions: ({ connectors: factories, deployment }) => {
+          const jiraReader = createCorporateJiraAuthoritativeReadHandler({
+            source,
+            environment,
+            grants: existingGrants,
+            factories,
+          });
+          assigneeReader = async (target) =>
+            await jiraReader.readAssignee({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
+          assigneeIdentityReader = async (target) =>
+            await jiraReader.readAssigneeIdentity({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
+          taskReader = async (target) =>
+            await jiraReader.readTask({
+              workspaceId: devQaWorkspaceId,
+              projectId: devQaProjectId,
+              ...target,
+            });
           const fences = new PublishedPilotFence(
             source,
             deploymentPolicy.workspaceId,
@@ -339,11 +460,12 @@ async function startCorporateDevWorkerHost(
             Date.now,
             deployment,
           );
+          creationAdmission = createWorkerPilotTransactionalAdmission(source, fences, effectGuard);
           liveGuard = createStoredPilotCommandEffectGuard(source, effectGuard);
           const workerContributions = createCorporateWorkerContributions({
             source,
             environment,
-            grants: vaultConfig.connectors.map(({ grant }) => grant),
+            grants: existingGrants,
             factories,
             commands,
             connectorAuthority: connectors.authority,
@@ -356,6 +478,10 @@ async function startCorporateDevWorkerHost(
           return [
             ...workerContributions,
             closeDispatcherOnlyWorkerContribution("dev-mm-poll", poll),
+            ...(poll.createSupport ? [closeWorkerLoopContribution("dev-mm-jira-create", createDevMmCreateWorker({
+              source, environment, env: process.env, grants: vaultConfig.connectors.map(({ grant }) => grant),
+              factories, commands, ...poll.createSupport,
+            }))] : []),
           ];
         },
       },

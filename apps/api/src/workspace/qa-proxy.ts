@@ -12,6 +12,7 @@ const routes: readonly [string, RegExp][] = [
   ["GET", new RegExp(`^${project}/intake-drafts/${id}/qa-status$`, "u")],
   ["GET", new RegExp(`^${project}/qa/drafts$`, "u")],
   ["GET", new RegExp(`^${project}/qa/drafts/${id}$`, "u")],
+  ["POST", new RegExp(`^${project}/qa/drafts/${id}/hide$`, "u")],
   ["GET", new RegExp(`^${project}/qa/backlog(?:/${id})?$`, "u")],
   ["GET", new RegExp(`^${project}/work-items/${id}/qa/detail$`, "u")],
   ["GET", new RegExp(`^${root}/qa/queue(?:/capacity)?$`, "u")],

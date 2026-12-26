@@ -130,6 +130,7 @@ export class TypeOrmCommandDeliveryStore {
       workspaceId: string;
       projectIds: readonly string[];
       operations: readonly string[];
+      mattermostCreateSource?: "ONLY" | "EXCLUDE";
     }>,
   ): Promise<readonly ClaimedCommandDelivery[]> {
     return await this.source.transaction("SERIALIZABLE", async (manager) => {
@@ -518,11 +519,13 @@ export class TypeOrmCommandDeliveryStore {
       workspaceId: string;
       projectIds: readonly string[];
       operations: readonly string[];
+      mattermostCreateSource?: "ONLY" | "EXCLUDE";
     }>,
   ): Promise<readonly CommandDeliveryScope[]> {
     assertDate(now, "COMMAND_DELIVERY_TIME_INVALID");
     assertLimit(limit);
-    if (scope && (!scope.workspaceId || !scope.projectIds.length || !scope.operations.length))
+    if (scope && (!scope.workspaceId || !scope.projectIds.length || !scope.operations.length ||
+      (scope.mattermostCreateSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostCreateSource))))
       throw new Error("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
     return await this.source.transaction("SERIALIZABLE", async (manager) => {
       const rows = (await manager.query(
@@ -535,6 +538,8 @@ export class TypeOrmCommandDeliveryStore {
           WHERE c.state='DISPATCHED'
             AND o.state='ACKNOWLEDGED'
             AND ($3::uuid IS NULL OR (c.workspace_id=$3 AND c.project_id=ANY($4::uuid[]) AND c.operation=ANY($5::text[])))
+            AND ($6::text IS NULL OR ($6='ONLY' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NOT NULL)
+              OR ($6='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NULL))
             AND NULLIF(c.payload #>> '{metadata,executionLeaseExpiresAt}','')::timestamptz<=$1
             AND (NULLIF(c.payload #>> '{metadata,effectInvocationStartedAt}','') IS NULL
               OR COALESCE(c.payload #>> '{metadata,recoveryPolicy}','SAFE_RETRY') NOT IN ('LOOKUP_REQUIRED','NONE_AMBIGUOUS'))
@@ -547,6 +552,7 @@ export class TypeOrmCommandDeliveryStore {
           scope?.workspaceId ?? null,
           scope ? [...scope.projectIds] : null,
           scope ? [...scope.operations] : null,
+          scope?.mattermostCreateSource ?? null,
         ],
       )) as Row[];
       const recovered: CommandDeliveryScope[] = [];

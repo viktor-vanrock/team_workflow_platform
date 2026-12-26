@@ -20,6 +20,10 @@ mask_sensitive_lines() {
 
 worker_logs() {
   mask_sensitive_lines | awk '
+    function timeprefix() {
+      if (match($0, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z/)) return substr($0, RSTART, RLENGTH) " "
+      return ""
+    }
     function field(kind, value) {
       if (kind == "reason") {
         if (!match($0, /reasonCode[[:space:]]*=[[:space:]]*[[:alnum:]_.-]+|"reasonCode"[[:space:]]*:[[:space:]]*"[[:alnum:]_.-]+"/)) return ""
@@ -131,6 +135,20 @@ worker_logs() {
         } else print "code=" message
       } else if (startupMessage != "") {
         print startupMessage
+      } else if (match($0, /DEV_MM_NAMED stage=(CLASSIFICATION|INITIAL|MATCH|RECHECK) state=(INVALID|UNSUPPORTED|SOURCE_MISMATCH|OK|DENIED|UNAVAILABLE|TOO_MANY|CHANGED|NOT_FOUND|ANSWER|OPTIONS)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_REPLIES stage=(READ|VERIFY) state=(OK|NO_CHANNEL|EMPTY|DENIED|UNAVAILABLE) posts=[0-9]+ accepted=[0-9]+([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CONTEXT stage=PREPARE candidates=[0-9]+ accepted=[0-9]+ private=[0-9]+ choice=(NONE|SELECTED|UNAVAILABLE)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CONTEXT stage=MODEL users=[0-9]+ bots=[0-9]+([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_RESULT state=(ANSWER|DENIED) source=(MATCH|CHOICE|MISSING)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_EXEC reason=(CLASSIFICATION_INVALID|PERSON_MISSING|NAMED_RESULT|NAMED_UNAVAILABLE|ACTION_UNSUPPORTED|TASK_READER_MISSING|INITIAL_DENIED|INITIAL_UNAVAILABLE|PERSON_NOT_FOUND|PERSON_AMBIGUOUS|PERSON_UNVERIFIED|RECHECK_DENIED|RECHECK_CHANGED|KEYS_RESULT|LIST_RESULT|MULTIPLE_KEYS|TASK_NOT_FOUND|TASK_AMBIGUOUS|TASK_RESULT|TASK_READ_FAILED) state=(ANSWER|DENIED)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
+      } else if (match($0, /DEV_MM_THREAD_ACTION action=(INDEPENDENT|COUNT|LIST|STATUSES|KEYS|STATUS|DESCRIPTION|CHAT|CLARIFY|UNAVAILABLE)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
+      } else if (match($0, /DEV_MM_AGENT_CONTEXT scope=(THREAD|DIRECT) users=[0-9]+ bots=[0-9]+ reads=[0-9]+([^[:alnum:]_]|$)/)) {
+        print substr($0, RSTART, RLENGTH)
+      } else if (match($0, /DEV_MM_AGENT(_FLOW)? stage=(ANSWER|DIRECT|MODEL|JIRA|RECHECK|CONTEXT) code=(OK|ANSWER|TOOL|OTHER|TIMEOUT|CONFIG_UNAVAILABLE|CONTEXT_CHANGED|CONTEXT_UNAVAILABLE|ACCESS_DENIED|JIRA_CHANGED|EVIDENCE_INVALID|EVIDENCE_LIMIT|INPUT_INVALID|CONTEXT_LIMIT|STEP_LIMIT|MODEL_INVALID|TOOL_INVALID|TOOL_RESULT_INVALID|REMOTE_INPUT_INVALID|REMOTE_RESPONSE_INVALID|JIRA_INPUT_INVALID|JIRA_RESPONSE_INVALID|JIRA_UNAVAILABLE|JIRA_ISSUE_TOO_LARGE|POLICY_MISSING|HERMES_RESPONSE_INVALID)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_HERMES stage=(CLASSIFIER|CHAT|THREAD_ROOT|THREAD_PLAN) code=(DISABLED|GENERAL|UNKNOWN|OTHER_INTENT|OK|CLARIFY|UNAVAILABLE|TIMEOUT|POLICY_MISSING|RESPONSE_INVALID|FAILED)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_CONTEXT stage=(PUBLIC_ROOT|DIRECT|DIRECT_PLAN|DIRECT_DELIVERY) code=(NO_THREAD|ROOT_UNAVAILABLE|READY|NOT_DELIVERED|PICKED|CONTEXT_UNAVAILABLE|WAIT|CONSUMED|DENIED|INDEPENDENT|COUNT|LIST|STATUSES|KEYS|STATUS|DESCRIPTION|CLARIFY|UNAVAILABLE|DELIVERED|RATE_LIMITED|HTTP_ERROR|TIMEOUT|OTHER|AMBIGUOUS)([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
+      } else if (match($0, /DEV_MM_DELIVERY stage=(DIRECT|DM|THREAD) httpStatus=[4-5][0-9][0-9]([^[:alnum:]_]|$)/)) {
+        value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
         value = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", value); print value
       } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
@@ -183,9 +201,19 @@ worker_logs() {
 
 safe_logs() {
   mask_sensitive_lines | awk '
+    function timeprefix() {
+      if (match($0, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z/)) return substr($0, RSTART, RLENGTH) " "
+      return ""
+    }
     {
       if ($0 == "[REDACTED sensitive line]") {
         print
+      } else if (match($0, /DEV_MM_THREAD_ATTEMPT attempt=[12] outcome=(MODEL_ERROR|SOURCE_MATCH|SOURCE_MISMATCH|ACCEPTED)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_ATTEMPT attempt=[12] outcome=INVALID reason=(NOT_OBJECT|EXTRA_FIELD|ACTION_INVALID|CHAT_FIELDS|ANSWER_INVALID|ANSWER_UNEXPECTED|TASK_KEY_INVALID|TASK_KEY_NOT_IN_CONTEXT|CLASSIFICATION_INVALID|RESPONSE_INVALID|OTHER)([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CLASSIFICATION attempt=[12] shape=NOT_OBJECT([^[:alnum:]_]|$)/) || match($0, /DEV_MM_THREAD_CLASSIFICATION attempt=[12] shape=OBJECT intent=(ASSIGNED_PERSON|ASSIGNED_LOGIN|ASSIGNED_SELF|LIST_TASKS|SEARCH_TASKS|MINE|STATUS|TASK_DETAILS|ASSIGNEE|GENERAL|UNKNOWN|OTHER) fields=[0-9]+ extra=[01] operation=(COUNT|LIST|STATUSES|MISSING|OTHER) name=(MISSING|TYPE|LENGTH|VALID|INVALID) login=(MISSING|TYPE|VALID|INVALID) scope=(MISSING|VALID|INVALID) statuses=(MISSING|ARRAY|TYPE)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
+      } else if (match($0, /DEV_MM_THREAD_FORMAT source=(PLAN|MODEL) reason=(NOT_OBJECT|EXTRA_FIELD|ACTION_INVALID|CHAT_FIELDS|ANSWER_INVALID|ANSWER_UNEXPECTED|TASK_KEY_INVALID|TASK_KEY_NOT_IN_CONTEXT|CLASSIFICATION_INVALID|RESPONSE_INVALID|OTHER)([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
+      } else if (match($0, /DEV_MM_HERMES_MODEL stage=(CLASSIFIER|THREAD|DIRECT|AGENT) code=(MODEL_UNAVAILABLE|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_FORMAT_ERROR|MODEL_NETWORK_ERROR|MODEL_POLICY_DENIED|MODEL_UNKNOWN|CHAT_DISABLED) httpStatus=(0|[4-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
+        line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print timeprefix() line
       } else if (match($0, /DEV_MM_POLL_LOOP state=(STARTED|DISABLED|STOPPED) code=(OK|FLAG_DISABLED|SCOPE_DENIED|POLICY_MISSING|MAPPING_MISSING|ANCHOR_MISSING|STARTUP_FAILED)([^[:alnum:]_]|$)/)) {
         line = substr($0, RSTART, RLENGTH); sub(/[^[:alnum:]_]$/, "", line); print line
       } else if (match($0, /DEV_MM_POLL state=(PICKED|DELIVERED|SKIPPED|FAILED|STOPPED) code=(OK|INPUT_UNAVAILABLE|ANCHOR_MISSING|RATE_LIMITED|HTTP_ERROR|TIMEOUT|NETWORK_ERROR|AUTH_DENIED|LEASE_LOST|RESPONSE_INVALID|OTHER) httpStatus=(0|[1-5][0-9][0-9])([^[:alnum:]_]|$)/)) {
@@ -266,9 +294,9 @@ for pod in $pods; do
   esac
   for container in $containers; do
     echo "--- $pod / $container: current ---"
-    oc -n "$namespace" logs "$pod" -c "$container" --tail=200 2>&1 | safe_logs || true
+    oc -n "$namespace" logs "$pod" -c "$container" --tail=200 --timestamps=true 2>&1 | safe_logs || true
     echo "--- $pod / $container: previous ---"
-    oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 2>&1 | safe_logs || true
+    oc -n "$namespace" logs "$pod" -c "$container" --previous --tail=200 --timestamps=true 2>&1 | safe_logs || true
   done
   for container in $containers; do
     for log_kind in current previous; do
@@ -283,10 +311,279 @@ for pod in $pods; do
   done
 done
 
+if [ "${DIAG_HERMES_MODEL_PROBE:-false}" = true ]; then
+  echo '=== Hermes model probe (synthetic input only) ==='
+  if [ -z "$hermes_pod" ]; then
+    echo 'DEV_HERMES_MODEL_PROBE state=POD_NOT_FOUND'
+  elif probe_output=$(oc -n "$namespace" exec "$hermes_pod" -c hermes -- node --import tsx --input-type=module -e '
+const { loadHermesServiceConfig } = await import("file:///workspace/packages/runtime-composition/src/hermes/service-config.ts");
+const { modelFailure } = await import("file:///workspace/packages/runtime-composition/src/hermes/failure.ts");
+try {
+  const { jsonModel, devMmAgentModel, modelTimeoutMs, devMmClassifierEnabled } = loadHermesServiceConfig();
+  if (!jsonModel || !devMmClassifierEnabled) {
+    console.log("DEV_HERMES_MODEL_PROBE state=DISABLED");
+  } else {
+    const instruction = "Read the current user question and any earlier turns. Return one JSON object with answer set to just the name that the user gave for themselves. Do not use a name absent from the input.";
+    const rootMessage = "Привет, я Саша";
+    const message = "Как меня зовут?";
+    const cases = [
+      ["SINGLE", { message: `${rootMessage}. ${message}` }],
+      ["STRUCTURED", { rootMessage, message, dialogue: [{ role: "USER", message: rootMessage }, { role: "BOT", message: "Привет" }] }],
+      ["TRANSCRIPT", { message: `История:\nПользователь: ${rootMessage}\nБот: Привет\n\nТекущий вопрос пользователя: ${message}` }],
+    ];
+    for (const [label, input] of cases) {
+      const signal = AbortSignal.timeout(modelTimeoutMs);
+      try {
+        const result = await jsonModel(instruction, input, signal);
+        const state = typeof result?.answer === "string" && /^Саша[.!]?$/iu.test(result.answer.trim()) ? "OK" : "WRONG_ANSWER";
+        console.log(`DEV_HERMES_MODEL_PROBE case=${label} state=${state} httpStatus=0`);
+      } catch (error) {
+        const failure = modelFailure(error, signal.aborted);
+        console.log(`DEV_HERMES_MODEL_PROBE case=${label} state=${failure.reasonCode} httpStatus=${failure.httpStatus ?? 0}`);
+      }
+    }
+    if (devMmAgentModel) {
+      const { probeDevMmAgentModel } = await import("file:///workspace/packages/runtime-composition/src/hermes/dev-mm-agent-probe.ts");
+      for (const result of await probeDevMmAgentModel(devMmAgentModel, modelTimeoutMs))
+        console.log(`DEV_HERMES_AGENT_PROBE case=${result.case} state=${result.state} httpStatus=${result.httpStatus}`);
+    } else console.log("DEV_HERMES_AGENT_PROBE state=DISABLED");
+  }
+} catch {
+  console.log("DEV_HERMES_MODEL_PROBE state=CONFIG_UNAVAILABLE");
+}
+' 2>/dev/null); then
+    printf '%s\n' "$probe_output" | awk '
+      /^DEV_HERMES_MODEL_PROBE state=(DISABLED|CONFIG_UNAVAILABLE)$/ ||
+      /^DEV_HERMES_AGENT_PROBE state=DISABLED$/ ||
+      /^DEV_HERMES_AGENT_PROBE case=(CHAT|TOOL_CALL|TOOL_RESULT) state=(OK|WRONG_ANSWER|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_NETWORK_ERROR|MODEL_FORMAT_ERROR|MODEL_POLICY_DENIED|MODEL_UNAVAILABLE|SERVICE_UNAVAILABLE) httpStatus=(0|[45][0-9][0-9])$/ ||
+      /^DEV_HERMES_MODEL_PROBE case=(SINGLE|STRUCTURED|TRANSCRIPT) state=(OK|WRONG_ANSWER|MODEL_TIMEOUT|MODEL_HTTP_ERROR|MODEL_NETWORK_ERROR|MODEL_FORMAT_ERROR|MODEL_POLICY_DENIED|MODEL_UNAVAILABLE|SERVICE_UNAVAILABLE) httpStatus=(0|[45][0-9][0-9])$/ { print; found=1 }
+      END { if (!found) print "DEV_HERMES_MODEL_PROBE state=RESULT_UNAVAILABLE" }
+    '
+  else
+    echo 'DEV_HERMES_MODEL_PROBE state=EXEC_UNAVAILABLE'
+  fi
+else
+  echo 'DEV_HERMES_MODEL_PROBE state=SKIPPED_FLAG'
+fi
+
+echo '=== Model router diagnostics (last 60m, aggregate only) ==='
+router_pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -E '^pod/litellm-router-[a-z0-9-]+$' | sed 's|^pod/||' || true)
+if [ -z "$router_pods" ]; then
+  echo 'DEV_LLM_ROUTER_LOGS state=POD_NOT_FOUND'
+fi
+for pod in $router_pods; do
+  containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  if [ -z "$containers" ]; then
+    echo 'DEV_LLM_ROUTER_LOGS state=CONTAINERS_UNAVAILABLE'
+    continue
+  fi
+  for container in $containers; do
+    if router_logs=$(oc -n "$namespace" logs "$pod" -c "$container" --since=60m --tail=2000 2>/dev/null); then
+      printf '%s\n' "$router_logs" | awk '
+        NF {
+          line = tolower($0)
+          lines++
+          if (line ~ /(^|[^0-9])500([^0-9]|$)|internalservererror|internal_server_error/) counts["HTTP_500_OR_INTERNAL"]++
+          if (line ~ /context.{0,25}(length|window|limit)|maximum context|too many tokens/) counts["CONTEXT_LIMIT"]++
+          if (line ~ /invalid.{0,20}(parameter|argument|request)|badrequesterror|bad_request|unsupported.{0,20}(parameter|field|format)|response_format/) counts["REQUEST_OR_FORMAT"]++
+          if (line ~ /ratelimit|rate.limit|too many requests|resource.exhausted/) counts["RATE_LIMIT"]++
+          if (line ~ /timeout|timed out|deadline.exceeded/) counts["TIMEOUT"]++
+          if (line ~ /authenticationerror|permissiondeniederror|unauthorized|forbidden/) counts["AUTH_OR_PERMISSION"]++
+          if (line ~ /model.{0,20}(not found|unknown|invalid)|notfounderror|no deployment/) counts["MODEL_OR_ROUTE"]++
+          if (line ~ /connectionerror|connection error|connecterror|connection refused|dns|name resolution/) counts["NETWORK"]++
+          if (line ~ /typeerror|attributeerror|keyerror|valueerror|jsondecodeerror/) counts["APPLICATION_EXCEPTION"]++
+          if (line ~ /traceback|exception|(^|[^a-z])error([^a-z]|$)/) counts["ERROR_OR_EXCEPTION"]++
+        }
+        END {
+          printf "DEV_LLM_ROUTER_LOGS state=OK lines=%d\n", lines
+          for (code in counts) printf "DEV_LLM_ROUTER_ERROR category=%s lines=%d\n", code, counts[code]
+        }
+      '
+    else
+      echo 'DEV_LLM_ROUTER_LOGS state=LOGS_UNAVAILABLE'
+    fi
+  done
+done
+
+echo '=== Mesh sidecar indicators ==='
+mesh_sidecars() {
+  label=$1
+  pod=$2
+  main_container=$3
+  if [ -z "$pod" ] || ! containers=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null) || [ -z "$containers" ]; then
+    printf 'DEV_HERMES_MESH pod=%s sidecar=UNAVAILABLE\n' "$label"
+    return
+  fi
+  sidecar=NOT_SEEN
+  for container in $containers; do
+    case "$container" in
+      istio-proxy|linkerd-proxy) sidecar=KNOWN ;;
+      "$main_container") ;;
+      *) [ "$sidecar" = KNOWN ] || sidecar=OTHER ;;
+    esac
+  done
+  printf 'DEV_HERMES_MESH pod=%s sidecar=%s\n' "$label" "$sidecar"
+}
+mesh_sidecars WORKER "$worker_pod" worker
+mesh_sidecars HERMES "$hermes_pod" hermes
+
 echo '=== Exec permissions ==='
 if [ "$(oc -n "$namespace" auth can-i create pods/exec 2>/dev/null || true)" != yes ]; then
   echo 'Нет подтверждённого права create pods/exec у service account; exec пропущен.'
+  echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE'
+  echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE'
   exit 0
+fi
+
+echo '=== Worker to Hermes ==='
+if [ -n "$worker_pod" ]; then
+  hermes_probe=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const dns = require("node:dns");
+const net = require("node:net");
+let finished = false;
+const timer = setTimeout(() => done("DEV_WORKER_HERMES dns=TIMEOUT tcp=NOT_CHECKED"), 5000);
+function done(result) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  console.log(result);
+  process.exit(0);
+}
+dns.lookup("hermes", (error, address) => {
+  if (error || !address) return done("DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED");
+  clearTimeout(timer);
+  const socket = net.createConnection({ host: address, port: 3020 });
+  socket.setTimeout(5000);
+  socket.once("connect", () => { socket.destroy(); done("DEV_WORKER_HERMES dns=OK tcp=OK"); });
+  socket.once("timeout", () => { socket.destroy(); done("DEV_WORKER_HERMES dns=OK tcp=TIMEOUT"); });
+  socket.once("error", () => done("DEV_WORKER_HERMES dns=OK tcp=FAILED"));
+});
+' 2>/dev/null || true)
+  case "$hermes_probe" in
+    'DEV_WORKER_HERMES dns=OK tcp=OK'|'DEV_WORKER_HERMES dns=OK tcp=FAILED'|'DEV_WORKER_HERMES dns=OK tcp=TIMEOUT'|'DEV_WORKER_HERMES dns=FAILED tcp=NOT_CHECKED'|'DEV_WORKER_HERMES dns=TIMEOUT tcp=NOT_CHECKED')
+      printf '%s\n' "$hermes_probe" ;;
+    *) echo 'DEV_WORKER_HERMES state=EXEC_UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKER_HERMES state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker Hermes DNS addresses ==='
+if [ -n "$worker_pod" ]; then
+  hermes_addresses=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const dns = require("node:dns");
+const net = require("node:net");
+const timer = setTimeout(() => { console.log("DEV_WORKER_HERMES_ADDRESSES state=TIMEOUT"); process.exit(0); }, 5000);
+dns.lookup("hermes", { all: true, verbatim: true }, (error, answers) => {
+  clearTimeout(timer);
+  if (error || !answers || !answers.length || answers.length > 16) return console.log("DEV_WORKER_HERMES_ADDRESSES state=FAILED");
+  if (answers.some(({ address }) => net.isIP(address) !== 4)) return console.log("DEV_WORKER_HERMES_ADDRESSES state=IPV6_PRESENT");
+  console.log(`DEV_WORKER_HERMES_ADDRESSES ipv4=${[...new Set(answers.map(({ address }) => address))].join(",")}`);
+});
+' 2>/dev/null || true)
+  printf '%s\n' "$hermes_addresses" | awk '
+    /^DEV_WORKER_HERMES_ADDRESSES state=(FAILED|TIMEOUT|IPV6_PRESENT)$/ { print; valid=1; next }
+    /^DEV_WORKER_HERMES_ADDRESSES ipv4=[0-9.,]+$/ {
+      count=split(substr($0, 34), addresses, ","); ok=(count >= 1 && count <= 16)
+      for (i=1; i<=count; i++) {
+        if (split(addresses[i], octets, ".") != 4) ok=0
+        for (j=1; j<=4; j++) if (octets[j] !~ /^[0-9]+$/ || length(octets[j]) > 3 || octets[j]+0 > 255) ok=0
+      }
+      if (ok) { result=$0; valid=1 }
+      next
+    }
+    { invalid=1 }
+    END { if (invalid || !valid || NR != 1) print "DEV_WORKER_HERMES_ADDRESSES state=EXEC_UNAVAILABLE"; else if (result) print result }
+  '
+else
+  echo 'DEV_WORKER_HERMES_ADDRESSES state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker to Hermes TLS ==='
+if [ -n "$worker_pod" ]; then
+  tls_probe=$(oc -n "$namespace" exec "$worker_pod" -c worker -- node -e '
+const tls = require("node:tls");
+let finished = false;
+let socket;
+const timer = setTimeout(() => done("TIMEOUT"), 5000);
+function done(state) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  if (socket) socket.destroy();
+  console.log(`DEV_WORKER_HERMES_TLS state=${state}`);
+}
+try {
+  socket = tls.connect({ host: "hermes", port: 3020, servername: "hermes", rejectUnauthorized: true });
+  socket.once("secureConnect", () => done(socket.authorized ? "OK" : "FAILED"));
+  socket.once("error", () => done("FAILED"));
+} catch { done("FAILED"); }
+' 2>/dev/null || true)
+  case "$tls_probe" in
+    'DEV_WORKER_HERMES_TLS state=OK'|'DEV_WORKER_HERMES_TLS state=FAILED'|'DEV_WORKER_HERMES_TLS state=TIMEOUT')
+      printf '%s\n' "$tls_probe" ;;
+    *) echo 'DEV_WORKER_HERMES_TLS state=EXEC_UNAVAILABLE' ;;
+  esac
+else
+  echo 'DEV_WORKER_HERMES_TLS state=WORKER_UNAVAILABLE'
+fi
+
+echo '=== Worker Hermes Vault capability ==='
+if [ "${AWP_DIAG_HERMES_VAULT:-}" != true ]; then
+  echo 'DEV_WORKER_HERMES_VAULT state=DISABLED'
+elif [ -z "$worker_pod" ]; then
+  echo 'DEV_WORKER_HERMES_VAULT state=WORKER_UNAVAILABLE'
+else
+  worker_vault_config=$(oc -n "$namespace" get pod "$worker_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent-init")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  if [ -z "$worker_vault_config" ]; then
+    worker_vault_config=$(oc -n "$namespace" get pod "$worker_pod" -o 'jsonpath={.spec.initContainers[?(@.name=="vault-agent")].env[?(@.name=="VAULT_CONFIG")].value}' 2>/dev/null || true)
+  fi
+  vault_probe=$(printf '%s' "$worker_vault_config" | oc -n "$namespace" exec -i "$worker_pod" -c worker -- node -e '
+const fs = require("node:fs/promises");
+async function main() {
+  if (process.env.AWP_ENVIRONMENT !== "NON_PROD" || process.env.AWP_SUPERADMIN_ENVIRONMENT !== "dev") return "ENV_DENIED";
+  let encoded = "";
+  for await (const chunk of process.stdin) {
+    encoded += chunk;
+    if (encoded.length > 131072) return "CONFIG_UNAVAILABLE";
+  }
+  if (!encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return "CONFIG_UNAVAILABLE";
+  let config;
+  try { config = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); } catch { return "CONFIG_UNAVAILABLE"; }
+  const method = config?.auto_auth?.method;
+  const tokenPath = method?.config?.token_path || "/var/run/secrets/kubernetes.io/serviceaccount/token";
+  const namespace = config?.vault?.namespace;
+  if (method?.type !== "kubernetes" || method?.mount_path?.replace(/\/$/, "") !== "auth/advosd" ||
+      method?.config?.role !== "d-rndml" || config?.vault?.address?.replace(/\/$/, "") !== "https://vault.dev.sberdevices.ru" ||
+      tokenPath !== "/var/run/secrets/kubernetes.io/serviceaccount/token" ||
+      (namespace !== undefined && (typeof namespace !== "string" || !/^[A-Za-z0-9_/-]{0,256}$/.test(namespace)))) return "CONFIG_UNAVAILABLE";
+  const jwt = (await fs.readFile(tokenPath, "utf8")).trim();
+  const headers = { "content-type": "application/json", ...(namespace ? { "x-vault-namespace": namespace } : {}) };
+  const login = await fetch("https://vault.dev.sberdevices.ru/v1/auth/advosd/login", {
+    method: "POST", headers, body: JSON.stringify({ role: "d-rndml", jwt }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  if (!login.ok) { await login.body?.cancel(); return "LOGIN_DENIED"; }
+  const auth = await login.json();
+  const token = auth?.auth?.client_token;
+  if (typeof token !== "string" || !token) return "CHECK_UNAVAILABLE";
+  const response = await fetch("https://vault.dev.sberdevices.ru/v1/sys/capabilities-self", {
+    method: "POST", headers: { ...headers, "x-vault-token": token },
+    body: JSON.stringify({ path: "rndml/data/team-workflow-platform/hermes" }), signal: AbortSignal.timeout(8000), redirect: "error"
+  });
+  if (!response.ok) { await response.body?.cancel(); return "CHECK_UNAVAILABLE"; }
+  const result = await response.json();
+  if (!Array.isArray(result?.capabilities) || !result.capabilities.every((item) => typeof item === "string")) return "CHECK_UNAVAILABLE";
+  return result.capabilities.includes("read") || result.capabilities.includes("root") ? "ALLOWED" : "DENIED";
+}
+main().then((state) => console.log(`DEV_WORKER_HERMES_VAULT state=${state}`), () => console.log("DEV_WORKER_HERMES_VAULT state=CHECK_UNAVAILABLE"));
+' 2>/dev/null || true)
+  case "$vault_probe" in
+    'DEV_WORKER_HERMES_VAULT state=ALLOWED'|'DEV_WORKER_HERMES_VAULT state=DENIED'|'DEV_WORKER_HERMES_VAULT state=LOGIN_DENIED'|'DEV_WORKER_HERMES_VAULT state=CONFIG_UNAVAILABLE'|'DEV_WORKER_HERMES_VAULT state=ENV_DENIED'|'DEV_WORKER_HERMES_VAULT state=CHECK_UNAVAILABLE')
+      printf '%s\n' "$vault_probe" ;;
+    *) echo 'DEV_WORKER_HERMES_VAULT state=EXEC_UNAVAILABLE' ;;
+  esac
 fi
 
 echo '=== Workspace schema ==='

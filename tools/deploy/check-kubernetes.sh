@@ -15,6 +15,19 @@ helm lint "$check_dir/chart" -f envs/dev/hermes.yaml \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum"
 helm template hermes "$check_dir/chart" -f envs/dev/hermes.yaml \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum" > "$check_dir/hermes.yaml"
+helm template hermes "$check_dir/chart" -f envs/dev/hermes.yaml -f envs/dev/hermes-mm-classifier.yaml \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum" > "$check_dir/hermes-classifier.yaml"
+grep -E 'AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: *["\047]?true' "$check_dir/hermes-classifier.yaml" >/dev/null
+grep -E 'AWP_ENVIRONMENT: *["\047]?NON_PROD' "$check_dir/hermes-classifier.yaml" >/dev/null
+grep -E 'AWP_SUPERADMIN_ENVIRONMENT: *["\047]?dev' "$check_dir/hermes-classifier.yaml" >/dev/null
+helm template hermes "$check_dir/chart" -f envs/dev/hermes.yaml -f envs/dev/hermes-mm-classifier.yaml \
+  --set-string "configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED=true" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/hermes-config-checksum=$checksum" > "$check_dir/hermes-chat.yaml"
+grep -E 'AWP_DEV_HERMES_MM_CHAT_ENABLED: *["\047]?true' "$check_dir/hermes-chat.yaml" >/dev/null
+if grep -F 'AWP_DEV_HERMES_MM_CHAT_ENABLED' "$check_dir/hermes.yaml" >/dev/null; then
+  echo 'Hermes chat must be disabled by default' >&2
+  exit 1
+fi
 awk -v checksum="$checksum" '
   function reset() { deployment=0; in_template=0; in_metadata=0; in_annotations=0; found_checksum=0; found_vault=0; found_hermes_token=0; found_model_token=0; found_mount=0; found_configmap=0; found_readonly=0 }
   function finish() { if (deployment && found_checksum && found_vault && found_hermes_token && found_model_token && found_mount && found_configmap && found_readonly) found=1 }
@@ -122,6 +135,48 @@ for flags in true:false false:true false:false; do
     exit 1
   fi
 done
+for classifier_enabled in true false; do
+  helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
+    --show-only templates/qa-api-dev-runtime-bootstrap.yaml \
+    --set-string "runtimeImageDigest=$digest" \
+    --set-string "configMap.config.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED=$classifier_enabled" > "$check_dir/qa-api-bootstrap-classifier.yaml"
+  if [ "$classifier_enabled" = true ]; then
+    grep -A 1 -F -- '- name: AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED' "$check_dir/qa-api-bootstrap-classifier.yaml" | grep -F 'value: "true"' >/dev/null
+  elif grep -F -- '- name: AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED' "$check_dir/qa-api-bootstrap-classifier.yaml" >/dev/null; then
+    echo 'Hermes classifier flag must be omitted when disabled' >&2
+    exit 1
+  fi
+done
+for chat_enabled in true false; do
+  helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
+    --show-only templates/qa-api-dev-runtime-bootstrap.yaml \
+    --set-string "runtimeImageDigest=$digest" \
+    --set-string "configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED=$chat_enabled" > "$check_dir/qa-api-bootstrap-chat.yaml"
+  if [ "$chat_enabled" = true ]; then
+    grep -A 1 -F -- '- name: AWP_DEV_HERMES_MM_CHAT_ENABLED' "$check_dir/qa-api-bootstrap-chat.yaml" | grep -F 'value: "true"' >/dev/null
+  elif grep -F -- '- name: AWP_DEV_HERMES_MM_CHAT_ENABLED' "$check_dir/qa-api-bootstrap-chat.yaml" >/dev/null; then
+    echo 'Hermes chat flag must be omitted when disabled' >&2
+    exit 1
+  fi
+done
+for flag in AWP_DEV_HERMES_MM_AGENT_ENABLED AWP_DEV_MM_JIRA_CREATE_ENABLED; do
+  if grep -F -- "- name: $flag" "$check_dir/qa-api.yaml" >/dev/null; then
+    echo "$flag must be omitted from bootstrap by default" >&2
+    exit 1
+  fi
+  for enabled in true false; do
+    helm template qa-api "$check_dir/chart" -f envs/dev/qa-api.yaml \
+      --show-only templates/qa-api-dev-runtime-bootstrap.yaml \
+      --set-string "runtimeImageDigest=$digest" \
+      --set-string "configMap.config.$flag=$enabled" > "$check_dir/qa-api-bootstrap-create-flags.yaml"
+    if [ "$enabled" = true ]; then
+      grep -A 1 -F -- "- name: $flag" "$check_dir/qa-api-bootstrap-create-flags.yaml" | grep -F 'value: "true"' >/dev/null
+    elif grep -F -- "- name: $flag" "$check_dir/qa-api-bootstrap-create-flags.yaml" >/dev/null; then
+      echo "$flag must be omitted from bootstrap when disabled" >&2
+      exit 1
+    fi
+  done
+done
 grep -F 'name: AWP_WORKSPACE_CONFIG_PATH' "$check_dir/qa-api.yaml" >/dev/null
 grep -F 'AWP_DEV_BOOTSTRAP_SSO_CIDRS' "$check_dir/qa-api.yaml" >/dev/null
 grep -F "AWP_RUNTIME_IMAGE_DIGEST: \"$digest\"" "$check_dir/qa-api.yaml" >/dev/null
@@ -135,6 +190,30 @@ helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker.yaml"
 check_pod_annotations "$check_dir/worker.yaml"
+helm template worker "$check_dir/chart" -f envs/dev/worker.yaml -f envs/dev/worker-hermes-classifier.yaml \
+  --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-hermes.yaml"
+grep -E 'AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: *["\047]?true' "$check_dir/worker-hermes.yaml" >/dev/null
+grep -E 'AWP_HERMES_TOKEN_PATH: *["\047]?/vault/secrets/hermes_token' "$check_dir/worker-hermes.yaml" >/dev/null
+grep -F 'vault.hashicorp.com/agent-inject-template-hermes_token:' "$check_dir/worker-hermes.yaml" >/dev/null
+helm template worker "$check_dir/chart" -f envs/dev/worker.yaml -f envs/dev/worker-hermes-classifier.yaml \
+  --set-string "configMap.config.AWP_DEV_HERMES_MM_CHAT_ENABLED=true" \
+  --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-chat.yaml"
+grep -E 'AWP_DEV_HERMES_MM_CHAT_ENABLED: *["\047]?true' "$check_dir/worker-chat.yaml" >/dev/null
+helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
+  --set-string "configMap.config.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED=true" \
+  --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
+  --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-jira-refresh.yaml"
+grep -E 'AWP_DEV_JIRA_STATUS_REFRESH_ENABLED: *["\047]?true' "$check_dir/worker-jira-refresh.yaml" >/dev/null
+if grep -F 'AWP_DEV_JIRA_STATUS_REFRESH_ENABLED' "$check_dir/worker.yaml" >/dev/null; then
+  echo 'Jira status refresh must be disabled by default' >&2
+  exit 1
+fi
+if grep -F 'AWP_DEV_HERMES_MM_CHAT_ENABLED' "$check_dir/worker.yaml" >/dev/null; then
+  echo 'worker chat must be disabled by default' >&2
+  exit 1
+fi
 grep -F "AWP_RUNTIME_IMAGE_DIGEST: \"$digest\"" "$check_dir/worker.yaml" >/dev/null
 if grep -F 'runtime_image_digest' "$check_dir/worker.yaml" >/dev/null; then
   echo "worker still reads the image digest from Vault" >&2

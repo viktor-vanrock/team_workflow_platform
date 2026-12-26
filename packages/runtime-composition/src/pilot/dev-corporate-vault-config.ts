@@ -3,10 +3,11 @@ import type { DataSource } from "typeorm";
 import { assertExactRevisionRef, type ExactRevisionRef, pilotContentHash } from "@awp/platform-core";
 
 import { devMattermostEnabled, devMattermostEndpoint } from "../mattermost/dev-mattermost-policy.ts";
-import type { DeploymentPolicy } from "./deployment-config.ts";
+import { type DeploymentPolicy,devMmCreateBindingsAllowed } from "./deployment-config.ts";
 import { devGitLabEnabled, devGitLabEndpoint } from "./dev-gitlab-network.ts";
 import { mapDevGitLabReadOperations } from "./dev-gitlab-read-profile.ts";
 import { devBootstrapJiraEndpoint } from "./dev-jira-network.ts";
+import { loadDevMmJiraCreateRefs } from "./dev-mm-jira-create-refs.ts";
 import { loadDevQaJiraRefs } from "./dev-qa-jira-refs.ts";
 import { PublishedDeploymentReferences } from "./published-deployment-references.ts";
 
@@ -56,7 +57,8 @@ export async function generateDevCorporateVaultConfig(
     mode: "CORPORATE",
     endpoint: "https://tasks.sberdevices.ru",
     expiresAt: network[0]!.semantic_body.validUntil,
-    routes: devBootstrapJiraEndpoint().routes.flatMap((route) =>
+    routes: devBootstrapJiraEndpoint().routes.filter((route) =>
+      route.path !== "/rest/api/2/issue/createmeta").flatMap((route) =>
       route.methods.map((method) => ({
         method,
         path: route.path,
@@ -65,13 +67,13 @@ export async function generateDevCorporateVaultConfig(
       })),
     ),
   };
-  const credentials = (["CONNECTOR_READ", "CONNECTOR_WRITE"] as const).map((purpose) => {
+  const credentialsFor = (profileRef: ExactRevisionRef, prefix: string) => (["CONNECTOR_READ", "CONNECTOR_WRITE"] as const).map((purpose) => {
     const use = {
       workspaceId,
       projectId,
       servicePrincipalId,
       purpose,
-      profileRef: refs.profileRef,
+      profileRef,
       connectionRef: refs.connectionRef,
       policyRef: deployment.secretResolverPolicyRef,
     };
@@ -87,7 +89,7 @@ export async function generateDevCorporateVaultConfig(
     };
     const mapping = {
       ref: {
-        id: `dev-jira-vault-${purpose.toLowerCase()}`,
+        id: `${prefix}-${purpose.toLowerCase()}`,
         version: 1,
         contentHash: pilotContentHash(body),
       },
@@ -98,6 +100,21 @@ export async function generateDevCorporateVaultConfig(
       approvedMappingHash: pilotContentHash(mapping),
     };
   });
+  const credentials = credentialsFor(refs.profileRef, "dev-jira-vault");
+  let mmJiraConnector;
+  if (devMmCreateBindingsAllowed(deployment, env)) {
+    const createRefs = await loadDevMmJiraCreateRefs({ source, deployment, env, component,
+      qaConnectionRef: refs.connectionRef });
+    mmJiraConnector = {
+      grant: {
+        binding: { ...binding, ref: createRefs.bindingRef, profileRef: createRefs.profileRef },
+        integrationBindingRef: createRefs.bindingRef,
+        serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-jira-connector", serviceKey: "dev-jira-connector" },
+        permissions: { CONNECTOR_READ: "integration.validate", CONNECTOR_WRITE: "work-item.create" },
+      },
+      credentials: credentialsFor(createRefs.profileRef, "dev-mm-jira-create-vault"),
+    };
+  }
   const mattermostPin = deployment.connectorBindings.find((entry) => entry.provider === "mattermost");
   let mattermostConnector;
   if (mattermostPin) {
@@ -245,6 +262,7 @@ export async function generateDevCorporateVaultConfig(
         },
         credentials,
       },
+      ...(mmJiraConnector ? [mmJiraConnector] : []),
       ...(mattermostConnector ? [mattermostConnector] : []),
       ...(gitlabConnector ? [gitlabConnector] : []),
     ],

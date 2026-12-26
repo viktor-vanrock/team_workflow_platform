@@ -15,6 +15,12 @@ export const devJiraConfigurationIds = Object.freeze({
   profile: "0f8d6676-95bd-4fc2-bda8-bf6d9f149103",
 });
 
+export const devMmJiraCreateConfigurationIds = Object.freeze({
+  mapping: "0f8d6676-95bd-4fc2-bda8-bf6d9f149105",
+  profile: "0f8d6676-95bd-4fc2-bda8-bf6d9f149106",
+  binding: "0f8d6676-95bd-4fc2-bda8-bf6d9f149107",
+});
+
 const connectorRef = { key: "jira.operational-authority", version: "1.0.0" };
 const schema = (id: string) => ({ id, version: id.endsWith(":v2") ? 2 : 1, digest: designContractRegistry.digest(id) });
 const secretRef = "secretref://dev/jira";
@@ -74,6 +80,25 @@ export function devJiraMapping(): MappingContent {
     },
     "qa.demo",
   );
+}
+
+export function devMmJiraCreateMapping(): MappingContent {
+  const mapping = devJiraMapping();
+  const value = mapping.mapping.value as Record<string, unknown>;
+  const fixedFields = value.requestCreateFixedFields as Record<string, unknown>;
+  const allowlist = value.outputFieldAllowlist as string[];
+  return {
+    ...mapping,
+    key: "dev-mm-jira-create-mapping",
+    mapping: {
+      ...mapping.mapping,
+      value: {
+        ...value,
+        outputFieldAllowlist: [...new Set([...allowlist, "priority", "assignee"])],
+        requestCreateFixedFields: { ...fixedFields, labels: ["awp"] },
+      } as MappingContent["mapping"]["value"],
+    },
+  };
 }
 
 export type DevJiraPublishedRef = Readonly<{
@@ -176,4 +201,8 @@ export function devJiraProfile(refs: DevJiraProfileReferences): ProfileContent {
     },
     refs.mapping,
   );
+}
+
+export function devMmJiraCreateProfile(refs: DevJiraProfileReferences): ProfileContent {
+  return { ...devJiraProfile(refs), key: "dev-mm-jira-create-profile" };
 }

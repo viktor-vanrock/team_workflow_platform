@@ -464,12 +464,13 @@ describe("corporate Jira worker steps", () => {
       expect.any(Date),
       20,
       ["operational-work-item"],
-      { workspaceId: "workspace", projectIds: ["project"], operations: ["request.create"] },
+      { workspaceId: "workspace", projectIds: ["project"], operations: ["request.create"], mattermostCreateSource: "EXCLUDE" },
     );
     expect(recover).toHaveBeenCalledWith(expect.any(Date), 50, {
       workspaceId: "workspace",
       projectIds: ["project"],
       operations: ["request.create"],
+      mattermostCreateSource: "EXCLUDE",
     });
   });
 });
