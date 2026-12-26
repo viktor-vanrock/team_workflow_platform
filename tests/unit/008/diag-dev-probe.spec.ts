@@ -5,6 +5,40 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
+it("classifies model error bodies without returning their contents", () => {
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { classifyModelResponse } from "./tools/deploy/diag-hermes-model.mjs";
+    for (const text of [
+      "No deployments available for secret-token",
+      "upstream connection refused private-question",
+      "rate limit exceeded",
+      "an unknown failure with private-answer",
+    ]) console.log(classifyModelResponse(text));
+  `], { encoding: "utf8" });
+  expect(output.trim().split("\n")).toEqual(["NO_DEPLOYMENT", "NETWORK,UPSTREAM", "RATE_LIMIT", "UNCLASSIFIED"]);
+  expect(output).not.toMatch(/secret-token|private-question|private-answer/u);
+});
+
+it("probes three synthetic model request shapes and only returns safe results", () => {
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { runModelHttpProbes } from "./tools/deploy/diag-hermes-model.mjs";
+    const requests = [];
+    const transport = { fetch: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      if (requests.length === 3) throw { category: "NETWORK", secret: "private-token" };
+      return new Response("no healthy upstream private-answer", { status: 503 });
+    } };
+    const results = await runModelHttpProbes({ transport, config: { endpoint: "https://example.test", model: "test" }, token: "private-token", timeoutMs: 1000 });
+    console.log(results.join("\\n"));
+    console.log(JSON.stringify(requests.map(request => [!!request.response_format, !!request.tools])));
+  `], { encoding: "utf8" });
+  expect(output).toContain("case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
+  expect(output).toContain("case=JSON httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
+  expect(output).toContain("case=TOOLS httpStatus=0 category=NETWORK");
+  expect(output).toContain("[[false,false],[true,false],[false,true]]");
+  expect(output).not.toMatch(/private-token|private-answer/u);
+});
+
 it("reports a disabled synthetic Hermes model probe and only emits safe codes", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-hermes-model-"));
   try {
@@ -12,6 +46,10 @@ it("reports a disabled synthetic Hermes model probe and only emits safe codes", 
 case "$*" in
   *"get pods -o name"*) echo pod/hermes-demo ;;
   *"get pod hermes-demo"*status.phase*) echo Running ;;
+  *"exec -i hermes-demo -c hermes -- node --import tsx"*)
+    echo 'DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM'
+    echo 'DEV_HERMES_HTTP_PROBE case=JSON httpStatus=503 category=private-token'
+    ;;
   *"exec hermes-demo -c hermes -- node --import tsx"*)
     echo 'DEV_HERMES_MODEL_PROBE case=SINGLE state=OK httpStatus=0'
     echo 'DEV_HERMES_MODEL_PROBE case=STRUCTURED state=MODEL_HTTP_ERROR httpStatus=500'
@@ -36,6 +74,8 @@ esac
     expect(output).toContain("DEV_HERMES_MODEL_PROBE case=TRANSCRIPT state=WRONG_ANSWER httpStatus=0");
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_CALL state=OK httpStatus=0");
     expect(output).toContain("DEV_HERMES_AGENT_PROBE case=TOOL_RESULT state=WRONG_ANSWER httpStatus=0");
+    expect(output).toContain("DEV_HERMES_HTTP_PROBE case=PLAIN httpStatus=503 category=NO_DEPLOYMENT,UPSTREAM");
+    expect(output).not.toContain("private-token");
     expect(output).not.toContain("DEV_HERMES_AGENT_PROBE case=CHAT");
     expect(output).not.toContain("arbitrary-");
   } finally {
@@ -50,17 +90,21 @@ it("summarizes router errors without exposing log content", () => {
 case "$*" in
   *"get pods -o name"*) echo pod/litellm-router-demo ;;
   *"get pod litellm-router-demo -o jsonpath={.spec.containers"*) echo litellm-router ;;
-  *"logs litellm-router-demo"*) echo '500 InternalServerError private-question secret=private-token'; echo 'TypeError unsupported parameter private-answer'; echo 'connection refused' ;;
+  *"logs litellm-router-demo"*) echo '500 InternalServerError private-question secret=private-token'; echo 'TypeError unsupported parameter private-answer'; echo 'connection refused'; echo '503 no healthy upstream'; echo '502 bad gateway'; echo '504 gateway timeout' ;;
 esac
 `, { mode: 0o755 });
     const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
       encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
-    expect(output).toContain("DEV_LLM_ROUTER_LOGS state=OK lines=3");
+    expect(output).toContain("DEV_LLM_ROUTER_LOGS state=OK lines=6");
     expect(output).toContain("DEV_LLM_ROUTER_ERROR category=HTTP_500_OR_INTERNAL lines=1");
     expect(output).toContain("DEV_LLM_ROUTER_ERROR category=REQUEST_OR_FORMAT lines=1");
     expect(output).toContain("DEV_LLM_ROUTER_ERROR category=APPLICATION_EXCEPTION lines=1");
     expect(output).toContain("DEV_LLM_ROUTER_ERROR category=NETWORK lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=HTTP_503 lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=HTTP_502 lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=HTTP_504 lines=1");
+    expect(output).toContain("DEV_LLM_ROUTER_ERROR category=NO_DEPLOYMENT lines=1");
     expect(output).not.toContain("private-question");
     expect(output).not.toContain("private-token");
     expect(output).not.toContain("private-answer");

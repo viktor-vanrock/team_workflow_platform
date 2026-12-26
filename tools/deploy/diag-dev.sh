@@ -362,6 +362,18 @@ try {
   else
     echo 'DEV_HERMES_MODEL_PROBE state=EXEC_UNAVAILABLE'
   fi
+  echo '=== Hermes model HTTP diagnostics (synthetic input only) ==='
+  if [ -z "$hermes_pod" ]; then
+    echo 'DEV_HERMES_HTTP_PROBE state=POD_NOT_FOUND'
+  elif http_probe=$(oc -n "$namespace" exec -i "$hermes_pod" -c hermes -- node --import tsx --input-type=module - < tools/deploy/diag-hermes-model.mjs 2>/dev/null); then
+    printf '%s\n' "$http_probe" | awk '
+      /^DEV_HERMES_HTTP_PROBE state=(DISABLED|CONFIG_UNAVAILABLE)$/ ||
+      /^DEV_HERMES_HTTP_PROBE case=(PLAIN|JSON|TOOLS) httpStatus=(0|[2-5][0-9][0-9]) category=(NONE|UNCLASSIFIED|NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT|POLICY|FORMAT|UNKNOWN)(,(NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT))*$/ { print; found=1 }
+      END { if (!found) print "DEV_HERMES_HTTP_PROBE state=RESULT_UNAVAILABLE" }
+    '
+  else
+    echo 'DEV_HERMES_HTTP_PROBE state=EXEC_UNAVAILABLE'
+  fi
 else
   echo 'DEV_HERMES_MODEL_PROBE state=SKIPPED_FLAG'
 fi
@@ -384,6 +396,10 @@ for pod in $router_pods; do
           line = tolower($0)
           lines++
           if (line ~ /(^|[^0-9])500([^0-9]|$)|internalservererror|internal_server_error/) counts["HTTP_500_OR_INTERNAL"]++
+          if (line ~ /(^|[^0-9])502([^0-9]|$)|bad.gateway/) counts["HTTP_502"]++
+          if (line ~ /(^|[^0-9])503([^0-9]|$)|service.unavailable/) counts["HTTP_503"]++
+          if (line ~ /(^|[^0-9])504([^0-9]|$)|gateway.timeout/) counts["HTTP_504"]++
+          if (line ~ /no (available |healthy )?(deployments?|models?|backends?)|no healthy upstream/) counts["NO_DEPLOYMENT"]++
           if (line ~ /context.{0,25}(length|window|limit)|maximum context|too many tokens/) counts["CONTEXT_LIMIT"]++
           if (line ~ /invalid.{0,20}(parameter|argument|request)|badrequesterror|bad_request|unsupported.{0,20}(parameter|field|format)|response_format/) counts["REQUEST_OR_FORMAT"]++
           if (line ~ /ratelimit|rate.limit|too many requests|resource.exhausted/) counts["RATE_LIMIT"]++
