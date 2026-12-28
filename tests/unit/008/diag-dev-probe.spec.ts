@@ -176,6 +176,45 @@ esac
   }
 });
 
+it("summarizes recent router and local sglang logs without printing their contents", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-model-services-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get pods -o name"*) printf '%s\\n' pod/litellm-router-demo pod/sglang-demo ;;
+  *"get pod litellm-router-demo -o jsonpath={.spec.containers"*) echo litellm-router ;;
+  *"get pod sglang-demo -o jsonpath={.spec.containers"*) echo model ;;
+  *"get pod sglang-demo -o jsonpath={.status.phase}"*) echo Running ;;
+  *"logs litellm-router-demo"*) echo 'sglang upstream_error 503 connection refused private-token' ;;
+  *"logs sglang-demo"*) echo 'deepseek CUDA out of memory private-question' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MODEL_LOG_DETAIL source=ROUTER category=CONNECTION_REFUSED lines=1");
+    expect(output).toContain("DEV_MODEL_LOG_DETAIL source=ROUTER category=UPSTREAM_UNAVAILABLE lines=1");
+    expect(output).toContain("DEV_MODEL_POD source=SGLANG phase=Running");
+    expect(output).toContain("DEV_MODEL_LOG_DETAIL source=SGLANG category=OUT_OF_MEMORY lines=1");
+    expect(output).not.toMatch(/private-token|private-question/u);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("does not claim sglang is unavailable when its pod is not found locally", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-no-sglang-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh\nexit 0\n`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MODEL_LOG_SUMMARY source=SGLANG state=POD_NOT_FOUND_IN_NAMESPACE");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("includes safe classifier model diagnostics from Hermes logs", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-mm-model-"));
   try {

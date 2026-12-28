@@ -423,6 +423,40 @@ for pod in $router_pods; do
   done
 done
 
+echo '=== Model service recent diagnostics (last 5m, aggregate only) ==='
+model_log_summary() {
+  source_label=$1
+  model_pod=$2
+  model_containers=$(oc -n "$namespace" get pod "$model_pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  if [ -z "$model_containers" ]; then
+    printf 'DEV_MODEL_LOG_SUMMARY source=%s state=CONTAINERS_UNAVAILABLE\n' "$source_label"
+    return
+  fi
+  for model_container in $model_containers; do
+    if model_logs=$(oc -n "$namespace" logs "$model_pod" -c "$model_container" --since=5m --tail=2000 2>/dev/null); then
+      printf '%s\n' "$model_logs" | awk -v source="$source_label" -f tools/deploy/diag-model-log-summary.awk
+    else
+      printf 'DEV_MODEL_LOG_SUMMARY source=%s state=LOGS_UNAVAILABLE\n' "$source_label"
+    fi
+  done
+}
+if [ -z "$router_pods" ]; then
+  echo 'DEV_MODEL_LOG_SUMMARY source=ROUTER state=POD_NOT_FOUND'
+else
+  for pod in $router_pods; do model_log_summary ROUTER "$pod"; done
+fi
+sglang_pods=$(oc -n "$namespace" get pods -o name 2>/dev/null | grep -Ei '^pod/[a-z0-9-]*sglang[a-z0-9-]*$' | sed 's|^pod/||' || true)
+if [ -z "$sglang_pods" ]; then
+  echo 'DEV_MODEL_LOG_SUMMARY source=SGLANG state=POD_NOT_FOUND_IN_NAMESPACE'
+else
+  for pod in $sglang_pods; do
+    phase=$(oc -n "$namespace" get pod "$pod" -o 'jsonpath={.status.phase}' 2>/dev/null || true)
+    case "$phase" in Running|Pending|Succeeded|Failed|Unknown) ;; *) phase=UNAVAILABLE ;; esac
+    printf 'DEV_MODEL_POD source=SGLANG phase=%s\n' "$phase"
+    model_log_summary SGLANG "$pod"
+  done
+fi
+
 echo '=== Mesh sidecar indicators ==='
 mesh_sidecars() {
   label=$1
