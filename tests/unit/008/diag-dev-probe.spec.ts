@@ -40,6 +40,31 @@ it("probes three synthetic model request shapes and only returns safe results", 
   expect(output).not.toMatch(/private-token/u);
 });
 
+it("marks only the synthetic plain request with a trace id", () => {
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { runModelHttpProbes } from "./tools/deploy/diag-hermes-model.mjs";
+    const requests = [];
+    const transport = { fetch: async (_url, options) => { requests.push(options); return new Response("error", { status: 500 }); } };
+    const result = await runModelHttpProbes({ transport, config: { endpoint: "https://example.test", model: "test" }, token: "private-token", timeoutMs: 1000, requestId: "12345678-1234-4123-8123-123456789abc" });
+    console.log(result.join("\\n"));
+    console.log(JSON.stringify(requests.map(request => request.headers["x-request-id"] ?? null)));
+  `], { encoding: "utf8" });
+  expect(output).toContain("DEV_MODEL_PROBE_TRACE id=12345678-1234-4123-8123-123456789abc started=");
+  expect(output).toContain('["12345678-1234-4123-8123-123456789abc",null,null]');
+  expect(output).not.toContain("private-token");
+});
+
+it("prints only trace-matched log lines and redacts sensitive matches", () => {
+  const trace = "12345678-1234-4123-8123-123456789abc";
+  const output = execFileSync("awk", ["-v", "source=ROUTER", "-v", `trace=${trace}`, "-f", "tools/deploy/diag-model-trace.awk"], {
+    encoding: "utf8", input: `unrelated private-question\n${trace} upstream failure https://example.test/private\n${trace} authorization private-token\n`,
+  });
+  expect(output).toContain("upstream failure [URL_REDACTED]");
+  expect(output).toContain("[REDACTED_SENSITIVE_LINE]");
+  expect(output).toContain("matched=2");
+  expect(output).not.toMatch(/private-question|private-token|example\.test/u);
+});
+
 it("redacts known credentials and prevents injected log lines in the synthetic error", () => {
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { sanitizeModelError } from "./tools/deploy/diag-hermes-model.mjs";
@@ -197,6 +222,24 @@ esac
     expect(output).toContain("DEV_MODEL_POD source=SGLANG phase=Running");
     expect(output).toContain("DEV_MODEL_LOG_DETAIL source=SGLANG category=OUT_OF_MEMORY lines=1");
     expect(output).not.toMatch(/private-token|private-question/u);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("reports only the configured route target and sanitizes unrelated route metadata", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-model-route-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"get routes"*) printf '%s\\n' 'llm-router-dev.apps.advosd.sberdevices.ru actual-router' 'other.example private-route' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MODEL_ROUTE namespace=INFRA service=actual-router");
+    expect(output).not.toContain("private-route");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

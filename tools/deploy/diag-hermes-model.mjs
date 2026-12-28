@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 export function sanitizeModelError(body, token) {
   let text = body.slice(0, 16384);
@@ -107,7 +108,7 @@ export async function compareAgentRequests({
   return results;
 }
 
-export async function runModelHttpProbes({ transport, config, token, timeoutMs }) {
+export async function runModelHttpProbes({ transport, config, token, timeoutMs, requestId = randomUUID() }) {
   const results = [];
   const cases = [
     ["PLAIN", {}],
@@ -130,11 +131,13 @@ export async function runModelHttpProbes({ transport, config, token, timeoutMs }
     ],
   ];
   for (const [name, options] of cases) {
+    if (name === "PLAIN") results.push(`DEV_MODEL_PROBE_TRACE id=${requestId} started=${new Date().toISOString()}`);
     try {
       const response = await transport.fetch(config.endpoint, {
         method: "POST",
         signal: AbortSignal.timeout(timeoutMs),
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}`,
+          ...(name === "PLAIN" ? { "x-request-id": requestId } : {}) },
         body: JSON.stringify({
           model: config.model,
           stream: false,

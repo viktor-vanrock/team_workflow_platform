@@ -369,6 +369,7 @@ try {
     printf '%s\n' "$http_probe" | awk '
       /^DEV_HERMES_HTTP_PROBE state=(DISABLED|CONFIG_UNAVAILABLE)$/ ||
       /^DEV_HERMES_HTTP_ERROR case=PLAIN body="/ ||
+      /^DEV_MODEL_PROBE_TRACE id=[0-9a-f-]+ started=[0-9TZ:.-]+$/ ||
       /^DEV_HERMES_AGENT_COMPARE case=(PREVIOUS|CURRENT) httpStatus=(0|[2-5][0-9][0-9]) signature=(NO_HEALTHY_UPSTREAM|ENVOY_CONNECT_FAILURE|OPENSHIFT_UNAVAILABLE|ENVOY_TIMEOUT|SERVICE_UNAVAILABLE|OTHER|NO_RESPONSE) proxy=(ENVOY|HAPROXY|NGINX|UVICORN|OTHER)$/ ||
       /^DEV_HERMES_HTTP_PROBE case=(PLAIN|JSON|TOOLS) httpStatus=(0|[2-5][0-9][0-9]) category=(NONE|UNCLASSIFIED|NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT|POLICY|FORMAT|UNKNOWN)(,(NO_DEPLOYMENT|MODEL_OR_ROUTE|RATE_LIMIT|TIMEOUT|AUTH|NETWORK|REQUEST_FORMAT|UPSTREAM|CONTEXT_LIMIT))*$/ { print; found=1 }
       END { if (!found) print "DEV_HERMES_HTTP_PROBE state=RESULT_UNAVAILABLE" }
@@ -424,17 +425,28 @@ for pod in $router_pods; do
 done
 
 echo '=== Model service recent diagnostics (last 5m, aggregate only) ==='
+model_trace_id=$(printf '%s\n' "${http_probe:-}" | sed -n 's/^DEV_MODEL_PROBE_TRACE id=\([0-9a-f-]*\) started=.*/\1/p' | head -1)
+case "$model_trace_id" in
+  ????????-????-????-????-????????????) ;;
+  *) model_trace_id= ;;
+esac
 model_log_summary() {
   source_label=$1
   model_pod=$2
-  model_containers=$(oc -n "$namespace" get pod "$model_pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
+  model_namespace=${3:-$namespace}
+  model_containers=$(oc -n "$model_namespace" get pod "$model_pod" -o 'jsonpath={.spec.containers[*].name}' 2>/dev/null || true)
   if [ -z "$model_containers" ]; then
     printf 'DEV_MODEL_LOG_SUMMARY source=%s state=CONTAINERS_UNAVAILABLE\n' "$source_label"
     return
   fi
   for model_container in $model_containers; do
-    if model_logs=$(oc -n "$namespace" logs "$model_pod" -c "$model_container" --since=5m --tail=2000 2>/dev/null); then
+    if model_logs=$(oc -n "$model_namespace" logs "$model_pod" -c "$model_container" --timestamps --since=5m --tail=2000 2>/dev/null); then
       printf '%s\n' "$model_logs" | awk -v source="$source_label" -f tools/deploy/diag-model-log-summary.awk
+      if [ -n "$model_trace_id" ]; then
+        printf '%s\n' "$model_logs" | awk -v source="$source_label" -v trace="$model_trace_id" -f tools/deploy/diag-model-trace.awk
+      else
+        printf 'DEV_MODEL_TRACE_RESULT source=%s state=TRACE_UNAVAILABLE\n' "$source_label"
+      fi
     else
       printf 'DEV_MODEL_LOG_SUMMARY source=%s state=LOGS_UNAVAILABLE\n' "$source_label"
     fi
@@ -455,6 +467,33 @@ else
     printf 'DEV_MODEL_POD source=SGLANG phase=%s\n' "$phase"
     model_log_summary SGLANG "$pod"
   done
+fi
+
+echo '=== Model provider discovery in accessible project ==='
+if model_routes=$(oc -n "$namespace" get routes -o 'custom-columns=HOST:.spec.host,SERVICE:.spec.to.name' --no-headers 2>/dev/null); then
+  printf '%s\n' "$model_routes" | awk '
+    $1 == "llm-router-dev.apps.advosd.sberdevices.ru" && $2 ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/ {
+      printf "DEV_MODEL_ROUTE namespace=INFRA service=%s\n", $2
+      found = 1
+    }
+    END { if (!found) print "DEV_MODEL_ROUTE namespace=INFRA state=NOT_FOUND" }
+  '
+else
+  echo 'DEV_MODEL_ROUTE namespace=INFRA state=LIST_UNAVAILABLE'
+fi
+provider_namespace=d-rndml-aiportal
+if provider_pods=$(oc -n "$provider_namespace" get pods -o name 2>/dev/null); then
+  provider_matches=$(printf '%s\n' "$provider_pods" | grep -Ei '^pod/[a-z0-9-]*(sglang|deepseek)[a-z0-9-]*$' | sed 's|^pod/||' || true)
+  if [ -z "$provider_matches" ]; then
+    echo 'DEV_MODEL_PROVIDER_DISCOVERY namespace=AI_PORTAL state=NO_NAME_MATCH'
+  else
+    for provider_pod in $provider_matches; do
+      echo 'DEV_MODEL_PROVIDER_DISCOVERY namespace=AI_PORTAL state=NAME_MATCH'
+      model_log_summary SGLANG_CANDIDATE "$provider_pod" "$provider_namespace"
+    done
+  fi
+else
+  echo 'DEV_MODEL_PROVIDER_DISCOVERY namespace=AI_PORTAL state=LIST_UNAVAILABLE'
 fi
 
 echo '=== Mesh sidecar indicators ==='
