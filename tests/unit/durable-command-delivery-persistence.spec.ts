@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { InMemoryDurableCommandStore } from "../../packages/platform-core/src/index.ts";
 import {
+  TypeOrmCommandDeliveryStore,
   TypeOrmCommandOutboxRepository,
   TypeOrmCommandRepository,
 } from "../../packages/platform-persistence-typeorm/src/index.ts";
@@ -113,7 +114,61 @@ describe("durable command delivery persistence contracts", () => {
       "workspace",
       ["project"],
       ["request.create"],
+      null,
+      null,
     ]);
+    await repository.claimInTransaction(
+      { query } as unknown as EntityManager,
+      now,
+      new Date(now.getTime() + 1000),
+      7,
+      ["operational-work-item"],
+      {
+        workspaceId: "workspace",
+        projectIds: ["project"],
+        operations: ["request.create"],
+        mattermostCreateSource: "ONLY",
+      },
+    );
+    expect(query).toHaveBeenLastCalledWith(
+      expect.stringContaining("{metadata,source,mattermostCreateDraftId}"),
+      [
+        now,
+        7,
+        ["operational-work-item"],
+        "workspace",
+        ["project"],
+        ["request.create"],
+        "ONLY",
+        null,
+      ],
+    );
+    await repository.claimInTransaction(
+      { query } as unknown as EntityManager,
+      now,
+      new Date(now.getTime() + 1000),
+      7,
+      ["operational-work-item"],
+      {
+        workspaceId: "workspace",
+        projectIds: ["project"],
+        operations: ["request.assign"],
+        mattermostAssignSource: "ONLY",
+      },
+    );
+    expect(query).toHaveBeenLastCalledWith(
+      expect.stringContaining("{metadata,source,mattermostAssignDraftId}"),
+      [
+        now,
+        7,
+        ["operational-work-item"],
+        "workspace",
+        ["project"],
+        ["request.assign"],
+        null,
+        "ONLY",
+      ],
+    );
     await expect(
       repository.claimInTransaction(
         { query } as unknown as EntityManager,
@@ -124,6 +179,97 @@ describe("durable command delivery persistence contracts", () => {
         { workspaceId: "workspace", projectIds: [], operations: ["request.create"] },
       ),
     ).rejects.toThrow("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+    await expect(
+      repository.claimInTransaction(
+        { query } as unknown as EntityManager,
+        now,
+        new Date(now.getTime() + 1000),
+        7,
+        ["operational-work-item"],
+        {
+          workspaceId: "workspace",
+          projectIds: ["project"],
+          operations: ["request.create"],
+          mattermostCreateSource: "INVALID" as never,
+        },
+      ),
+    ).rejects.toThrow("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+  });
+
+  it("keeps recovery scoped to the selected Mattermost command source", async () => {
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const query = vi.fn(async () => []);
+    const manager = { query };
+    const source = {
+      manager,
+      transaction: async (_isolation: string, work: (value: typeof manager) => Promise<unknown>) =>
+        await work(manager),
+    } as unknown as DataSource;
+    const store = new TypeOrmCommandDeliveryStore(source);
+    await expect(
+      store.recoverExpired(now, 10, {
+        workspaceId: "workspace",
+        projectIds: ["project"],
+        operations: ["request.create"],
+        mattermostCreateSource: "ONLY",
+      }),
+    ).resolves.toEqual([]);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("{metadata,source,mattermostCreateDraftId}"),
+      [now, 10, "workspace", ["project"], ["request.create"], "ONLY", null],
+    );
+  });
+
+  it("allows only source exclusions without workspace scope for local consumers", async () => {
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const query = vi.fn(async () => []);
+    const manager = { query };
+    const source = {
+      manager,
+      transaction: async (_isolation: string, work: (value: typeof manager) => Promise<unknown>) =>
+        await work(manager),
+    } as unknown as DataSource;
+    const repository = new TypeOrmCommandOutboxRepository(source);
+    const filter = {
+      mattermostCreateSource: "EXCLUDE",
+      mattermostAssignSource: "EXCLUDE",
+    } as const;
+    await repository.claimInTransaction(
+      manager as unknown as EntityManager,
+      now,
+      new Date(now.getTime() + 1000),
+      7,
+      ["operational-work-item"],
+      filter,
+    );
+    expect(query).toHaveBeenLastCalledWith(
+      expect.stringContaining("{metadata,source,mattermostAssignDraftId}"),
+      [now, 7, ["operational-work-item"], null, null, null, "EXCLUDE", "EXCLUDE"],
+    );
+    await new TypeOrmCommandDeliveryStore(source).recoverExpired(now, 7, filter);
+    expect(query).toHaveBeenLastCalledWith(
+      expect.stringContaining("{metadata,source,mattermostAssignDraftId}"),
+      [now, 7, null, null, null, "EXCLUDE", "EXCLUDE"],
+    );
+    for (const invalid of [
+      {},
+      { mattermostAssignSource: "ONLY" },
+      { workspaceId: "workspace", mattermostAssignSource: "EXCLUDE" },
+    ]) {
+      await expect(
+        repository.claimInTransaction(
+          manager as unknown as EntityManager,
+          now,
+          new Date(now.getTime() + 1000),
+          7,
+          undefined,
+          invalid as never,
+        ),
+      ).rejects.toThrow("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+      await expect(
+        new TypeOrmCommandDeliveryStore(source).recoverExpired(now, 7, invalid as never),
+      ).rejects.toThrow("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+    }
   });
 });
 

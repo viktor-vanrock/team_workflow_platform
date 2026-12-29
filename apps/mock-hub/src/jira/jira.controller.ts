@@ -124,7 +124,7 @@ function issueDocument(
         ? { reporter: Object.freeze({ name: "tuz_rndml_awp" }) }
         : {}),
       ...issue.fields,
-      project: Object.freeze({ id: issue.projectId }),
+      project: Object.freeze({ id: issue.projectId, ...(issue.projectId === "20803" ? { key: "RNDB2C" } : {}) }),
       issuetype: Object.freeze({ id: issue.issueTypeId }),
       updated: issue.updated,
       issuelinks: Object.freeze(issueLinks),

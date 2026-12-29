@@ -357,6 +357,28 @@ describe("PostgreSQL durable command delivery", () => {
     }
   });
 
+  it("allows only one worker to dispatch the same enqueued command", async () => {
+    const seeded = await seedReadyCommand(7, "NONE_AMBIGUOUS");
+    const first = new TypeOrmCommandDeliveryStore(source);
+    const second = new TypeOrmCommandDeliveryStore(source);
+    const at = new Date("2026-01-01T00:00:00.000Z");
+    const claims = await first.claim(at, new Date(at.getTime() + 10_000), 10);
+    const claim = claims.find((entry) => entry.command.id === seeded.command.id)!;
+    expect(claim).toBeDefined();
+    await first.acknowledgeEnqueued(claim.outbox, at, new Date(at.getTime() + 10_000));
+    const scope = { workspaceId, projectId, commandId: seeded.command.id };
+    let invoked = 0;
+    const run = async (store: TypeOrmCommandDeliveryStore) => {
+      await store.markDispatched(scope, new Date(at.getTime() + 1_000), 60_000, undefined, async () => { invoked += 1; });
+      return "would-send";
+    };
+    const results = await Promise.allSettled([run(first), run(second)]);
+    expect(results.filter((entry) => entry.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((entry) => entry.status === "rejected")).toHaveLength(1);
+    expect(invoked).toBe(1);
+    expect(await first.load(scope)).toMatchObject({ status: "DISPATCHED", outboxStatus: "ACKNOWLEDGED", attemptCount: 1 });
+  });
+
   async function seedReadyCommand(
     sequence: number,
     recoveryPolicy?: ConnectorCommand["recoveryPolicy"],

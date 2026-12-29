@@ -74,6 +74,21 @@ describe("dev Jira reference provider scope", () => {
     await expect(loadDevQaJiraRefs({ query } as never, deployment as never, env)).resolves.toEqual({
       bindingRef, profileRef, mappingRef, connectionRef,
     });
+    const create = { provider: "jira", ref: { id: "mm-jira-create-binding", version: 1 } };
+    const qa = { ...jira, ref: { ...jira.ref, version: 1 } };
+    const mm = { ...mattermost, ref: { ...mattermost.ref, version: 1 } };
+    const withCreate = { ...deployment, connectorBindings: [create, qa, mm] };
+    loadPublication.mockResolvedValue({ publications: [
+      { kind: "CONNECTOR_BINDING", ref: create.ref, document: { projects: [] } },
+      { kind: "CONNECTOR_BINDING", ref: qa.ref, document: { projects: [
+        { projectId: deployment.projectIds[0], integrationBindingRef: bindingRef, profileRef, connectionRef },
+      ] } },
+    ] });
+    query.mockResolvedValueOnce([{ content: profile }]).mockResolvedValueOnce([{ content: mapping }]);
+    await expect(loadDevQaJiraRefs({ query } as never, withCreate as never,
+      { ...env, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" })).resolves.toEqual({ bindingRef, profileRef, mappingRef, connectionRef });
+    await expect(loadDevQaJiraRefs({} as never, withCreate as never, env))
+      .rejects.toThrow("CORPORATE_QA_DEV_JIRA_REFS_INVALID");
   });
 
   it("denies the Mattermost binding without each required flag or outside the demo scope", async () => {

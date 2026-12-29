@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { integrationConfigurationHash } from "../../../packages/runtime-composition/src/onboarding/configuration-hash.ts";
 import { assertDevJiraBinding } from "../../../packages/runtime-composition/src/pilot/dev-jira-binding.ts";
 
+vi.mock("../../../packages/runtime-composition/src/jira/dev-mm-create-published-target.ts", () => ({
+  loadDevMmCreatePublishedTarget: vi.fn().mockResolvedValue({}),
+}));
+
 const workspaceId = "50bd3ab1-059f-418a-82e2-3e6ffb98c59c";
 const projectId = "014a1180-bd9d-4904-9b77-91e917967aaa";
 const env = { AWP_ENVIRONMENT: "NON_PROD", AWP_SUPERADMIN_ENVIRONMENT: "dev", AWP_DEV_MATTERMOST_ENABLED: "true" };
@@ -39,5 +43,42 @@ describe("dev Jira binding with optional Mattermost", () => {
     for (const flag of Object.keys(env))
       await expect(assertDevJiraBinding(source() as never, deployment as never, [jiraPublication, mattermostPublication] as never, { ...env, [flag]: undefined })).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
     await expect(assertDevJiraBinding(source([{ id: bindingRef.id }, { id: "foreign" }]) as never, deployment as never, [jiraPublication, mattermostPublication] as never, env)).rejects.toThrow("CORPORATE_QA_DEV_JIRA_BINDING_INVALID");
+  });
+});
+
+describe("dev Jira binding with Mattermost creation", () => {
+  const mappingRef = { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149105", version, contentHash: `sha256:${"b".repeat(64)}` };
+  const createProfile = { ...profile, mappingRef };
+  const createProfileRef = { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149106", version,
+    contentHash: integrationConfigurationHash("connector_profile", createProfile) };
+  const createBinding = { entries: binding.entries.map((entry) => ({ ...entry, profileRef: createProfileRef })) };
+  const createBindingRef = { id: "0f8d6676-95bd-4fc2-bda8-bf6d9f149107", version,
+    contentHash: integrationConfigurationHash("project_integration_binding", createBinding) };
+  const createJira = { provider: "jira", ref: runtimeRef("mm-jira-create-binding") };
+  const createPublication = { kind: "CONNECTOR_BINDING", ref: createJira.ref, document: { provider: "jira", projects: [{
+    projectId, connectorKey: "jira.operational-authority", endpoint: connection.endpoint,
+    integrationBindingRef: createBindingRef, profileRef: createProfileRef, connectionRef,
+  }] } };
+  const createDeployment = { ...deployment, connectorBindings: [createJira, mattermost, jira] };
+  const createEnv = { ...env, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+  const createSource = () => source([{ id: bindingRef.id }, { id: mmId }, { id: createBindingRef.id }]);
+  const publications = [createPublication, mattermostPublication, jiraPublication];
+
+  it("accepts the pinned pair regardless of order", async () => {
+    const database = createSource();
+    database.query.mockResolvedValueOnce([{ binding: createBinding, profile: createProfile }]);
+    await expect(assertDevJiraBinding(database as never, createDeployment as never, publications as never, createEnv)).resolves.toBeUndefined();
+  });
+
+  it("denies disabled or altered publications and current bindings", async () => {
+    await expect(assertDevJiraBinding(createSource() as never, createDeployment as never, publications as never, env)).rejects.toThrow();
+    const changed = { ...createPublication, document: { ...createPublication.document, projects: [{
+      ...createPublication.document.projects[0], connectionRef: { ...connectionRef, contentHash: `sha256:${"c".repeat(64)}` },
+    }] } };
+    await expect(assertDevJiraBinding(createSource() as never, createDeployment as never,
+      [changed, mattermostPublication, jiraPublication] as never, createEnv)).rejects.toThrow();
+    const database = createSource();
+    database.query.mockResolvedValueOnce([{ binding: { entries: [] }, profile: createProfile }]);
+    await expect(assertDevJiraBinding(database as never, createDeployment as never, publications as never, createEnv)).rejects.toThrow();
   });
 });

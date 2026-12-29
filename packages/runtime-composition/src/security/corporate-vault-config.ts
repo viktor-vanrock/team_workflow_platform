@@ -12,6 +12,7 @@ import {
   type DeploymentPolicyValidationOptions,
   devConnectorCredentialOptions,
   devJiraOnlyWorker,
+  devMmCreateBindingsAllowed,
   qaApiWithoutProvidersDev,
 } from "../pilot/deployment-config.ts";
 import { devGitLabEnabled, devGitLabEndpoint } from "../pilot/dev-gitlab-network.ts";
@@ -42,6 +43,7 @@ export function parseCorporateVaultConfig(
   const devGitLab = deployment?.projectIds.length === 1 && devGitLabEnabled(options.env ?? {}, {
     workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]!,
   });
+  const devMmCreate = !!deployment && devMmCreateBindingsAllowed(deployment, options.env ?? {});
   if (
     environment.profile !== "non-local" ||
     environment.environmentScope !== "NON_PROD" ||
@@ -56,7 +58,7 @@ export function parseCorporateVaultConfig(
       !devJiraOnlyWorker(options) &&
       input.connectors.length !== deployment.projectIds.length * 3) ||
     (devJiraOnlyWorker(options) &&
-      (devGitLab
+      (devGitLab || devMmCreate
         ? !Array.isArray(deployment.connectorBindings) ||
           input.connectors.length !== deployment.connectorBindings.length
         : input.connectors.length !== 1 && !(devMattermost && input.connectors.length === 2)))
@@ -216,14 +218,33 @@ export function parseCorporateVaultConfig(
       )
         return deny();
     }
-    const key = `${binding.projectId}:${String(binding.provider)}`;
+    const bindingRef = object(binding.ref);
+    const jiraCreateKey = devMmCreate && binding.provider === "JIRA" ? String(bindingRef.id) : "";
+    if (jiraCreateKey && !["0f8d6676-95bd-4fc2-bda8-bf6d9f149104", "0f8d6676-95bd-4fc2-bda8-bf6d9f149107"].includes(jiraCreateKey)) return deny();
+    const key = `${binding.projectId}:${String(binding.provider)}${jiraCreateKey ? `:${jiraCreateKey}` : ""}`;
     if (seen.has(key)) return deny();
     seen.add(key);
     const publication = publications.find(
       (row) =>
         row.kind === "CONNECTOR_BINDING" &&
-        row.document.provider === String(binding.provider).toLowerCase(),
+        row.document.provider === String(binding.provider).toLowerCase() &&
+        (!jiraCreateKey || row.ref.id === (jiraCreateKey.endsWith("107") ? "mm-jira-create-binding" : "qa-jira-binding")),
     );
+    if (jiraCreateKey) {
+      const runtimeId = jiraCreateKey.endsWith("107") ? "mm-jira-create-binding" : "qa-jira-binding";
+      const pin = deployment.connectorBindings.find((entry) => entry.provider === "jira" && entry.ref.id === runtimeId);
+      if (!pin || !publication || !same(publication.ref, pin.ref) || bindingRef.version !== 1 ||
+        object(binding.profileRef).id !== (jiraCreateKey.endsWith("107")
+          ? "0f8d6676-95bd-4fc2-bda8-bf6d9f149106" : "0f8d6676-95bd-4fc2-bda8-bf6d9f149103") ||
+        object(binding.profileRef).version !== 1 ||
+        object(binding.connectionRef).id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149101" ||
+        object(binding.connectionRef).version !== 1) return deny();
+      if (binding.endpoint !== "https://tasks.sberdevices.ru" || item.credentials.length !== 2 ||
+        identity.issuer !== "urn:awp:bootstrap" || identity.subject !== "dev-jira-connector" ||
+        identity.serviceKey !== "dev-jira-connector" || permissions.CONNECTOR_READ !== "integration.validate" ||
+        permissions.CONNECTOR_WRITE !== "work-item.create" || Object.keys(permissions).length !== 2)
+        return deny();
+    }
     const projects = publication?.document.projects;
     if (!Array.isArray(projects)) return deny();
     const project = projects.map(object).find((row) => row.projectId === binding.projectId);
@@ -235,6 +256,7 @@ export function parseCorporateVaultConfig(
       binding.endpoint !== project.endpoint
     )
       return deny();
+    const credentialPurposes = new Set<string>();
     for (const rawCredential of item.credentials) {
       const entry = object(rawCredential),
         credential = object(entry.credential),
@@ -286,6 +308,18 @@ export function parseCorporateVaultConfig(
         entry.approvedMappingHash !== pilotContentHash(mapping)
       )
         return deny();
+      if (jiraCreateKey) {
+        const purpose = use.purpose;
+        if ((purpose !== "CONNECTOR_READ" && purpose !== "CONNECTOR_WRITE") || credentialPurposes.has(purpose) ||
+          credential.authentication !== "BEARER" || mapping.mount !== "rndml" ||
+          mapping.path !== "team-workflow-platform/workspace" || mapping.field !== "JIRA_TOKEN" ||
+          mapping.secretRef !== (purpose === "CONNECTOR_READ" ? "secretref://dev/jira" : "secretref://dev/jira-write") ||
+          mapping.sharedCredential !== true || use.workspaceId !== binding.workspaceId || use.projectId !== binding.projectId ||
+          use.servicePrincipalId !== binding.servicePrincipalId || !same(use.profileRef, binding.profileRef as ExactRevisionRef) ||
+          !same(use.connectionRef, binding.connectionRef as ExactRevisionRef) ||
+          !same(use.policyRef, deployment.secretResolverPolicyRef)) return deny();
+        credentialPurposes.add(purpose);
+      }
     }
   }
   if (qaApiWithoutProvidersDev(options) || devJiraOnlyWorker(options)) {
@@ -303,7 +337,11 @@ export function parseCorporateVaultConfig(
           !deployment.projectIds.includes(project.projectId)
         )
           return deny();
-        const key = `${project.projectId}:${provider}`;
+        const mmJira = devMmCreate && provider === "JIRA";
+        const publishedBinding = mmJira ? object(project.integrationBindingRef) : null;
+        if (mmJira && (!publishedBinding || !["0f8d6676-95bd-4fc2-bda8-bf6d9f149104",
+          "0f8d6676-95bd-4fc2-bda8-bf6d9f149107"].includes(String(publishedBinding.id)))) return deny();
+        const key = `${project.projectId}:${provider}${publishedBinding ? `:${String(publishedBinding.id)}` : ""}`;
         if (expected.has(key)) return deny();
         expected.add(key);
       }

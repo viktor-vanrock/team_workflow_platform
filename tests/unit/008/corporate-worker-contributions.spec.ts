@@ -103,6 +103,44 @@ describe("corporate worker contributions", () => {
     }
   });
 
+  it("runs the scoped dev Jira refresh only when explicitly enabled", async () => {
+    vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
+    vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");
+    vi.stubEnv("AWP_DEV_JIRA_STATUS_REFRESH_ENABLED", "true");
+    const recover = vi.fn().mockResolvedValue(0);
+    const read = vi.fn().mockResolvedValue(1);
+    const schedule = vi.fn().mockResolvedValue(1);
+    try {
+      vi.spyOn(runtime, "createCorporateJiraAuthoritativeReadHandler").mockReturnValue({ read: vi.fn() } as never);
+      vi.spyOn(runtime, "createCorporateJiraAuthoritativeReadWorker").mockReturnValue({ recover, run: read } as never);
+      vi.spyOn(runtime, "createCorporateJiraBoundRefreshScheduler").mockReturnValue({ run: schedule } as never);
+      vi.spyOn(runtime, "createQaJiraCorporateWorkerSteps").mockReturnValue({
+        recovery: { run: vi.fn().mockResolvedValue(0) },
+        dispatcher: { run: vi.fn() },
+        commands: { run: vi.fn().mockResolvedValue(0) },
+      } as never);
+      const contributions = createCorporateWorkerContributions({
+        source: { isInitialized: true, query: vi.fn().mockResolvedValue([]) },
+        environment: { profile: "non-local", environmentScope: "NON_PROD", deployment: {
+          workspaceId: "50bd3ab1-059f-418a-82e2-3e6ffb98c59c",
+          projectIds: ["014a1180-bd9d-4904-9b77-91e917967aaa"],
+        } },
+        grants: [], factories: {}, commands: { guard: { assertCommandAllowed: vi.fn() } },
+        connectorAuthority: { authorize: vi.fn() }, fences: { current: vi.fn() },
+        effectGuard: { assertEffectsAllowed: vi.fn() },
+      } as never);
+      const jira = contributions.find((entry) => entry.key === "qa-jira")!;
+      await jira.recovery.run();
+      await jira.commands.run();
+      expect(recover).toHaveBeenCalledOnce();
+      expect(schedule).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     { enabled: "true", projectId: "014a1180-bd9d-4904-9b77-91e917967aaa", expected: true },
     { enabled: "false", projectId: "014a1180-bd9d-4904-9b77-91e917967aaa", expected: false },

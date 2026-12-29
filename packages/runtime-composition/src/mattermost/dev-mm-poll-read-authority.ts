@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import type { EntityManager } from "typeorm";
 
-import { defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy } from "@awp/platform-core";
+import {
+  type AuthorizationBasisRef,
+  defaultClassificationCatalog,
+  DenyByDefaultAuthorizationPolicy,
+} from "@awp/platform-core";
 import { TypeOrmScopedAccessRepository } from "@awp/platform-persistence-typeorm";
 
 import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
@@ -19,6 +23,113 @@ export async function currentDevMmPollReadAuthority(
   externalUserId: string,
   resourceClassifications: readonly string[] = [],
 ): Promise<DevMmPollReadAuthority> {
+  const result = await currentDevMmPollAuthority(
+    manager,
+    env,
+    externalUserId,
+    resourceClassifications,
+    "READ",
+  );
+  return result.state === "AUTHORIZED"
+    ? { state: "ALLOWED", principalId: result.principalId }
+    : result;
+}
+
+export async function currentDevMmPollCreateAuthority(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+  resourceClassifications: readonly string[] = [],
+): Promise<DevMmPollReadAuthority> {
+  const result = await currentDevMmPollAuthority(
+    manager,
+    env,
+    externalUserId,
+    resourceClassifications,
+    "CREATE",
+  );
+  return result.state === "AUTHORIZED"
+    ? { state: "ALLOWED", principalId: result.principalId }
+    : result;
+}
+
+export async function currentDevMmPollAssignAuthority(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+  resourceClassifications: readonly string[] = [],
+): Promise<DevMmPollReadAuthority> {
+  const result = await currentDevMmPollAuthority(
+    manager,
+    env,
+    externalUserId,
+    resourceClassifications,
+    "ASSIGN",
+  );
+  return result.state === "AUTHORIZED"
+    ? { state: "ALLOWED", principalId: result.principalId }
+    : result;
+}
+
+export async function currentDevMmPollCreateCommandAuthority(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+): Promise<
+  | DevMmPollReadAuthority
+  | {
+      readonly state: "AUTHORIZED";
+      readonly principalId: string;
+      readonly actor: {
+        readonly kind: "HUMAN";
+        readonly principalId: string;
+        readonly issuer: string;
+        readonly subject: string;
+      };
+      readonly basis: AuthorizationBasisRef;
+      readonly classification: string;
+    }
+> {
+  return await currentDevMmPollAuthority(
+    manager,
+    env,
+    externalUserId,
+    ["INTERNAL"],
+    "CREATE",
+    true,
+  );
+}
+
+export async function currentDevMmPollAssignCommandAuthority(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+) {
+  return await currentDevMmPollAuthority(manager, env, externalUserId, ["INTERNAL"], "ASSIGN", true);
+}
+
+async function currentDevMmPollAuthority(
+  manager: EntityManager,
+  env: Readonly<Record<string, string | undefined>>,
+  externalUserId: string,
+  resourceClassifications: readonly string[],
+  action: "READ" | "CREATE" | "ASSIGN",
+  includeCommandContext = false,
+): Promise<
+  | DevMmPollReadAuthority
+  | {
+      readonly state: "AUTHORIZED";
+      readonly principalId: string;
+      readonly actor: {
+        readonly kind: "HUMAN";
+        readonly principalId: string;
+        readonly issuer: string;
+        readonly subject: string;
+      };
+      readonly basis: AuthorizationBasisRef;
+      readonly classification: string;
+    }
+> {
   const principalId = await resolveDevMmPollBinding(manager, env, externalUserId);
   if (!principalId) return { state: "UNBOUND" };
   const scope = {
@@ -76,19 +187,39 @@ export async function currentDevMmPollReadAuthority(
   };
   const correlationId = randomUUID();
   const policy = new DenyByDefaultAuthorizationPolicy();
+  let basis: AuthorizationBasisRef | undefined;
+  const permissions =
+    action === "READ"
+      ? ["work-item.read"]
+      : action === "CREATE"
+        ? ["work-item.create"]
+        : ["work-item.read", "command.execute", "integration.use"];
   for (const classification of [
     project.classification,
     ...resourceClassifications.map((key) => defaultClassificationCatalog.reference(key)),
   ]) {
-    const decision = policy.decide({
-      context: { actor, scope, correlationId, causationId: correlationId },
-      permission: "work-item.read",
-      resourceClassification: classification,
-      facts,
-      at,
-      operationClass: "READ",
-    });
-    if (!decision.allowed) return { state: "DENIED" };
+    for (const permission of permissions) {
+      const decision = policy.decide({
+        context: { actor, scope, correlationId, causationId: correlationId },
+        permission,
+        resourceClassification: classification,
+        facts,
+        at,
+        operationClass: action === "READ" ? "READ" : "EFFECT",
+      });
+      if (!decision.allowed) return { state: "DENIED" };
+      if (!basis) basis = decision.basis;
+    }
+  }
+  if (includeCommandContext) {
+    if (!basis || basis.kind !== "PROJECT") return { state: "DENIED" };
+    return {
+      state: "AUTHORIZED",
+      principalId,
+      actor,
+      basis,
+      classification: project.classification.key,
+    };
   }
   return { state: "ALLOWED", principalId };
 }

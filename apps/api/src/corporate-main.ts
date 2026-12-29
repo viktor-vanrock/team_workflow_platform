@@ -67,7 +67,7 @@ export async function bootstrapCorporateQaApplication(
     environment.deployment,
     AbortSignal.timeout(bindings.composition.startup.validationDeadlineMs),
   );
-  assertCorporateQaDeploymentPins(config, publications.publications, policyValidation);
+  assertCorporateQaDeploymentPins(config, publications.publications, policyValidation, environment.deployment);
   setStartupStage?.("API_STARTUP");
   return await bootstrapCorporateQaApi(
     telemetry,

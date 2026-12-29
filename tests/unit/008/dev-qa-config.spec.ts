@@ -113,6 +113,12 @@ describe("dev QA configuration builder", () => {
       { provider: "mattermost", ref: ref("qa-mattermost-binding") }] } as DeploymentPolicy;
     expect(() => buildDevQaConfigs(withMattermost, "service-id", env, pins)).toThrow("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
     expect(buildDevQaConfigs(withMattermost, "service-id", { ...env, AWP_DEV_MATTERMOST_ENABLED: "true" }, pins).qaConfig.readinessPins[0]?.bindingRef).toEqual(pins.bindingRef);
+    const withCreate = { ...withMattermost, connectorBindings: [...withMattermost.connectorBindings,
+      { provider: "jira", ref: ref("mm-jira-create-binding") }] } as DeploymentPolicy;
+    const createEnv = { ...env, AWP_DEV_MATTERMOST_ENABLED: "true", AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" };
+    expect(buildDevQaConfigs(withCreate, "service-id", createEnv, pins).qaConfig.readinessPins[0]?.bindingRef).toEqual(pins.bindingRef);
+    expect(() => buildDevQaConfigs(withCreate, "service-id", { ...createEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "false" }, pins))
+      .toThrow("CORPORATE_QA_DEV_CONFIG_SCOPE_INVALID");
     expect(result.qaConfig.readinessPins[0]).toMatchObject({
       bindingRef: pins.bindingRef,
       profileRef: pins.profileRef,

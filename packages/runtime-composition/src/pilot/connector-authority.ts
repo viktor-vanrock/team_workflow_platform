@@ -20,6 +20,7 @@ import type {
   CorporateConnectorBinding,
   CorporateConnectorRequestAuthority,
 } from "./connector-factories.ts";
+import { isAuthorizedDevJiraAssignment } from "./dev-jira-assignment-authority.ts";
 import { recordJiraDeny, recordJiraGuardDeny } from "./dev-jira-diagnostic.ts";
 import type { PilotCommandEffectGuard } from "./effect-guard.ts";
 
@@ -76,14 +77,46 @@ export class TypeOrmCorporateConnectorAuthority implements CorporateConnectorReq
     }
   }
 
+  async authorizeJiraAssignmentRequest(
+    binding: CorporateConnectorBinding,
+    url: URL,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      if (
+        !this.commands ||
+        signal.aborted ||
+        binding.ref.id !== "0f8d6676-95bd-4fc2-bda8-bf6d9f149107" ||
+        !(await this.authorize(binding, "CONNECTOR_WRITE", signal)) ||
+        !(await this.authorizeForPermission(binding, "CONNECTOR_WRITE", signal, "work-item.assign"))
+      )
+        return false;
+      const command = await this.commands.load(binding);
+      if (!command || signal.aborted) return false;
+      return isAuthorizedDevJiraAssignment({ command, url, body, now: new Date() });
+    } catch {
+      return false;
+    }
+  }
+
   async authorize(
     binding: CorporateConnectorBinding,
     purpose: Purpose,
     signal: AbortSignal,
   ): Promise<boolean> {
+    return await this.authorizeForPermission(binding, purpose, signal);
+  }
+
+  private async authorizeForPermission(
+    binding: CorporateConnectorBinding,
+    purpose: Purpose,
+    signal: AbortSignal,
+    requiredPermission?: "work-item.assign",
+  ): Promise<boolean> {
     try {
       const grant = this.#grants.get(binding.ref.id);
-      const permission = grant?.permissions[purpose];
+      const permission = requiredPermission ?? grant?.permissions[purpose];
       if (
         !grant ||
         !permission ||

@@ -10,7 +10,7 @@ import {
   validateInputPackage008,
 } from "../../../packages/platform-core/src/index.ts";
 import { PinnedNetworkTransport } from "../../../packages/runtime-composition/src/pilot/network-policy.ts";
-import { readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
+import { generateDevBootstrapDeployment, readDevBootstrapImageDigest } from "../../../tools/deploy/dev-bootstrap-deployment.mts";
 import {
   devBootstrapJiraEndpoint,
   devBootstrapVaultEndpoint,
@@ -19,10 +19,30 @@ import {
 } from "../../../tools/deploy/dev-bootstrap-network.mts";
 import { generateDevBootstrapPolicies } from "../../../tools/deploy/dev-bootstrap-policies.mts";
 import { readDevBootstrapWorkspace } from "../../../tools/deploy/dev-bootstrap-workspace.mts";
+import { generateDevJiraAssigneeNetworkPolicy } from "../../../tools/deploy/dev-jira-assignee-network.mts";
 import { generateDevNetworkDeadlinePolicy } from "../../../tools/deploy/dev-network-deadline-bootstrap.mts";
 import { publishDevRuntimeBundle } from "../../../tools/deploy/dev-runtime-bootstrap.mts";
 
 describe("dev runtime bootstrap template", () => {
+  it("rejects assignment without the Mattermost create binding", () => {
+    expect(() => generateDevBootstrapDeployment({ AWP_DEV_MM_JIRA_ASSIGN_ENABLED: "true" }))
+      .toThrow("DEV_RUNTIME_BOOTSTRAP_ENVIRONMENT_DENIED");
+  });
+  it("passes agent, creation and assignment flags to the bootstrap job only when explicitly enabled", () => {
+    const template = readFileSync(
+      new URL("../../../tools/deploy/qa-api-dev-runtime-bootstrap.job.tpl", import.meta.url),
+      "utf8",
+    );
+    for (const flag of ["AWP_DEV_HERMES_MM_AGENT_ENABLED", "AWP_DEV_MM_JIRA_CREATE_ENABLED", "AWP_DEV_MM_JIRA_ASSIGN_ENABLED"]) {
+      expect(template).toContain(
+        `{{- if eq (default "" .Values.configMap.config.${flag}) "true" }}\n            - name: ${flag}\n              value: "true"\n            {{- end }}`,
+      );
+      for (const component of ["qa-api", "worker", "hermes"]) {
+        const values = readFileSync(new URL(`../../../envs/dev/${component}.yaml`, import.meta.url), "utf8");
+        expect(values).not.toContain(flag);
+      }
+    }
+  });
   it("restricts Jira provisioning routes to the create-only workflow", () => {
     const endpoint = devBootstrapJiraEndpoint();
     expect(endpoint.origin).toBe("https://tasks.sberdevices.ru");
@@ -41,6 +61,12 @@ describe("dev runtime bootstrap template", () => {
         match: "EXACT",
         methods: ["GET"],
         queryKeys: ["jql", "fields", "maxResults", "startAt"],
+      },
+      {
+        path: "/rest/api/2/issue/createmeta",
+        match: "EXACT",
+        methods: ["GET"],
+        queryKeys: ["projectIds", "issuetypeIds", "expand"],
       },
       { path: "/rest/api/2/issue", match: "EXACT", methods: ["POST"], queryKeys: [] },
       {
@@ -159,6 +185,20 @@ describe("dev runtime bootstrap template", () => {
       const policies = generateDevBootstrapPolicies(env);
       const jiraEnv = { ...env, AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32" };
       const jira = generateDevNetworkDeadlinePolicy(jiraEnv, false, false);
+      const legacyEndpoint = jira.previous.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru");
+      expect(legacyEndpoint).toEqual({ ...devBootstrapJiraEndpoint(), routes: devBootstrapJiraEndpoint().routes.filter((route) => route.path !== "/rest/api/2/issue/createmeta") });
+      const createPolicy = generateDevNetworkDeadlinePolicy({ ...jiraEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true" }, false, false);
+      expect(createPolicy.previous.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru")).toEqual(legacyEndpoint);
+      const assigneeEnv = { ...jiraEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "true", AWP_DEV_MATTERMOST_ENABLED: "true" };
+      const assigneePolicy = generateDevJiraAssigneeNetworkPolicy(assigneeEnv, true, false);
+      const oldJira = assigneePolicy.previous.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru")!;
+      const newJira = assigneePolicy.document.endpoints.find((endpoint) => endpoint.origin === "https://tasks.sberdevices.ru")!;
+      expect(newJira.routes).toEqual([...oldJira.routes, { path: "/rest/api/2/user", match: "EXACT", methods: ["GET"], queryKeys: ["username"] }]);
+      expect(assigneePolicy.ref.version).toBe(1);
+      expect(assigneePolicy.ref.id).not.toBe(assigneePolicy.previous.ref.id);
+      expect(assigneePolicy.previous).toEqual(generateDevNetworkDeadlinePolicy(assigneeEnv, true, false));
+      expect(() => new PinnedNetworkTransport({ ...assigneePolicy.document, ref: assigneePolicy.ref } as never)).not.toThrow();
+      expect(() => generateDevJiraAssigneeNetworkPolicy({ ...assigneeEnv, AWP_DEV_MM_JIRA_CREATE_ENABLED: "false" }, true, false)).toThrow("DEV_JIRA_ASSIGNEE_NETWORK_SCOPE_DENIED");
       expect(jira.previous.document).toMatchObject({ deadlineMs: 5000 });
       expect(jira.document).toEqual({ ...jira.previous.document, deadlineMs: 25_000 });
       expect(

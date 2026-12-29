@@ -27,7 +27,7 @@ import {
 import type { RuntimeEnvironment } from "../config/environment.ts";
 import type { CorporateConnectorGrant } from "../pilot/connector-authority.ts";
 import type { CorporateConnectorFactories } from "../pilot/connector-factories.ts";
-import { devJiraOnlyWorker } from "../pilot/deployment-config.ts";
+import { devJiraOnlyWorker, devMmCreateBindingsAllowed } from "../pilot/deployment-config.ts";
 import {
   devJiraHttpDiagnostic,
   jiraDiagnostic,
@@ -308,6 +308,8 @@ export function createQaJiraCorporateWorkerSteps(
     workspaceId: deployment.workspaceId,
     projectIds: deployment.projectIds,
     operations: ["request.create"],
+    mattermostCreateSource: "EXCLUDE" as const,
+    mattermostAssignSource: "EXCLUDE" as const,
   };
   const delivery = new TypeOrmCommandDeliveryStore(input.source);
   const effects = new JiraEffectRepository(input.source);
@@ -506,6 +508,7 @@ export function createQaJiraCorporateWorkerSteps(
                   pins,
                   observation,
                   createUnresolvedCorporateQaResponseChannels(),
+                  devMmCreateBindingsAllowed(deployment, process.env) ? { mattermostCreateBinding: true } : undefined,
                 ),
               {
                 attemptCount: dispatched.attemptCount,

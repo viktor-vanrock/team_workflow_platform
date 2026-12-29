@@ -2,6 +2,7 @@ import { DataSource } from "typeorm";
 import { describe, expect, it } from "vitest";
 
 import { M0260DevMmPoll1700000000260 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0260-dev-mm-poll.ts";
+import { M0285DevMmDialogueChoice1700000000285 } from "../../../packages/platform-persistence-typeorm/src/migrations/core/0285-dev-mm-dialogue-choice.ts";
 import { startPostgres } from "../../../packages/platform-testkit/src/postgres.ts";
 import { devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { DevMmPollStore } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts";
@@ -41,6 +42,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             devQaProjectId,
           ]);
           await new M0260DevMmPoll1700000000260().up(source.createQueryRunner());
+          await source.query(`CREATE TABLE identities(id uuid PRIMARY KEY);
+            CREATE TABLE dev_mm_clarifications(id uuid PRIMARY KEY);
+            UPDATE platform_schema_versions SET version=280 WHERE namespace='core'`);
+          await new M0285DevMmDialogueChoice1700000000285().up(source.createQueryRunner());
           expect(
             () =>
               new DevMmPollStore(source, { ...env, AWP_DEV_HERMES_MM_POLLING_ENABLED: undefined }),

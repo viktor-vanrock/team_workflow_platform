@@ -41,6 +41,7 @@ import {
 import { revalidateQaJiraRequestCreateEffect } from "./qa-worker-effect-gate.ts";
 
 export const qaJiraWorkerCapabilityKeys = Object.freeze(["operational-work-item"] as const);
+const localCommandFilter = { mattermostCreateSource: "EXCLUDE", mattermostAssignSource: "EXCLUDE" } as const;
 
 export interface QaJiraWorkerStep {
   run(): Promise<unknown>;
@@ -130,7 +131,7 @@ class QaJiraLocalWorkerRuntime {
   async recover(): Promise<number> {
     const now = new Date();
     const [commands, webhookReads, scheduled] = await Promise.all([
-      this.#delivery.recoverExpired(now, 50),
+      this.#delivery.recoverExpired(now, 50, localCommandFilter),
       this.#webhookOutbox.recoverExpired(now, 50),
       this.#refreshScheduler.run(now),
     ]);
@@ -144,6 +145,7 @@ class QaJiraLocalWorkerRuntime {
       new Date(now.getTime() + 15_000),
       20,
       qaJiraWorkerCapabilityKeys,
+      localCommandFilter,
     );
     for (const claim of claims) {
       const command = await this.#delivery.acknowledgeEnqueued(

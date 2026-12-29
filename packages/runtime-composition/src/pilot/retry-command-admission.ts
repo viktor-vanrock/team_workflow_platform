@@ -145,7 +145,7 @@ export function createPilotTransactionalAdmission(
 }
 
 /** Derive the pilot participant from the current server-side fence, never from an HTTP request. */
-export function createWorkerRetryAdmission(
+export function createWorkerPilotTransactionalAdmission(
   source: DataSource,
   fences: PilotFencePort,
   guard: Readonly<{
@@ -155,7 +155,7 @@ export function createWorkerRetryAdmission(
       context?: PilotEffectContext,
     ): Promise<ProjectEffectGuardSnapshot>;
   }>,
-): QaAutomationRetryCommandAdmission {
+) {
   const authority = {
     guard,
     async context(scope: ProjectScope, principalId: string): Promise<PilotEffectContext> {
@@ -177,7 +177,21 @@ export function createWorkerRetryAdmission(
       return context;
     },
   };
-  const admission = createPilotTransactionalAdmission(source, authority);
+  return createPilotTransactionalAdmission(source, authority);
+}
+
+export function createWorkerRetryAdmission(
+  source: DataSource,
+  fences: PilotFencePort,
+  guard: Readonly<{
+    assertEffectsAllowed(
+      scope: ProjectScope,
+      version?: number,
+      context?: PilotEffectContext,
+    ): Promise<ProjectEffectGuardSnapshot>;
+  }>,
+): QaAutomationRetryCommandAdmission {
+  const admission = createWorkerPilotTransactionalAdmission(source, fences, guard);
   const assertNotQuarantined = async (manager: EntityManager, command: ConnectorCommand) => {
     const rows = (await manager.query(
       `SELECT 1 FROM qa_automation_attempts successor

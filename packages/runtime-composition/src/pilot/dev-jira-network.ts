@@ -22,6 +22,12 @@ export function devBootstrapJiraEndpoint() {
         methods: ["GET"],
         queryKeys: ["jql", "fields", "maxResults", "startAt"],
       },
+      {
+        path: "/rest/api/2/issue/createmeta",
+        match: "EXACT" as const,
+        methods: ["GET"],
+        queryKeys: ["projectIds", "issuetypeIds", "expand"],
+      },
       { path: "/rest/api/2/issue", match: "EXACT" as const, methods: ["POST"], queryKeys: [] },
       {
         path: "/rest/api/2/issue/",

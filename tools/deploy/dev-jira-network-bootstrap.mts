@@ -18,9 +18,14 @@ export function generateDevJiraNetworkPolicy(env: NodeJS.ProcessEnv) {
   const vault = devBootstrapVaultEndpoint(env);
   if (vault.addressRanges.length !== 1 || vault.addressRanges[0] !== "172.18.0.143/32")
     throw new Error("DEV_JIRA_VAULT_CIDR_INVALID");
+  const jira = devBootstrapJiraEndpoint();
+  const jiraEndpoint = {
+    ...jira,
+    routes: jira.routes.filter((route) => route.path !== "/rest/api/2/issue/createmeta"),
+  };
   const document = {
     ...base.document,
-    endpoints: [...base.document.endpoints, devBootstrapJiraEndpoint(), vault],
+    endpoints: [...base.document.endpoints, jiraEndpoint, vault],
   };
   const ref = { id: "qa-jira-network", version: 1, contentHash: pilotContentHash(document) as `sha256:${string}` };
   return { kind: "NETWORK_POLICY" as const, ref, document, validUntil: base.validUntil };

@@ -222,9 +222,13 @@ function pinnedRequestCreateRuntime(
       ? {}
       : record(mapping.requestCreateFixedFields, "JIRA_PINNED_FIXED_FIELDS_INVALID");
   for (const fieldId of Object.keys(fixedFields)) {
+    const fixedLabels = fixedFields[fieldId];
+    const validFixedLabel = fieldId === "labels" && discriminatorStrategy === "LABEL" &&
+      markerStrategy === "LABEL" && Array.isArray(fixedLabels) && fixedLabels.length === 1 &&
+      typeof fixedLabels[0] === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(fixedLabels[0]);
     if (
       !outputFieldAllowlist.includes(fieldId) ||
-      !/^customfield_[1-9][0-9]*$/u.test(fieldId) ||
+      (!validFixedLabel && !/^customfield_[1-9][0-9]*$/u.test(fieldId)) ||
       fieldId === projectDiscriminator ||
       fieldId === acceptanceOutcome
     )

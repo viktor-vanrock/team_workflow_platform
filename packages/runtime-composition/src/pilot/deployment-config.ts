@@ -44,6 +44,22 @@ export interface DeploymentPolicy extends PolicyReferences {
   }>[];
   readonly endpoints: readonly Readonly<{ purpose: string; url: string; allowedOrigin: string }>[];
 }
+
+export function devMmCreateBindingsAllowed(
+  deployment: Pick<DeploymentPolicy, "workspaceId" | "projectIds" | "connectorBindings">,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" || deployment.projectIds.length !== 1 ||
+    !devMattermostEnabled(env, { workspaceId: deployment.workspaceId, projectId: deployment.projectIds[0]! }))
+    return false;
+  const jira = deployment.connectorBindings.filter((entry) => entry.provider === "jira");
+  const mattermost = deployment.connectorBindings.filter((entry) => entry.provider === "mattermost");
+  return jira.length === 2 && jira.every((entry) => entry.ref.version === 1) &&
+    new Set(jira.map((entry) => entry.ref.id)).size === 2 &&
+    jira.every((entry) => ["qa-jira-binding", "mm-jira-create-binding"].includes(entry.ref.id)) &&
+    mattermost.length === 1 && mattermost[0]!.ref.id === "qa-mattermost-binding" &&
+    mattermost[0]!.ref.version === 1;
+}
 const keys = new Set([
   "schemaVersion",
   "deploymentId",
@@ -229,17 +245,38 @@ export function parseDeploymentPolicy(
   for (const key of policyKeys) exactRef(input[key], local);
   if (!Array.isArray(input.connectorBindings)) throw new Error("REQUIRED_CONNECTOR_MISSING");
   const providers = new Set<string>();
+  const jiraRefs = new Map<string, unknown>();
+  const devMmCreate = !local && input.projectIds.length === 1 &&
+    options.env?.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true" &&
+    devMattermostEnabled(options.env ?? {}, {
+      workspaceId: input.workspaceId,
+      projectId: input.projectIds[0] as string,
+    });
   for (const value of input.connectorBindings) {
     const binding = object(value);
+    const ref = object(binding.ref);
+    const extraJira = binding.provider === "jira" && providers.has("jira") && devMmCreate &&
+      ref.version === 1 && typeof ref.id === "string" &&
+      ["qa-jira-binding", "mm-jira-create-binding"].includes(ref.id) &&
+      jiraRefs.size === 1 && !jiraRefs.has(ref.id) &&
+      [...jiraRefs].every(([id, version]) => version === 1 &&
+        ["qa-jira-binding", "mm-jira-create-binding"].includes(id));
     if (
       Object.keys(binding).some((key) => !["provider", "ref"].includes(key)) ||
       !["jira", "gitlab", "mattermost"].includes(String(binding.provider)) ||
-      providers.has(String(binding.provider))
+      (providers.has(String(binding.provider)) && !extraJira)
     )
       throw new Error("REQUIRED_CONNECTOR_MISSING");
     providers.add(String(binding.provider));
     exactRef(binding.ref, local);
+    if (binding.provider === "jira" && typeof ref.id === "string") jiraRefs.set(ref.id, ref.version);
   }
+  if (jiraRefs.size > 1 && (!providers.has("mattermost") ||
+    !input.connectorBindings.some((value) => {
+      const binding = object(value);
+      return binding.provider === "mattermost" && object(binding.ref).id === "qa-mattermost-binding" &&
+        object(binding.ref).version === 1;
+    }))) throw new Error("REQUIRED_CONNECTOR_MISSING");
   if (
     !local &&
     providers.size !== 3 &&

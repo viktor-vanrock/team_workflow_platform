@@ -18,7 +18,8 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-binding-cha
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-delivery.ts", () => ({
   deliverDevMmPoll: mocks.deliver,
 }));
-vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", () => ({
+vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-requests.ts")>(),
   answerDevMmPollRequest: mocks.answer,
 }));
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-store.ts", () => ({
@@ -38,6 +39,7 @@ vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-http.t
 vi.mock("../../../packages/runtime-composition/src/mattermost/dev-mm-poll-page.ts", () => ({
   readDevMmPollPage: async () => "ACCEPTED",
   readDevMmPollInput: async () => "@awp-bot мои запросы",
+  readDevMmPollDeliveryRoot: async () => "root",
 }));
 
 const author = "a".repeat(26);

@@ -79,6 +79,12 @@ export interface CorporateConnectorRequestAuthority {
     purpose: Purpose,
     signal: AbortSignal,
   ): Promise<boolean>;
+  authorizeJiraAssignmentRequest?(
+    binding: CorporateConnectorBinding,
+    url: URL,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<boolean>;
 }
 export interface CorporateConnectorFactoryOptions {
   readonly network: PinnedNetworkTransport;
@@ -287,8 +293,40 @@ export class CorporateConnectorFactories {
       const headers = new Headers(init.headers);
       if ([...headers.keys()].some((key) => /authorization|cookie|token|api-key/iu.test(key)))
         throw denied();
+      const assignment =
+        entry.binding.ref.id === "0f8d6676-95bd-4fc2-bda8-bf6d9f149107" &&
+        (init.method ?? "GET") === "PUT";
+      const authorizeAssignment = async () => {
+        if (!assignment) return;
+        if (
+          init.redirect !== "error" ||
+          typeof init.body !== "string" ||
+          init.body.length > 256 ||
+          [...headers.keys()].some((key) => key !== "content-type") ||
+          headers.get("content-type") !== "application/json" ||
+          !this.options.authority.authorizeJiraAssignmentRequest
+        )
+          throw denied();
+        let body: unknown;
+        try {
+          body = JSON.parse(init.body) as unknown;
+        } catch {
+          throw denied();
+        }
+        if (
+          !(await this.options.authority.authorizeJiraAssignmentRequest(
+            entry.binding,
+            url,
+            body,
+            signal,
+          ))
+        )
+          throw denied();
+      };
+      await authorizeAssignment();
       const purpose = await this.prepare(entry, url, init.method ?? "GET", signal);
       return this.withSecret(entry, purpose, signal, async (bytes) => {
+        await authorizeAssignment();
         const auth = entry.credentials.get(purpose)!.authentication;
         const value = token(bytes);
         if (auth === "JIRA_BASIC" && !/^[^:]+:.+$/u.test(value)) throw denied();

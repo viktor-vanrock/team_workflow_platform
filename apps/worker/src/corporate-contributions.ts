@@ -194,6 +194,16 @@ export function createCorporateWorkerContributions(
     createObservation: createCorporateJiraCreateObservationAuthority(input),
   });
   if (devJiraOnlyWorker({ component: "worker", env: process.env })) {
+    const devJiraRefreshEnabled = process.env.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED === "true";
+    const jiraRead = devJiraRefreshEnabled
+      ? createCorporateJiraAuthoritativeReadWorker({
+          ...input,
+          handler: createCorporateJiraAuthoritativeReadHandler(input),
+        })
+      : undefined;
+    const jiraRefresh = devJiraRefreshEnabled
+      ? createCorporateJiraBoundRefreshScheduler({ ...input, devDcRefreshEnv: process.env })
+      : undefined;
     const authorize = createCorporateProbeAuthorization({
       environment: input.environment,
       grants: input.grants,
@@ -227,10 +237,19 @@ export function createCorporateWorkerContributions(
     const contributions: NamedWorkerLoopContribution[] = [
       closeWorkerLoopContribution("qa-jira", {
         ...jira,
+        ...(jiraRead && jiraRefresh ? {
+          recovery: { run: async () => ({
+            commands: await jira.recovery.run(),
+            reads: await jiraRead.recover(),
+            scheduled: await jiraRefresh.run(),
+          }) },
+        } : {}),
         commands: {
           run: async () => {
             try {
-              return await jira.commands.run();
+              return jiraRead
+                ? { reads: await jiraRead.run(), commands: await jira.commands.run() }
+                : await jira.commands.run();
             } finally {
               await reportAmbiguous();
             }

@@ -20,7 +20,7 @@ import {
 
 export interface OutboundNetworkPolicy {
   readonly ref: ExactRevisionRef;
-  readonly mode: "CORPORATE" | "LOCAL_FIXTURE";
+  readonly mode: "CORPORATE" | "LOCAL_FIXTURE" | "DEV_HERMES";
   readonly validUntil: string;
   readonly deadlineMs: number;
   readonly maximumRequestBytes: number;
@@ -39,6 +39,7 @@ export interface OutboundNetworkPolicy {
 export interface NetworkTransportOptions {
   readonly resolve?: (hostname: string, signal: AbortSignal) => Promise<readonly string[]>;
   readonly tls?: Pick<ConnectionOptions, "ca" | "cert" | "key" | "passphrase">;
+  readonly devHermesEnv?: Readonly<Record<string, string | undefined>>;
 }
 type Endpoint = OutboundNetworkPolicy["endpoints"][number];
 export class NetworkRequestError extends Error {
@@ -118,7 +119,24 @@ export class PinnedNetworkTransport {
       if (
         !Number.isFinite(this.#expiresAt) ||
         this.#expiresAt <= Date.now() ||
-        !["CORPORATE", "LOCAL_FIXTURE"].includes(policy.mode) ||
+        !["CORPORATE", "LOCAL_FIXTURE", "DEV_HERMES"].includes(policy.mode) ||
+        (policy.mode === "DEV_HERMES" &&
+          (options.devHermesEnv?.AWP_ENVIRONMENT !== "NON_PROD" ||
+            options.devHermesEnv?.AWP_SUPERADMIN_ENVIRONMENT !== "dev" ||
+            (policy.endpoints[0]?.routes[0]?.path === "/v1/dev/mm-classify"
+              ? options.devHermesEnv?.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true"
+              : policy.endpoints[0]?.routes[0]?.path === "/v1/dev/mm-chat"
+                ? options.devHermesEnv?.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true"
+                : true) ||
+            policy.endpoints.length !== 1 ||
+            policy.endpoints[0]?.origin !== "http://hermes:3020" ||
+            policy.endpoints[0]?.addressRanges.length !== 1 ||
+            policy.endpoints[0]?.addressRanges[0] !== "10.203.158.199/32" ||
+            policy.endpoints[0]?.routes.length !== 1 ||
+            policy.endpoints[0]?.routes[0]?.match !== "EXACT" ||
+            policy.endpoints[0]?.routes[0]?.methods.length !== 1 ||
+            policy.endpoints[0]?.routes[0]?.methods[0] !== "POST" ||
+            policy.endpoints[0]?.routes[0]?.queryKeys.length !== 0)) ||
         !Number.isInteger(policy.deadlineMs) ||
         policy.deadlineMs < 1 ||
         policy.deadlineMs > 30_000 ||
@@ -138,9 +156,9 @@ export class PinnedNetworkTransport {
           url.origin !== endpoint.origin ||
           url.username ||
           url.password ||
-          (policy.mode === "CORPORATE"
-            ? url.protocol !== "https:"
-            : !["http:", "https:"].includes(url.protocol)) ||
+          (policy.mode === "CORPORATE" ? url.protocol !== "https:" :
+            policy.mode === "DEV_HERMES" ? url.protocol !== "http:" :
+              !["http:", "https:"].includes(url.protocol)) ||
           this.#ranges.has(endpoint.origin) ||
           !endpoint.routes.length ||
           endpoint.routes.length > 128
@@ -233,9 +251,9 @@ export class PinnedNetworkTransport {
         (address) =>
           !matches(this.#ranges.get(url.origin)!, address) ||
           matches(protectedAddresses, address) ||
-          (this.policy.mode === "CORPORATE"
-            ? matches(loopback, address)
-            : !matches(loopback, address)),
+          (this.policy.mode === "LOCAL_FIXTURE"
+            ? !matches(loopback, address)
+            : matches(loopback, address)),
       )
     )
       throw failure();

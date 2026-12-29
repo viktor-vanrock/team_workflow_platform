@@ -5,6 +5,7 @@ import {
   assertCurrentDevQaCreateConfiguration,
   assertCurrentQaOperationalConfiguration,
   deriveQaJiraRequestCreateCommandIdentity,
+  devMmCreateBindingsAllowed,
   devQaProjectId,
   devQaWorkspaceId,
   integrationConfigurationHash,
@@ -40,7 +41,8 @@ export function createCorporateQaIntakeConfiguration(
         !deployment.projectIds.includes(scope.projectId)
       )
         throw new Error("QA_SCOPE_DENIED");
-      const selected = await resolvePublishedQaProjectConfiguration(source, scope);
+      const selected = await resolvePublishedQaProjectConfiguration(source, scope,
+        devMmCreateBindingsAllowed(deployment, process.env) ? { mattermostCreateBinding: true } : undefined);
       await new TypeOrmProjectEffectGuard(source).assertEffectsAllowed(scope);
       const pin = (projectPins as readonly QaReadinessPins[]).find(
         (value) => value.workspaceId === scope.workspaceId && value.projectId === scope.projectId,
