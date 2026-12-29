@@ -30,6 +30,7 @@ export interface CommandIntent {
     agentRunId?: string;
     notificationIntentId?: string;
     mattermostCreateDraftId?: string;
+    mattermostAssignDraftId?: string;
   }>;
   readonly recoveryPolicy?: "SAFE_RETRY" | "LOOKUP_REQUIRED" | "NONE_AMBIGUOUS";
   readonly approvalRequired?: boolean;
@@ -71,6 +72,7 @@ export class CommandGateway {
       intent.source.agentRunId,
       intent.source.notificationIntentId,
       intent.source.mattermostCreateDraftId,
+      intent.source.mattermostAssignDraftId,
     ].filter(Boolean).length;
     if (sourceCount !== 1) throw new Error("COMMAND_SOURCE_EXACTLY_ONE_REQUIRED");
     const requestHash = sha256({

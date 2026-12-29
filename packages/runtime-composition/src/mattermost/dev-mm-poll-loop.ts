@@ -11,8 +11,13 @@ import {
 } from "../hermes/dev-mm-chat.ts";
 import { type DevMmDirectMessage, type DevMmDirectPlan, type DevMmThreadAction, type DevMmThreadPlan, parseDevMmContextClassification, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
 import type { createDevMmLabelledSearch } from "../jira/dev-mm-labelled-search.ts";
+import { devQaProjectId, devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
 import { createDevMmPreparedAgentBridge, type DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
+import { interpretDevMmAssignConfirmation } from "./dev-mm-assign-confirmation.ts";
+import type { createDevMmAssignContext } from "./dev-mm-assign-context.ts";
+import { deliverDevMmAssignResult } from "./dev-mm-assign-result-delivery.ts";
+import { DevMmAssignResultStore } from "./dev-mm-assign-result-store.ts";
 import { answerDevMmNamedAssignee } from "./dev-mm-assignee-answer.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
 import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
@@ -41,7 +46,7 @@ import {
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
 import { isDevMmPollThreadRootAvailable, readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadPublicDialogue, readDevMmPollThreadRoot, readDevMmPollVerifiedSource } from "./dev-mm-poll-page.ts";
 import { devMmPollBoundRateSeconds, devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
-import { currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import { currentDevMmPollAssignAuthority, currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
   answerDevMmPollRequest,
   devMmClassifiedIntent,
@@ -67,7 +72,10 @@ export function createDevMmPollLoop(input: {
   agentModel?: DevMmAgentModel;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
   createContext?: Parameters<typeof processDevMmDirect>[0]["createContext"];
+  assignContext?: (context: { authorId: string; principalId: string; channelId: string; rootId: string;
+    fetchPage: (page: number, perPage: number) => Promise<unknown>; renew: () => Promise<void> }) => ReturnType<typeof createDevMmAssignContext>;
   deliverCreateResults?: boolean;
+  deliverAssignResults?: boolean;
   classify?: (message: string) => Promise<unknown>;
   planThread?: (rootMessage: string, message: string, history: string[], dialogue?: DevMmDirectMessage[]) => Promise<DevMmThreadAction | DevMmThreadPlan>;
   planDirect?: (history: DevMmDirectMessage[]) => Promise<DevMmDirectPlan>;
@@ -102,6 +110,7 @@ export function createDevMmPollLoop(input: {
   if (input.bindingOrigin !== undefined && input.bindingOrigin !== devMmBindingExpectedOrigin)
     throw new Error("DEV_MM_BINDING_ORIGIN_DENIED");
   const store = new DevMmPollStore(input.source, input.env);
+  const assignResults = input.deliverAssignResults ? new DevMmAssignResultStore(input.source, input.env) : undefined;
   const http = new DevMmPollHttp(input.authorization, input.get, input.clock);
   const owner = randomUUID();
   const clock = input.clock ?? Date.now;
@@ -110,6 +119,8 @@ export function createDevMmPollLoop(input: {
   let running = false;
   let resultCursor: string | null = null;
   let nextResultAt = 0;
+  let assignResultCursor: string | null = null;
+  let nextAssignResultAt = 0;
   return {
     async run(): Promise<void> {
       if (stopped || running || clock() < nextAt) return;
@@ -164,6 +175,16 @@ export function createDevMmPollLoop(input: {
             console.log(`DEV_MM_CREATE_RESULT code=${outcome}`);
           }
         }
+        if (assignResults && clock() >= nextAssignResultAt) {
+          const result = await assignResults.next(lease, assignResultCursor);
+          assignResultCursor = result?.id ?? null;
+          if (result) {
+            nextAssignResultAt = clock() + devMmPollBoundRateSeconds * 1_000;
+            const outcome = await deliverDevMmAssignResult({ store: assignResults, poll: store, lease, result,
+              authorization: input.authorization, post: input.post, fetchPage });
+            console.log(`DEV_MM_ASSIGN_RESULT code=${outcome}`);
+          }
+        }
         if (input.openDirect && input.planDirect && input.classify && input.readAssigneeIdentity && input.toolPlan &&
           input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED === "true") {
           await store.cleanupDirect(lease);
@@ -205,9 +226,29 @@ export function createDevMmPollLoop(input: {
             previewPostId: session.botPostId, previewDigest: session.botMessageDigest, fetchPage }))) return null;
           return session;
         };
+        const readAssignSession = async (rootId: string, authorId: string) => {
+          if (!input.assignContext || !input.agentModel) return null;
+          const row = await input.source.transaction(async (manager) => {
+            const authority = await currentDevMmPollAssignAuthority(manager, input.env, authorId, ["INTERNAL"]);
+            if (authority.state !== "ALLOWED") return null;
+            const rows = await manager.query(`SELECT source_post_id,preview_post_id,preview_digest FROM dev_mm_assign_drafts
+              WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND root_post_id=$4
+              AND author_mm_user_id=$5 AND principal_id=$6 AND state='PRESENTED' AND expires_at>clock_timestamp()
+              ORDER BY created_at DESC LIMIT 2`, [devQaWorkspaceId, devQaProjectId, devMattermostChannelId,
+              rootId, authorId, authority.principalId]) as { source_post_id: string; preview_post_id: string; preview_digest: string }[];
+            return rows.length === 1 ? rows[0]! : null;
+          });
+          if (!row) return null;
+          const source = await readDevMmPollVerifiedSource({ postId: row.source_post_id, authorId, fetchPage, allowUnmentioned: true });
+          if (!source || (source.rootId || source.postId) !== rootId ||
+            !(await isDevMmPollThreadRootAvailable({ rootId, fetchPage })) ||
+            !(await verifyDevMmCreateThreadPreview({ channelId: devMattermostChannelId, rootId,
+              previewPostId: row.preview_post_id, previewDigest: row.preview_digest, fetchPage }))) return null;
+          return row;
+        };
         const page = await readDevMmPollPage({ lease, store, fetchPage,
-          ...(input.createContext && input.agentModel ? { acceptThreadReply: async (post: { rootId: string; authorId: string }) =>
-            !!(await readSession(post.rootId, post.authorId)) } : {}) });
+          ...((input.createContext || input.assignContext) && input.agentModel ? { acceptThreadReply: async (post: { rootId: string; authorId: string }) =>
+            !!(await readSession(post.rootId, post.authorId)) || !!(await readAssignSession(post.rootId, post.authorId)) } : {}) });
         if (page === "ANCHOR_MISSING") {
           anchorMissing = true;
           stopped = true;
@@ -225,10 +266,11 @@ export function createDevMmPollLoop(input: {
           return;
         }
         const addressedMessage = await readDevMmPollInput({ ...item, fetchPage });
-        const unmentionedSource = addressedMessage === null && input.createContext && input.agentModel
+        const unmentionedSource = addressedMessage === null && (input.createContext || input.assignContext) && input.agentModel
           ? await readDevMmPollVerifiedSource({ ...item, fetchPage, allowUnmentioned: true }) : null;
         const activeSession = unmentionedSource?.rootId ? await readSession(unmentionedSource.rootId, item.authorId) : null;
-        const message = addressedMessage ?? (activeSession ? unmentionedSource?.message : null) ?? null;
+        const activeAssignSession = unmentionedSource?.rootId ? await readAssignSession(unmentionedSource.rootId, item.authorId) : null;
+        const message = addressedMessage ?? (activeSession || activeAssignSession ? unmentionedSource?.message : null) ?? null;
         if (message === null) {
           await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
@@ -255,6 +297,84 @@ export function createDevMmPollLoop(input: {
             const current = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
             return current.state === "ALLOWED" && current.principalId === principalId;
           };
+          if (input.assignContext && input.agentModel) {
+            const assignAuthority = await input.source.transaction((manager) =>
+              currentDevMmPollAssignAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+            if (assignAuthority.state === "ALLOWED" && assignAuthority.principalId === principalId) {
+              const authorizeAssign = async () => {
+                const current = await input.source.transaction((manager) =>
+                  currentDevMmPollAssignAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+                return current.state === "ALLOWED" && current.principalId === principalId;
+              };
+              const assignment = input.assignContext({ authorId: item.authorId, principalId,
+                channelId: devMattermostChannelId, rootId: deliveryRoot, fetchPage,
+                renew: async () => await store.renew(lease!) });
+              if (interpretDevMmAssignConfirmation(message) === "CONFIRM") {
+                const confirmed = await assignment.confirm(item.postId);
+                if (confirmed.state === "CONFIRMED") {
+                  await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+                    threadRootId: deliveryRoot, text: "Подтверждение получено. Изменение исполнителя поставлено в очередь.",
+                    beforeThreadSend: async () => await authorizeAssign() && await readDeliveryRoot() === deliveryRoot,
+                    post: input.post, clock });
+                  return;
+                }
+              }
+              if (/\bRNDB2C-[1-9][0-9]*\b/iu.test(message) &&
+                /(?:назнач|исполнител|перекин|переда|смен|измен|assign)/iu.test(message)) {
+                try {
+                  const readAssignMessages = async () => {
+                    const messages: { role: "user"; content: string }[] = [];
+                    if (deliveryRoot !== item.postId && /(?<!\p{L})(?:него|неё|нее|его|её|ее)(?!\p{L})/iu.test(message)) {
+                      const root = await readDevMmPollVerifiedSource({ postId: deliveryRoot, authorId: item.authorId, fetchPage });
+                      const history = await readDevMmPollThreadHistory({ postId: item.postId, rootId: deliveryRoot,
+                        authorId: item.authorId, fetchPage });
+                      for (const entry of [...(root ? [root] : []), ...history]) {
+                        if (await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true))
+                          messages.push({ role: "user", content: entry.message });
+                      }
+                    }
+                    messages.push({ role: "user", content: message });
+                    while (messages.length > 1 && (messages.length > 30 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 12000))
+                      messages.shift();
+                    return messages;
+                  };
+                  const assignMessages = await readAssignMessages();
+                  const prepared = await assignment.prepare({ messages: assignMessages,
+                    sourcePostId: item.postId, expiresAt: new Date(clock() + 600_000) });
+                  if (prepared.state !== "NO_INTENT") {
+                    const text = prepared.state === "PREVIEW" ? prepared.presentation.text :
+                      prepared.state === "ISSUE_NOT_FOUND" ? "Задача не найдена или недоступна." :
+                      prepared.state === "ASSIGNEE_NOT_FOUND" ? "Исполнитель не найден." :
+                      prepared.state === "AMBIGUOUS" ? "Найдено несколько исполнителей. Уточните логин." :
+                      prepared.state === "ASSIGNEE_UNAVAILABLE" ? "Не удалось подтвердить аккаунт исполнителя в Jira." :
+                      prepared.state === "ALREADY_ASSIGNED" ? "Этот исполнитель уже назначен." :
+                      "Данные задачи изменились. Повторите запрос.";
+                    await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+                      threadRootId: deliveryRoot, text, post: input.post, clock,
+                      beforeThreadSend: async () => await authorizeAssign() && await readDeliveryRoot() === deliveryRoot &&
+                        JSON.stringify(await readAssignMessages()) === JSON.stringify(assignMessages) &&
+                        (prepared.state !== "PREVIEW" || await prepared.presentation.beforeSend()),
+                      ...(prepared.state === "PREVIEW" ? { onDeliveredThreadPost: prepared.presentation.onDeliveredPost } : {}) });
+                    return;
+                  }
+                } catch (error) {
+                  console.log(`DEV_MM_AGENT stage=ASSIGN_THREAD code=${devMmAgentFailure(error)}`);
+                  await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+                    threadRootId: deliveryRoot, text: "Не удалось подготовить изменение исполнителя. Попробуйте позже.",
+                    beforeThreadSend: async () => await authorizeAssign() && await readDeliveryRoot() === deliveryRoot,
+                    post: input.post, clock });
+                  return;
+                }
+              }
+            }
+          }
+          if (input.assignContext && interpretDevMmAssignConfirmation(message) === "CONFIRM") {
+            await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+              threadRootId: deliveryRoot, text: "Не удалось подтвердить изменение исполнителя. Повторите запрос.",
+              beforeThreadSend: async () => await authorize() && await readDeliveryRoot() === deliveryRoot,
+              post: input.post, clock });
+            return;
+          }
           if (input.createContext && input.agentModel) {
             const createAuthority = await input.source.transaction((manager) =>
               currentDevMmPollCreateAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
@@ -289,7 +409,11 @@ export function createDevMmPollLoop(input: {
                 const appendTurn = async (entry: { postId: string; message: string }) => {
                   const turn = await store.readCreateThreadTurn(lease!, { rootId: deliveryRoot, authorId: item.authorId,
                     principalId, sourcePostId: entry.postId, sourceText: entry.message });
-                  if (!turn) return;
+                  if (!turn) {
+                    if (await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true))
+                      messages.push({ role: "user", content: entry.message });
+                    return;
+                  }
                   const answer = await readDevMmCreateThreadPreview({ channelId: devMattermostChannelId, rootId: deliveryRoot,
                     previewPostId: turn.botPostId, previewDigest: turn.botMessageDigest, fetchPage });
                   if (answer === null) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
@@ -305,7 +429,10 @@ export function createDevMmPollLoop(input: {
                 const expected = await store.listCreateThreadTurns(lease!, deliveryRoot, item.authorId, principalId);
                 if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort())) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
                 messages.push({ role: "user", content: message });
-                while (messages.length > 1 && (messages.length > 30 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 12000)) messages.splice(0, 2);
+                while (messages.length > 1 && (messages.length > 30 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 12000)) {
+                  messages.shift();
+                  if (messages[0]?.role === "assistant") messages.shift();
+                }
                 return messages;
               };
               let createMessages: Awaited<ReturnType<typeof readCreateMessages>>;

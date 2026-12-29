@@ -21,6 +21,10 @@
    Скрипт отклоняет включение с выключенным classifier/chat/agent.
    Bootstrap получает agent/create gates из Helm values и публикует отдельную
    create-привязку. Порядок jobs сохраняется: workspace → QA API/bootstrap → worker.
+   Для смены исполнителя оба job должны получить одинаковое значение
+   `AWP_DEV_MM_JIRA_ASSIGN_ENABLED`; в dev CI оно включено по умолчанию.
+   При включённой смене исполнителя создание, classifier, chat и agent также
+   должны быть включены. В production этот флаг автоматически не включается.
 6. Убедиться, что API и worker используют актуальные deployment version, pins,
    Vault-конфигурацию и образ одного выпуска. Не переносить вручную старый JSON
    с двумя Jira-привязками в процесс с выключенным флагом.
@@ -68,7 +72,7 @@ POST уведомления нет. Статус запроса остаётся
    запросы: уже начатый Jira POST нельзя отменить выключением флага. Для
    `DISPATCHING`/`AMBIGUOUS` сохранить журнал и провести сверку; не повторять POST.
 2. В одном согласованном dev-пайплайне задать
-   `AWP_DEV_MM_JIRA_CREATE_ENABLED=false`, оставив Mattermost/polling и базовый
+   `AWP_DEV_MM_JIRA_CREATE_ENABLED=false` и `AWP_DEV_MM_JIRA_ASSIGN_ENABLED=false`, оставив Mattermost/polling и базовый
    QA-контур включёнными. Сначала выполнить QA API/bootstrap, затем worker.
 3. Bootstrap транзакционно снимает текущий указатель только дополнительной
    project binding и публикует deployment без `mm-jira-create-binding`.

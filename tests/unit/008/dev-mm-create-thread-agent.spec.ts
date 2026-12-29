@@ -24,7 +24,7 @@ it("limits group creation to creation tools and rechecks read results before del
 
 it.each([
   ["AMBIGUOUS", "Уточните его логин"],
-  ["ASSIGNEE_UNBOUND", "нет подтверждённой привязки Jira"],
+  ["ASSIGNEE_UNBOUND", "Не удалось подтвердить Jira-аккаунт"],
   ["ASSIGNEE_CHANGED", "Данные исполнителя изменились"],
 ])("reports the verified preparation state %s without trusting the model's answer", async (state, expected) => {
   const runtime = { readSkills: [], proposal: { skill: { name: "prepare_task_creation", description: "", parameters: {},
@@ -36,6 +36,32 @@ it.each([
   expect(result.answer).toContain(expected);
   expect(result.answer).toContain("Задача ещё не создана");
   expect(result.proposal).toBeUndefined();
+});
+
+it("does not prepare an assignee invented by the model or present only in a bot response", async () => {
+  const execute = vi.fn();
+  const runtime = { readSkills: [], proposal: { skill: { name: "prepare_task_creation", description: "", parameters: {}, execute },
+    proposal: () => null, revalidate: async () => true } };
+  const model = vi.fn().mockResolvedValueOnce({ toolCalls: [{ id: "call", name: "prepare_task_creation",
+    arguments: { summary: "task", description: "work", assigneeQuery: "Ивашкин" } }] })
+    .mockResolvedValueOnce({ answer: "Задача создана" });
+  const result = await runDevMmCreateThreadAgent({ messages: [{ role: "assistant", content: "Ивашкин" },
+    { role: "user", content: "Создай задачу на него" }], model, runtime: runtime as never, authorize: async () => true });
+  expect(execute).not.toHaveBeenCalled();
+  expect(result.answer).toContain("Уточните имя или логин исполнителя");
+});
+
+it("accepts an assignee named in the same author's earlier message", async () => {
+  const execute = vi.fn(async () => ({ state: "ASSIGNEE_UNBOUND" }));
+  const runtime = { readSkills: [], proposal: { skill: { name: "prepare_task_creation", description: "", parameters: {}, execute },
+    proposal: () => null, revalidate: async () => true } };
+  const args = { summary: "task", description: "work", assigneeQuery: "Ивашкин" };
+  const model = vi.fn().mockResolvedValueOnce({ toolCalls: [{ id: "call", name: "prepare_task_creation", arguments: args }] })
+    .mockResolvedValueOnce({ answer: "Уточните данные" });
+  await runDevMmCreateThreadAgent({ messages: [{ role: "user", content: "Сколько задач у Ивашкина?" },
+    { role: "user", content: "Создай задачу task с описанием work на него" }],
+  model, runtime: runtime as never, authorize: async () => true });
+  expect(execute).toHaveBeenCalledWith(args);
 });
 
 it.each([

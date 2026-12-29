@@ -5,9 +5,11 @@ import type { DataSource, EntityManager } from "typeorm";
 import { assertExactRevisionRef, type ExactRevisionRef } from "@awp/platform-core";
 
 import { loadDevMmCreatePublishedTarget } from "../jira/dev-mm-create-published-target.ts";
+import { createDevMmCreateUserHttp } from "../jira/dev-mm-create-user-http.ts";
 import { type DeploymentPolicy,devMmCreateBindingsAllowed } from "../pilot/deployment-config.ts";
 import { devQaWorkspaceId } from "../pilot/dev-qa-config.ts";
 import { findDevMmCreateAssignees, resolveDevMmCreateAssignee } from "./dev-mm-create-assignee.ts";
+import { resolveDevMmCreateAssigneeWithOidc } from "./dev-mm-create-assignee-resolver.ts";
 import { createDevMmCreateProposalSkill } from "./dev-mm-create-proposal-skill.ts";
 import { revalidateDevMmCreateDraft } from "./dev-mm-create-revalidate.ts";
 import { createDevMmCreateRuntimeSkills } from "./dev-mm-create-runtime-skills.ts";
@@ -21,6 +23,7 @@ export function createDevMmCreateRuntime(input: {
   principalId: string;
   connectionId: string;
   providerNamespace: string;
+  identityIssuer?: string;
   profileRef: ExactRevisionRef;
   mappingRef: ExactRevisionRef;
   endpoint: string;
@@ -59,9 +62,13 @@ export function createDevMmCreateRuntime(input: {
   const findAssignees = async (query: string) => await input.source.transaction(async (manager) =>
     await findDevMmCreateAssignees({ manager, workspaceId: devQaWorkspaceId, connectionId: input.connectionId,
       providerNamespace: input.providerNamespace, query, authorize: async () => await authorizeIn(manager) }));
-  const resolveAssignee = async (principalId: string) => await input.source.transaction(async (manager) =>
-    await resolveDevMmCreateAssignee({ manager, workspaceId: devQaWorkspaceId, connectionId: input.connectionId,
-      providerNamespace: input.providerNamespace, principalId, authorize: async () => await authorizeIn(manager) }));
+  const jiraUserIsActive = createDevMmCreateUserHttp({ endpoint: input.endpoint, transport: input.transport });
+  const resolveAssignee = async (principalId: string) => await input.source.transaction(async (manager) => {
+    const params = { manager, workspaceId: devQaWorkspaceId, connectionId: input.connectionId,
+      providerNamespace: input.providerNamespace, principalId, authorize: async () => await authorizeIn(manager) };
+    return input.identityIssuer ? await resolveDevMmCreateAssigneeWithOidc({ ...params,
+      issuer: input.identityIssuer, jiraUserIsActive }) : await resolveDevMmCreateAssignee(params);
+  });
   const dependencies = { authorize, target, findAssignees, resolveAssignee };
   return {
     readSkills: createDevMmCreateRuntimeSkills({ ...input, options: target }),

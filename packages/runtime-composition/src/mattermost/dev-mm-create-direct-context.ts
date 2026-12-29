@@ -18,6 +18,7 @@ export function createDevMmCreateDirectContext(input: {
   env: NodeJS.ProcessEnv;
   deployment: DeploymentPolicy;
   connectionId: string;
+  identityIssuer?: string;
   profileRef: ExactRevisionRef;
   mappingRef: ExactRevisionRef;
   bindingRef: ExactRevisionRef;

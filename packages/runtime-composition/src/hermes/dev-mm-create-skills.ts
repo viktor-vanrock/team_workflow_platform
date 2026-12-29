@@ -22,7 +22,7 @@ export const devMmCreateOptionsDefinition: Omit<DevMmAgentTool, "execute"> = {
 
 export const devMmCreateFindAssigneesDefinition: Omit<DevMmAgentTool, "execute"> = {
   name: "find_awp_task_assignees",
-  description: "Find people in the current AWP workspace for task assignment. An empty result means no matching active workspace member was found; jiraBound=false means the person exists but has no verified Jira binding. If several match, ask the user to choose. If no suitable person exists, explain and ask for confirmation before preparing an unassigned task.",
+  description: "Find people in the current AWP workspace for task assignment. An empty result means no matching active workspace member was found. jiraBound only indicates an explicit Jira binding; a person without one may still be eligible, so use prepare_task_creation to check. If several match, ask the user to choose. If no suitable person exists, explain and ask for confirmation before preparing an unassigned task.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -39,7 +39,7 @@ export const devMmCreateStatusDefinition: Omit<DevMmAgentTool, "execute"> = {
 
 export const devMmCreateProposalDefinition: Omit<DevMmAgentTool, "execute"> = {
   name: "prepare_task_creation",
-  description: "Prepare a task for the user's review, without creating it. When the user has supplied a title, description and assignee in the current conversation, call this tool using those values, including an assignee name even if it is not a login; the tool resolves the assignee. Do not ask for information already supplied. If a field is missing, ask for it. Do not ask for or set a priority. Use null for assignee only when the user explicitly requests no assignee. The task is not created until the user explicitly confirms the server's preview.",
+  description: "Prepare a task for the user's review, without creating it. When the user has supplied a title, description and assignee in the current conversation, call this tool using those values, including an assignee name even if it is not a login; the tool resolves the assignee. A reference such as 'на него' may refer only to an unambiguous person named in this user's own messages; if uncertain, ask for the name. Do not ask for information already supplied. If a field is missing, ask for it. Do not ask for or set a priority. Use null for assignee only when the user explicitly requests no assignee. The task is not created until the user explicitly confirms the server's preview.",
   parameters: {
     type: "object",
     additionalProperties: false,

@@ -159,7 +159,7 @@ for chat_enabled in true false; do
     exit 1
   fi
 done
-for flag in AWP_DEV_HERMES_MM_AGENT_ENABLED AWP_DEV_MM_JIRA_CREATE_ENABLED; do
+for flag in AWP_DEV_HERMES_MM_AGENT_ENABLED AWP_DEV_MM_JIRA_CREATE_ENABLED AWP_DEV_MM_JIRA_ASSIGN_ENABLED; do
   if grep -F -- "- name: $flag" "$check_dir/qa-api.yaml" >/dev/null; then
     echo "$flag must be omitted from bootstrap by default" >&2
     exit 1
@@ -201,6 +201,17 @@ helm template worker "$check_dir/chart" -f envs/dev/worker.yaml -f envs/dev/work
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
   --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-chat.yaml"
 grep -E 'AWP_DEV_HERMES_MM_CHAT_ENABLED: *["\047]?true' "$check_dir/worker-chat.yaml" >/dev/null
+for enabled in true false; do
+  helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
+    --set-string "configMap.config.AWP_DEV_MM_JIRA_ASSIGN_ENABLED=$enabled" \
+    --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \
+    --set-string "podAnnotations.awp\\.sberdevices\\.ru/image-digest=$digest" > "$check_dir/worker-assign.yaml"
+  grep -E "AWP_DEV_MM_JIRA_ASSIGN_ENABLED: *[\"\047]?$enabled" "$check_dir/worker-assign.yaml" >/dev/null
+done
+if grep -F 'AWP_DEV_MM_JIRA_ASSIGN_ENABLED' "$check_dir/worker.yaml" >/dev/null; then
+  echo 'worker Jira assignment must be disabled by default' >&2
+  exit 1
+fi
 helm template worker "$check_dir/chart" -f envs/dev/worker.yaml \
   --set-string "configMap.config.AWP_DEV_JIRA_STATUS_REFRESH_ENABLED=true" \
   --set-string "configMap.config.AWP_RUNTIME_IMAGE_DIGEST=$digest" \

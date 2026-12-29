@@ -88,6 +88,7 @@ export * from "./jira/corporate-create-observation.ts";
 export * from "./jira/corporate-ingress.ts";
 export * from "./jira/corporate-issue-observation.ts";
 export * from "./jira/corporate-response-channels.ts";
+export * from "./jira/dev-mm-assign-worker.ts";
 export * from "./jira/dev-mm-create-worker.ts";
 export * from "./jira/dev-mm-labelled-search-http.ts";
 export * from "./jira/profile-validation.ts";

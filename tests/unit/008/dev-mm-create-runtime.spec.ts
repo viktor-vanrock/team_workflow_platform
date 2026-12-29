@@ -29,7 +29,7 @@ const deployment = { workspaceId, projectIds: [projectId], connectorBindings: [
   { provider: "jira", ref: ref("qa-jira-binding") }, { provider: "jira", ref: ref("mm-jira-create-binding") },
   { provider: "mattermost", ref: ref("qa-mattermost-binding") },
 ] };
-const manager = {};
+const manager = { query: vi.fn() };
 const renew = vi.fn();
 const input = { source: { isInitialized: true, transaction: async (work: (manager: object) => unknown) => await work(manager) },
   env, deployment, authorId: "a".repeat(26), principalId, connectionId, providerNamespace: "jira.local",
@@ -66,6 +66,24 @@ it("rejects publication changes and revoked create access", async () => {
   await expect(runtime.readSkills[0]!.execute({})).rejects.toThrow("DEV_MM_CREATE_TARGET_CHANGED");
   mocks.authority.mockResolvedValue({ state: "DENIED" });
   await expect(runtime.readSkills[0]!.execute({})).rejects.toThrow("DEV_MM_CREATE_ACCESS_DENIED");
+});
+
+it("resolves an authenticated OIDC login and rechecks it before dispatch", async () => {
+  mocks.resolve.mockResolvedValue({ state: "UNBOUND" });
+  manager.query.mockResolvedValue([{ username: "ivan" }]);
+  const transport = vi.fn(async () => new Response(JSON.stringify({ name: "ivan", active: true }), { status: 200 }));
+  const runtime = createDevMmCreateRuntime({ ...input, transport, identityIssuer: "https://issuer.example/realm" } as never);
+  await expect(runtime.proposal.skill.execute({ summary: "Название", description: "Описание", assigneeQuery: "Иван" }))
+    .resolves.toEqual({ state: "PREVIEW_REQUIRED", assigneeState: "SELECTED" });
+  const draft = runtime.proposal.proposal();
+  expect(draft).toMatchObject({ fields: { assignee: { name: "ivan" } } });
+  await expect(runtime.revalidate(draft)).resolves.toBe(true);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport).toHaveBeenCalledWith(expect.objectContaining({
+    href: "https://tasks.sberdevices.ru/rest/api/2/user?username=ivan",
+  }), expect.anything());
+  transport.mockImplementation(async () => new Response(JSON.stringify({ name: "ivan", active: false }), { status: 200 }));
+  await expect(runtime.revalidate(draft)).resolves.toBe(false);
 });
 
 it("fails closed when the feature is disabled", () => {

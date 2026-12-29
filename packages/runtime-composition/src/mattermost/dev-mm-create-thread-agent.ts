@@ -20,7 +20,11 @@ export async function runDevMmCreateThreadAgent(input: {
   } }));
   let preparationState: string | undefined;
   const proposalSkill = { ...input.runtime.proposal.skill, execute: async (args: unknown) => {
-    const result = await input.runtime.proposal.skill.execute(args);
+    const query = args && typeof args === "object" && "assigneeQuery" in args ? args.assigneeQuery : undefined;
+    const grounded = typeof query !== "string" || (query.trim().length >= 2 && input.messages.some((message) =>
+      message.role === "user" && "content" in message && typeof message.content === "string" &&
+      message.content.toLocaleLowerCase("ru").includes(query.toLocaleLowerCase("ru"))));
+    const result = grounded ? await input.runtime.proposal.skill.execute(args) : { state: "ASSIGNEE_CONTEXT_REQUIRED" };
     preparationState = result && typeof result === "object" && "state" in result && typeof result.state === "string"
       ? result.state : undefined;
     return result;
@@ -43,8 +47,9 @@ export async function runDevMmCreateThreadAgent(input: {
     ? assigneeSearch.state : undefined;
   const candidates = assigneeSearch && typeof assigneeSearch === "object" && "candidates" in assigneeSearch &&
     Array.isArray(assigneeSearch.candidates) ? assigneeSearch.candidates : undefined;
-  const answer = preparationState === "AMBIGUOUS" ? "Исполнитель найден неоднозначно. Уточните его логин. Задача ещё не создана."
-    : preparationState === "ASSIGNEE_UNBOUND" ? "У исполнителя нет подтверждённой привязки Jira. Укажите другого исполнителя или напишите, что исполнитель не нужен. Задача ещё не создана."
+  const answer = preparationState === "ASSIGNEE_CONTEXT_REQUIRED" ? "Уточните имя или логин исполнителя. Задача ещё не создана."
+    : preparationState === "AMBIGUOUS" ? "Исполнитель найден неоднозначно. Уточните его логин. Задача ещё не создана."
+    : preparationState === "ASSIGNEE_UNBOUND" ? "Не удалось подтвердить Jira-аккаунт исполнителя. Укажите другого исполнителя или напишите, что исполнитель не нужен. Задача ещё не создана."
       : preparationState === "ASSIGNEE_CHANGED" ? "Данные исполнителя изменились. Уточните его логин. Задача ещё не создана."
         : searchState === "TOO_MANY" || (searchState === "OK" && candidates && candidates.length > 1)
           ? "Исполнитель найден неоднозначно. Уточните его логин. Задача ещё не создана."

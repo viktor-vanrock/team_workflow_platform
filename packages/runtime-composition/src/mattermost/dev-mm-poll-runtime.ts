@@ -23,6 +23,9 @@ import { VaultHttpClient, type VaultWorkloadCredentials } from "../security/vaul
 import { secretAllowedUseHash, VaultSecretResolver } from "../security/vault-secret-resolver.ts";
 import { devMattermostEndpoint } from "./dev-mattermost-policy.ts";
 import { createDevMmRemoteAgentModel } from "./dev-mm-agent-remote.ts";
+import { enqueueDevMmAssignCommand } from "./dev-mm-assign-command.ts";
+import { createDevMmAssignContext } from "./dev-mm-assign-context.ts";
+import { createDevMmAssignWorkerSupport } from "./dev-mm-assign-worker-support.ts";
 import { devMmBindingBrowserOrigin } from "./dev-mm-binding-origin.ts";
 import { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { isDevMmClarificationActive } from "./dev-mm-clarifications.ts";
@@ -43,7 +46,7 @@ export async function createDevMmPollRuntime(input: {
   credentials: VaultWorkloadCredentials;
   validUntil: string;
   deployment?: DeploymentPolicy;
-  creation?: { connectionId: string; bindingRef: ExactRevisionRef; profileRef: ExactRevisionRef; mappingRef: ExactRevisionRef;
+  creation?: { connectionId: string; identityIssuer?: string; bindingRef: ExactRevisionRef; profileRef: ExactRevisionRef; mappingRef: ExactRevisionRef;
     endpoint: string; transport: typeof fetch; admission: Parameters<typeof createDevMmCreateDirectContext>[0]["admission"] };
   ca?: string;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
@@ -293,11 +296,20 @@ export async function createDevMmPollRuntime(input: {
   };
   if (input.creation && (!input.deployment || input.env.AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED !== "true" ||
     input.env.AWP_DEV_HERMES_MM_AGENT_ENABLED !== "true")) throw new Error("DEV_MM_CREATE_RUNTIME_CONFIG_INVALID");
+  if (input.env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED === "true" && (!input.creation || !input.deployment ||
+    input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED !== "true"))
+    throw new Error("DEV_MM_ASSIGN_RUNTIME_CONFIG_INVALID");
   const createSupport = input.creation && input.deployment ? createDevMmCreateWorkerSupport({
     source: input.source, env: input.env, deployment: input.deployment, ...input.creation,
     providerNamespace: "jira.local", model: createDevMmRemoteAgentModel({ request: requestPlan }), open: openDirect,
     fetchPublicPage: async (page, perPage) => await new DevMmPollHttp(authorization, async (path) => await fetch("GET", path)).page(page, perPage),
   }) : undefined;
+  const assignSupport = input.env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED === "true" && input.creation && input.deployment
+    ? createDevMmAssignWorkerSupport({
+        source: input.source, env: input.env, deployment: input.deployment, ...input.creation,
+        fetchPage: async (page, perPage) => await new DevMmPollHttp(authorization, async (path) => await fetch("GET", path)).page(page, perPage),
+      })
+    : undefined;
   const loop = createDevMmPollLoop({
     source: input.source,
     env: input.env,
@@ -306,6 +318,20 @@ export async function createDevMmPollRuntime(input: {
     ...(input.readTask ? { readTask: input.readTask } : {}),
     authorization,
     ...(input.creation ? { deliverCreateResults: true } : {}),
+    ...(assignSupport ? { deliverAssignResults: true } : {}),
+    ...(assignSupport && input.creation && input.deployment ? { assignContext: (context) => {
+      const creation = input.creation!;
+      return createDevMmAssignContext({
+        source: input.source, env: input.env, deployment: input.deployment!, ...creation, ...context,
+        model: createDevMmRemoteAgentModel({ request: requestPlan }),
+        enqueue: async (manager, snapshot, draftId) => {
+          await enqueueDevMmAssignCommand({ source: input.source, manager, env: input.env,
+            authorId: context.authorId, principalId: context.principalId, draftId, snapshot,
+            bindingRef: creation.bindingRef, profileRef: creation.profileRef, mappingRef: creation.mappingRef,
+            admission: creation.admission });
+        },
+      });
+    } } : {}),
     openClarification,
     openDirect,
     get: async (path) => await fetch("GET", path),
@@ -331,5 +357,5 @@ export async function createDevMmPollRuntime(input: {
     chat,
     ...(bindingOrigin ? { bindingOrigin } : {}),
   });
-  return { ...loop, createSupport };
+  return { ...loop, createSupport, assignSupport };
 }

@@ -8,7 +8,9 @@ import {
 
 import { TypeOrmCommandRepository } from "./command.repository.ts";
 import {
+  assertCommandDeliveryFilter,
   type ClaimedCommandOutboxRecord,
+  type CommandDeliveryFilter,
   type CommandOutboxState,
   TypeOrmCommandOutboxRepository,
 } from "./command-outbox.repository.ts";
@@ -126,12 +128,7 @@ export class TypeOrmCommandDeliveryStore {
     leaseUntil: Date,
     limit = 50,
     capabilityKeys?: readonly string[],
-    scope?: Readonly<{
-      workspaceId: string;
-      projectIds: readonly string[];
-      operations: readonly string[];
-      mattermostCreateSource?: "ONLY" | "EXCLUDE";
-    }>,
+    scope?: CommandDeliveryFilter,
   ): Promise<readonly ClaimedCommandDelivery[]> {
     return await this.source.transaction("SERIALIZABLE", async (manager) => {
       const claims = await this.#outbox.claimInTransaction(
@@ -515,18 +512,11 @@ export class TypeOrmCommandDeliveryStore {
   async recoverExpired(
     now: Date,
     limit = 50,
-    scope?: Readonly<{
-      workspaceId: string;
-      projectIds: readonly string[];
-      operations: readonly string[];
-      mattermostCreateSource?: "ONLY" | "EXCLUDE";
-    }>,
+    scope?: CommandDeliveryFilter,
   ): Promise<readonly CommandDeliveryScope[]> {
     assertDate(now, "COMMAND_DELIVERY_TIME_INVALID");
     assertLimit(limit);
-    if (scope && (!scope.workspaceId || !scope.projectIds.length || !scope.operations.length ||
-      (scope.mattermostCreateSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostCreateSource))))
-      throw new Error("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+    if (scope) assertCommandDeliveryFilter(scope);
     return await this.source.transaction("SERIALIZABLE", async (manager) => {
       const rows = (await manager.query(
         `SELECT c.workspace_id,c.project_id,c.id AS command_id,o.id AS outbox_id
@@ -540,6 +530,8 @@ export class TypeOrmCommandDeliveryStore {
             AND ($3::uuid IS NULL OR (c.workspace_id=$3 AND c.project_id=ANY($4::uuid[]) AND c.operation=ANY($5::text[])))
             AND ($6::text IS NULL OR ($6='ONLY' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NOT NULL)
               OR ($6='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NULL))
+            AND ($7::text IS NULL OR ($7='ONLY' AND c.payload #>> '{metadata,source,mattermostAssignDraftId}' IS NOT NULL)
+              OR ($7='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostAssignDraftId}' IS NULL))
             AND NULLIF(c.payload #>> '{metadata,executionLeaseExpiresAt}','')::timestamptz<=$1
             AND (NULLIF(c.payload #>> '{metadata,effectInvocationStartedAt}','') IS NULL
               OR COALESCE(c.payload #>> '{metadata,recoveryPolicy}','SAFE_RETRY') NOT IN ('LOOKUP_REQUIRED','NONE_AMBIGUOUS'))
@@ -550,9 +542,10 @@ export class TypeOrmCommandDeliveryStore {
           now,
           limit,
           scope?.workspaceId ?? null,
-          scope ? [...scope.projectIds] : null,
-          scope ? [...scope.operations] : null,
+          scope?.projectIds ? [...scope.projectIds] : null,
+          scope?.operations ? [...scope.operations] : null,
           scope?.mattermostCreateSource ?? null,
+          scope?.mattermostAssignSource ?? null,
         ],
       )) as Row[];
       const recovered: CommandDeliveryScope[] = [];

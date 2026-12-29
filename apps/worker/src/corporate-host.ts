@@ -14,6 +14,7 @@ import {
   createCorporateStartupComposition,
   createCorporateTelemetryTransport,
   createCorporateVaultConnectorFactories,
+  createDevMmAssignWorker,
   createDevMmCreateWorker,
   createDevMmLabelledSearchHttp,
   createDevMmPollRuntime,
@@ -252,6 +253,9 @@ async function startCorporateDevWorkerHost(
     let creationAdmission: ReturnType<typeof createWorkerPilotTransactionalAdmission> | undefined;
     if (process.env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true" && !devMmPollingEnabled(process.env))
       throw new Error("DEV_MM_CREATE_POLL_REQUIRED");
+    if (process.env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED === "true" &&
+      (process.env.AWP_DEV_MM_JIRA_CREATE_ENABLED !== "true" || !devMmPollingEnabled(process.env)))
+      throw new Error("DEV_MM_ASSIGN_POLL_CREATE_REQUIRED");
     let assigneeReader:
       | ((target: { connectionId: string; externalEntityId: string }) => Promise<string | null>)
       | undefined;
@@ -292,7 +296,7 @@ async function startCorporateDevWorkerHost(
           const binding = create[0]!.grant.binding;
           if (!samePilotRef(binding.ref, refs.bindingRef) || !samePilotRef(binding.profileRef, refs.profileRef) ||
             !samePilotRef(binding.connectionRef, refs.connectionRef)) throw new Error("DEV_MM_CREATE_WORKER_BINDING_INVALID");
-          creation = { connectionId: refs.connectionRef.id, bindingRef: refs.bindingRef,
+          creation = { connectionId: refs.connectionRef.id, identityIssuer: environment.identityIssuer, bindingRef: refs.bindingRef,
             profileRef: refs.profileRef, mappingRef: refs.mappingRef,
             endpoint: binding.endpoint, transport: connectors.factories.jiraTransport(binding.ref.id),
             admission: {
@@ -481,6 +485,10 @@ async function startCorporateDevWorkerHost(
             ...(poll.createSupport ? [closeWorkerLoopContribution("dev-mm-jira-create", createDevMmCreateWorker({
               source, environment, env: process.env, grants: vaultConfig.connectors.map(({ grant }) => grant),
               factories, commands, ...poll.createSupport,
+            }))] : []),
+            ...(poll.assignSupport ? [closeWorkerLoopContribution("dev-mm-jira-assign", createDevMmAssignWorker({
+              source, environment, env: process.env, grants: vaultConfig.connectors.map(({ grant }) => grant),
+              factories, commands, ...poll.assignSupport,
             }))] : []),
           ];
         },

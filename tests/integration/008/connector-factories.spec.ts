@@ -100,7 +100,7 @@ describe("008 corporate connector factories", () => {
           {
             path: endpoint === origin ? "/" : "/v1/secret/data/",
             match: "PREFIX" as const,
-            methods: ["GET", "POST"],
+            methods: ["GET", "POST", "PUT"],
             queryKeys: ["version"],
           },
         ],
@@ -205,14 +205,27 @@ describe("008 corporate connector factories", () => {
       maximumLeaseMs: 1000,
     };
   }
-  function factories(value: CorporateConnectorBinding, maximumLeaseMs = 1000, basic = false) {
+  function factories(
+    value: CorporateConnectorBinding,
+    maximumLeaseMs = 1000,
+    basic = false,
+    assignmentAuthority?: (
+      binding: CorporateConnectorBinding,
+      url: URL,
+      body: unknown,
+      signal: AbortSignal,
+    ) => Promise<boolean>,
+  ) {
     const read = { ...mapping(value, "CONNECTOR_READ"), maximumLeaseMs };
     const write = { ...mapping(value, "CONNECTOR_WRITE"), maximumLeaseMs };
     const webhook = mapping(value, "CONNECTOR_WEBHOOK");
     const runtime = new CorporateConnectorFactories({
       network,
       vault: client,
-      authority: { authorize: async () => allowed },
+      authority: {
+        authorize: async () => allowed,
+        ...(assignmentAuthority ? { authorizeJiraAssignmentRequest: assignmentAuthority } : {}),
+      },
       secretAuthorization: { authorize: async () => allowed, isCurrent: () => allowed },
       bindings: [
         {
@@ -240,6 +253,57 @@ describe("008 corporate connector factories", () => {
     });
     return { runtime, read, write, webhook };
   }
+  it("denies assignment PUT at the credential boundary without command-aware authority", async () => {
+    const value: CorporateConnectorBinding = {
+      ...binding("JIRA"),
+      ref: ref("0f8d6676-95bd-4fc2-bda8-bf6d9f149107"),
+      routes: [
+        ...binding("JIRA").routes,
+        { method: "PUT", path: "/rest/api/2/issue/", match: "PREFIX", purpose: "CONNECTOR_WRITE" },
+      ],
+    };
+    const { runtime } = factories(value);
+    await expect(
+      runtime.jiraTransport(value.ref.id)(`${origin}/rest/api/2/issue/RNDB2C-12/assignee`, {
+        method: "PUT",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "new" }),
+      }),
+    ).rejects.toThrow("CORPORATE_CONNECTOR_DENIED");
+    expect(requests).toHaveLength(0);
+  });
+  it("reauthorizes assignment immediately before sending and fails closed on revocation", async () => {
+    const value: CorporateConnectorBinding = {
+      ...binding("JIRA"),
+      ref: ref("0f8d6676-95bd-4fc2-bda8-bf6d9f149107"),
+      routes: [
+        ...binding("JIRA").routes,
+        { method: "PUT", path: "/rest/api/2/issue/", match: "PREFIX", purpose: "CONNECTOR_WRITE" },
+      ],
+    };
+    const authority = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const { runtime } = factories(value, 1000, false, authority);
+    const send = () =>
+      runtime.jiraTransport(value.ref.id)(`${origin}/rest/api/2/issue/RNDB2C-12/assignee`, {
+        method: "PUT",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "new" }),
+      });
+    await expect(send()).rejects.toThrow("CORPORATE_CONNECTOR_DENIED");
+    expect(authority).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(0);
+    authority.mockResolvedValue(true);
+    await expect(send()).resolves.toMatchObject({ status: 200 });
+    expect(authority).toHaveBeenCalledTimes(4);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: "PUT",
+      path: "/rest/api/2/issue/RNDB2C-12/assignee",
+      body: '{"name":"new"}',
+    });
+  });
   it("records a denied reauthorization after the Jira response", async () => {
     vi.stubEnv("AWP_ENVIRONMENT", "NON_PROD");
     vi.stubEnv("AWP_SUPERADMIN_ENVIRONMENT", "dev");

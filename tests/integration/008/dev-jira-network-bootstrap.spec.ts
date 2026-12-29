@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { assertDevJiraBinding } from "../../../apps/api/src/dev-jira-binding.ts";
+import { defaultClassificationCatalog, DenyByDefaultAuthorizationPolicy } from "../../../packages/platform-core/src/index.ts";
+import { TypeOrmScopedAccessRepository } from "../../../packages/platform-persistence-typeorm/src/index.ts";
 import { finalizeWorkspaceIdentityPolicy } from "../../../packages/runtime-composition/src/bootstrap/workspace-identity-policy.ts";
 import { loadWorkspaceInstallationConfig } from "../../../packages/runtime-composition/src/bootstrap/workspace-installation.ts";
 import { readDevMmCreateTarget } from "../../../packages/runtime-composition/src/jira/dev-mm-create-target.ts";
@@ -86,6 +88,17 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(upgraded.connectorBindings.map((entry) => entry.ref.id)).toEqual([
           "qa-jira-binding", "mm-jira-create-binding", "qa-mattermost-binding",
         ]);
+        expect(upgraded.networkPolicyRef.id).toBe("qa-jira-assignee-network");
+        const publications = await new PublishedDeploymentReferences(fixture.source, upgraded, 5000,
+          { component: "api", env: createEnv }).load(upgraded, AbortSignal.timeout(5000));
+        const vaultConfig = await generateDevCorporateVaultConfig(fixture.source, upgraded, createEnv);
+        expect(() => parseCorporateVaultConfig(vaultConfig,
+          { profile: "non-local", environmentScope: "NON_PROD", deployment: upgraded } as never,
+          publications.publications, { component: "api", env: createEnv })).not.toThrow();
+        const jiraCreate = vaultConfig.connectors.find((connector) => connector.grant.binding.ref.id ===
+          "0f8d6676-95bd-4fc2-bda8-bf6d9f149107");
+        expect(jiraCreate?.grant.binding.routes).toContainEqual({ method: "GET", path: "/rest/api/2/user",
+          match: "EXACT", purpose: "CONNECTOR_READ" });
         expect(await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, create)).toEqual(upgraded);
         const scope = { workspaceId, projectId };
         await expect(resolvePublishedQaProjectConfiguration(fixture.source, scope)).rejects.toThrow("QA_PROJECT_JIRA_BINDING_AMBIGUOUS");
@@ -161,6 +174,61 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         expect(await fixture.source.query(`SELECT * FROM project_integration_binding_revisions
           WHERE workspace_id=$1 AND header_id=$2 ORDER BY version`, [workspaceId, create.integrationBindingRef.id]))
           .toEqual(beforeRevision);
+        const assignmentEnv = { ...createEnv, AWP_DEV_MM_JIRA_ASSIGN_ENABLED: "true" };
+        const assignmentGrant = async () => await fixture.source.query(`SELECT r.revoked_at AS role_revoked,e.revoked_at AS entitlement_revoked,
+          r.row_version AS role_version,e.current_version AS entitlement_version,r.permissions AS role_permissions,e.permissions AS entitlement_permissions
+          FROM role_assignments r JOIN project_entitlements e ON e.principal_id=r.principal_id AND e.workspace_id=r.workspace_id AND e.project_id=r.project_id
+          WHERE r.id='82d3b226-9328-4b6e-b67b-0a291b45f342' AND e.id='82d3b226-9328-4b6e-b67b-0a291b45f343'`);
+        const canAssign = async () => {
+          const rows = await fixture.source.query("SELECT id FROM identities WHERE issuer='urn:awp:bootstrap' AND subject='dev-jira-connector'") as { id: string }[];
+          const principalId = rows[0]!.id;
+          const scope = { kind: "PROJECT" as const, workspaceId, projectId };
+          const at = new Date();
+          return new DenyByDefaultAuthorizationPolicy().decide({
+            context: { scope, actor: { kind: "SERVICE", principalId, serviceKey: "dev-jira-connector" }, correlationId: "test", causationId: "test" },
+            permission: "work-item.assign", resourceClassification: defaultClassificationCatalog.reference("INTERNAL"),
+            facts: await new TypeOrmScopedAccessRepository(fixture.source).authorizationFacts(scope, principalId, at), at,
+          }).allowed;
+        };
+        expect(await assignmentGrant()).toEqual([]);
+        expect(await canAssign()).toBe(false);
+        const withAssignment = await publishGeneratedDevRuntime(fixture.source, assignmentEnv, jira, mattermost, undefined, resumedBinding);
+        expect(withAssignment.version).toBe(resumed.version + 1);
+        expect(withAssignment.networkPolicyRef.id).toBe("qa-jira-assignment-network");
+        expect(await assignmentGrant()).toMatchObject([{ role_revoked: null, entitlement_revoked: null,
+          role_version: 1, entitlement_version: 1, role_permissions: ["work-item.assign"], entitlement_permissions: ["work-item.assign"] }]);
+        expect(await canAssign()).toBe(true);
+        expect(await publishGeneratedDevRuntime(fixture.source, assignmentEnv, jira, mattermost, undefined, resumedBinding)).toEqual(withAssignment);
+        await new PublishedDeploymentReferences(fixture.source, withAssignment, 5000, { component: "api", env: assignmentEnv })
+          .load(withAssignment, AbortSignal.timeout(5000));
+        const rolledBack = await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, resumedBinding);
+        expect(rolledBack.version).toBe(withAssignment.version + 1);
+        expect(rolledBack.networkPolicyRef).toEqual(resumed.networkPolicyRef);
+        expect(await assignmentGrant()).toMatchObject([{ role_revoked: expect.any(Date), entitlement_revoked: expect.any(Date),
+          role_version: 2, entitlement_version: 2 }]);
+        expect(await canAssign()).toBe(false);
+        expect(await publishGeneratedDevRuntime(fixture.source, createEnv, jira, mattermost, undefined, resumedBinding)).toEqual(rolledBack);
+        const reenabled = await publishGeneratedDevRuntime(fixture.source, assignmentEnv, jira, mattermost, undefined, resumedBinding);
+        expect(reenabled.version).toBe(rolledBack.version + 1);
+        expect(await assignmentGrant()).toMatchObject([{ role_revoked: null, entitlement_revoked: null,
+          role_version: 3, entitlement_version: 3 }]);
+        expect(await canAssign()).toBe(true);
+        const fullyDisabled = await publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost);
+        expect(fullyDisabled.version).toBe(reenabled.version + 1);
+        expect(fullyDisabled.networkPolicyRef).toEqual(suspended.networkPolicyRef);
+        expect(fullyDisabled.connectorBindings).toEqual(suspended.connectorBindings);
+        expect(await assignmentGrant()).toMatchObject([{ role_revoked: expect.any(Date), entitlement_revoked: expect.any(Date),
+          role_version: 4, entitlement_version: 4 }]);
+        expect(await canAssign()).toBe(false);
+        const operations = await fixture.source.query(`SELECT operation FROM project_entitlement_revisions
+          WHERE entitlement_id='82d3b226-9328-4b6e-b67b-0a291b45f343' ORDER BY version`);
+        expect(operations).toEqual([{ operation: "GRANT" }, { operation: "REVOKE" }, { operation: "REPLACE" }, { operation: "REVOKE" }]);
+        await fixture.source.query(`UPDATE role_assignments SET permissions='["work-item.assign","*"]'::jsonb
+          WHERE id='82d3b226-9328-4b6e-b67b-0a291b45f342'`);
+        await expect(publishGeneratedDevRuntime(fixture.source, mmEnv, jira, mattermost))
+          .rejects.toThrow("DEV_RUNTIME_BOOTSTRAP_QA_GRANTS_CONFLICT");
+        expect(await assignmentGrant()).toMatchObject([{ role_revoked: expect.any(Date), entitlement_revoked: expect.any(Date),
+          role_version: 4, entitlement_version: 4 }]);
       } finally {
         rmSync(directory, { recursive: true, force: true });
         await stopUs3DatabaseFixture(fixture);

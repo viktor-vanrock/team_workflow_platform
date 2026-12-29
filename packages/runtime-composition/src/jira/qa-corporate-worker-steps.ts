@@ -309,6 +309,7 @@ export function createQaJiraCorporateWorkerSteps(
     projectIds: deployment.projectIds,
     operations: ["request.create"],
     mattermostCreateSource: "EXCLUDE" as const,
+    mattermostAssignSource: "EXCLUDE" as const,
   };
   const delivery = new TypeOrmCommandDeliveryStore(input.source);
   const effects = new JiraEffectRepository(input.source);

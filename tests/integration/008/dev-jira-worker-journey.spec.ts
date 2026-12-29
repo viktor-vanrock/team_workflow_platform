@@ -177,6 +177,24 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             mattermostEnabled: true,
             mattermostCreateBinding: true,
             mattermostTask: true,
+            oidcAssignee: true,
+            scenario: "creates a Mattermost task using an OIDC Jira assignee",
+          },
+          ...([false, true] as const).map((assignmentAmbiguous) => ({
+            image, lostResponse: false, crashAfterResponse: false, draftOnboarding: false,
+            mattermostEnabled: true, mattermostCreateBinding: true, mattermostTask: true,
+            oidcAssignee: true, assignment: true, assignmentAmbiguous,
+            scenario: assignmentAmbiguous ? "quarantines an ambiguous Mattermost assignment" :
+              "changes the Jira assignee after the originating author confirms",
+          })),
+          {
+            image,
+            lostResponse: false,
+            crashAfterResponse: false,
+            draftOnboarding: false,
+            mattermostEnabled: true,
+            mattermostCreateBinding: true,
+            mattermostTask: true,
             mattermostPoll: true,
             scenario: "creates a Mattermost task through HTTP polling and native Hermes tool calls",
           },
@@ -267,7 +285,10 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           delayCreate: false,
           mattermostCreateBinding: false,
           mattermostTask: false,
+          oidcAssignee: false,
           mattermostPoll: false,
+          assignment: false,
+          assignmentAmbiguous: false,
           mattermostOutcome: "CREATED" as "CREATED" | "AMBIGUOUS" | "REVOKED",
           ...scenario,
         })),
@@ -285,8 +306,11 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
         delayCreate,
         mattermostCreateBinding,
         mattermostTask,
+        oidcAssignee,
         mattermostPoll,
         mattermostOutcome,
+        assignment,
+        assignmentAmbiguous,
       }) => {
         const log =
           lostResponse || crashAfterResponse || mattermostLostResponse
@@ -498,15 +522,17 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
             AWP_DEV_BOOTSTRAP_VAULT_CIDRS: "172.18.0.143/32",
             AWP_RUNTIME_IMAGE_DIGEST: `sha256:${"a".repeat(64)}`,
             AWP_DEV_MM_JIRA_CREATE_ENABLED: mattermostCreateBinding ? "true" : undefined,
+            AWP_DEV_MM_JIRA_ASSIGN_ENABLED: assignment ? "true" : undefined,
             AWP_DEV_HERMES_MM_POLLING_ENABLED: mattermostCreateBinding ? "true" : undefined,
             AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: mattermostCreateBinding ? "true" : undefined,
             AWP_DEV_HERMES_MM_AGENT_ENABLED: mattermostCreateBinding ? "true" : undefined,
+            AWP_DEV_HERMES_MM_CHAT_ENABLED: assignment ? "true" : undefined,
             ...(mattermostEnabled
               ? { AWP_DEV_MATTERMOST_ENABLED: "true" }
               : { AWP_DEV_MATTERMOST_ENABLED: undefined }),
           };
           await activateQaDemoCreateOnly(source, workspaceId, env);
-          await publishGeneratedDevRuntime(source, env);
+          await publishGeneratedDevRuntime(source, { ...env, AWP_DEV_MM_JIRA_ASSIGN_ENABLED: undefined });
           await publishDevJiraNetworkPolicy(source, env);
           const refs = await publishDevJiraConfiguration(source, env,
             mattermostCreateBinding ? { includeMattermostCreate: true } : undefined);
@@ -571,7 +597,9 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")(
           if (mattermostTask) {
             if (mattermostOutcome === "AMBIGUOUS") await jira.setScenario("TIMEOUT_AFTER_EFFECT");
             await exerciseDevMmCreateJourney({ source, deployment, env: process.env,
-              createCalls: jira.createCalls, outcome: mattermostOutcome, poll: mattermostPoll });
+              createCalls: jira.createCalls, outcome: mattermostOutcome, poll: mattermostPoll, oidcAssignee,
+              ...(assignment ? { assignment: { reset: jira.resetAssignee, calls: jira.assignmentCalls,
+                ambiguous: assignmentAmbiguous, loseResponse: jira.setAssignmentAmbiguous } } : {}) });
             const issues = await jira.source.query("SELECT fields FROM jira_mock_issues") as
               { fields: Record<string, unknown> }[];
             expect(issues).toHaveLength(mattermostOutcome === "REVOKED" ? 0 : 1);

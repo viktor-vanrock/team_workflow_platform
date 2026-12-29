@@ -107,7 +107,13 @@ export async function generateDevCorporateVaultConfig(
       qaConnectionRef: refs.connectionRef });
     mmJiraConnector = {
       grant: {
-        binding: { ...binding, ref: createRefs.bindingRef, profileRef: createRefs.profileRef },
+        binding: { ...binding, ref: createRefs.bindingRef, profileRef: createRefs.profileRef,
+          routes: [...binding.routes, { method: "GET", path: "/rest/api/2/user", match: "EXACT" as const,
+            purpose: "CONNECTOR_READ" },
+            ...(env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED === "true" &&
+              ["qa-jira-assignment-network", "qa-jira-assignment-gitlab-network"].includes(deployment.networkPolicyRef.id)
+              ? [{ method: "PUT", path: "/rest/api/2/issue/", match: "PREFIX" as const, purpose: "CONNECTOR_WRITE" }]
+              : [])] },
         integrationBindingRef: createRefs.bindingRef,
         serviceIdentity: { issuer: "urn:awp:bootstrap", subject: "dev-jira-connector", serviceKey: "dev-jira-connector" },
         permissions: { CONNECTOR_READ: "integration.validate", CONNECTOR_WRITE: "work-item.create" },

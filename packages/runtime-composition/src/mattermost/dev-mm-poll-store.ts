@@ -232,6 +232,10 @@ export class DevMmPollStore {
           WHERE i.consumer_key='dev-mm-create-result-v1' AND i.message_id<>$5 AND d.workspace_id=$1
             AND d.project_id=$2 AND d.author_mm_user_id=$3
             AND i.processed_at>clock_timestamp()-($4::integer * interval '1 second')
+        UNION ALL SELECT 1 FROM consumer_inbox i JOIN dev_mm_assign_drafts d
+          ON i.message_id IN (d.id::text || ':APPLIED',d.id::text || ':NOT_SENT',d.id::text || ':AMBIGUOUS')
+          WHERE i.consumer_key='dev-mm-assign-result-v1' AND d.workspace_id=$1 AND d.project_id=$2
+            AND d.author_mm_user_id=$3 AND i.processed_at>clock_timestamp()-($4::integer * interval '1 second')
       ) AS busy`, [devQaWorkspaceId, devQaProjectId, result.authorId, devMmPollBoundRateSeconds, messageId]) as { busy: boolean }[];
       if (recent[0]?.busy !== false) return false;
       if (!reserve) return true;

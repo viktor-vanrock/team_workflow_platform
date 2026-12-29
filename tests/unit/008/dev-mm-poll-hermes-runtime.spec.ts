@@ -58,7 +58,7 @@ beforeEach(() => {
   mocks.createLoop.mockReturnValue({ run: vi.fn() });
 });
 
-async function classifier(runtimeEnv: NodeJS.ProcessEnv = env, agentSearch?: () => Promise<unknown>) {
+async function classifier(runtimeEnv: NodeJS.ProcessEnv = env, agentSearch?: () => Promise<unknown>, assignment = false) {
   await createDevMmPollRuntime({
     source: {
       transaction: async (...args: unknown[]) =>
@@ -77,10 +77,18 @@ async function classifier(runtimeEnv: NodeJS.ProcessEnv = env, agentSearch?: () 
     vaultNetwork: {} as never,
     credentials: {} as never,
     validUntil,
+    ...(assignment ? { creation: {} as never, deployment: {} as never } : {}),
     ...(agentSearch ? { agentSearch } : {}),
   });
   return mocks.createLoop.mock.calls[0]![0].classify as (message: string) => Promise<string>;
 }
+
+it("rejects assignment configuration without public chat delivery", async () => {
+  await expect(classifier({ ...env, AWP_DEV_HERMES_MM_AGENT_ENABLED: "true",
+    AWP_DEV_MM_JIRA_ASSIGN_ENABLED: "true" }, undefined, true))
+    .rejects.toThrow("DEV_MM_ASSIGN_RUNTIME_CONFIG_INVALID");
+  expect(mocks.createLoop).not.toHaveBeenCalled();
+});
 
 it("exposes the remote agent only under the explicit dev flag", async () => {
   const search = vi.fn();

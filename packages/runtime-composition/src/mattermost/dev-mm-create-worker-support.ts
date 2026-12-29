@@ -16,6 +16,7 @@ export function createDevMmCreateWorkerSupport(input: {
   env: NodeJS.ProcessEnv;
   deployment: DeploymentPolicy;
   connectionId: string;
+  identityIssuer?: string;
   providerNamespace: string;
   profileRef: ExactRevisionRef;
   mappingRef: ExactRevisionRef;

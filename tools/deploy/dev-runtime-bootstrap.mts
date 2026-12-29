@@ -33,6 +33,8 @@ import { parseDevBootstrapRowVersion } from "./dev-bootstrap-row-version.mts";
 import { readDevBootstrapWorkspace } from "./dev-bootstrap-workspace.mts";
 import { generateDevCorporateVaultConfig } from "./dev-corporate-vault-config.mts";
 import { publishDevGitLabConfiguration } from "./dev-gitlab-publication.mts";
+import { publishDevJiraAssigneeNetworkPolicy } from "./dev-jira-assignee-network.mts";
+import { generateDevJiraAssignmentNetworkPolicy, publishDevJiraAssignmentNetworkPolicy } from "./dev-jira-assignment-network.mts";
 import { publishDevJiraProjectBinding } from "./dev-jira-binding.mts";
 import { generateDevJiraNetworkPolicy, publishDevJiraNetworkPolicy } from "./dev-jira-network-bootstrap.mts";
 import { publishDevJiraConfiguration } from "./dev-jira-publication.mts";
@@ -50,7 +52,11 @@ export { generateDevBootstrapPolicies } from "./dev-bootstrap-policies.mts";
 
 export function previousDevMmCreateDeployment(policy: DeploymentPolicy, env: NodeJS.ProcessEnv): DeploymentPolicy | undefined {
   if (!devMmCreateBindingsAllowed(policy, env)) return undefined;
-  return { ...policy, connectorBindings: policy.connectorBindings.filter((entry) => entry.ref.id !== "mm-jira-create-binding") };
+  const gitlab = policy.connectorBindings.some((entry) => entry.provider === "gitlab");
+  return { ...policy, connectorBindings: policy.connectorBindings.filter((entry) => entry.ref.id !== "mm-jira-create-binding"),
+    networkPolicyRef: [gitlab ? "qa-jira-assignee-gitlab-network" : "qa-jira-assignee-network",
+      gitlab ? "qa-jira-assignment-gitlab-network" : "qa-jira-assignment-network"].includes(policy.networkPolicyRef.id)
+      ? generateDevNetworkDeadlinePolicy(env, true, gitlab).ref : policy.networkPolicyRef };
 }
 
 export const devRuntimeBootstrapSteps = [
@@ -512,6 +518,16 @@ export async function publishDevRuntimeBundle(
         const beforeMmCreate = previousDevMmCreateDeployment(expectedPolicy, env);
         const legacyPolicies = [
           ...(beforeMmCreate ? [beforeMmCreate] : []),
+          ...(expectedPolicy.networkPolicyRef.id.startsWith("qa-jira-assignment-") ? [{ ...expectedPolicy,
+            networkPolicyRef: generateDevJiraAssignmentNetworkPolicy(env,
+              expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")).previous.ref }] : []),
+          ...(env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED !== "true" && expectedPolicy.networkPolicyRef.id.startsWith("qa-jira-assignee-")
+            ? [{ ...expectedPolicy, networkPolicyRef: generateDevJiraAssignmentNetworkPolicy(
+                { ...env, AWP_DEV_MM_JIRA_ASSIGN_ENABLED: "true" },
+                expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")).ref }] : []),
+          ...(expectedPolicy.networkPolicyRef.id.startsWith("qa-jira-assignee-") ? [{ ...expectedPolicy,
+            networkPolicyRef: generateDevNetworkDeadlinePolicy(env, true,
+              expectedPolicy.connectorBindings.some((entry) => entry.provider === "gitlab")).ref }] : []),
           ...(expectedPolicy.connectorBindings.some((entry) => entry.provider === "jira")
             ? [{ ...withoutJira, networkPolicyRef: generateDevNetworkDeadlinePolicy(env,
                 expectedPolicy.connectorBindings.some((entry) => entry.provider === "mattermost"),
@@ -623,6 +639,10 @@ export async function publishGeneratedDevRuntime(
 ) {
   if (jira) await devRuntimeBootstrapStep("JIRA_NETWORK_DEADLINE", () =>
     publishDevNetworkDeadlinePolicy(source, env, Boolean(mattermost), Boolean(gitlab)));
+  if (jiraCreate) await devRuntimeBootstrapStep("JIRA_NETWORK_DEADLINE", () =>
+    publishDevJiraAssigneeNetworkPolicy(source, env, Boolean(gitlab)));
+  if (jiraCreate && env.AWP_DEV_MM_JIRA_ASSIGN_ENABLED === "true") await devRuntimeBootstrapStep("JIRA_NETWORK_DEADLINE", () =>
+    publishDevJiraAssignmentNetworkPolicy(source, env, Boolean(gitlab)));
   const {
     deployment: requestedDeployment,
     policies,

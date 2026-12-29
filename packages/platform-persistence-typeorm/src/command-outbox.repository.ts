@@ -37,6 +37,32 @@ function assertLimit(limit: number): void {
 
 export type CommandOutboxState = "HELD" | "READY" | "LEASED" | "ENQUEUED" | "ACKNOWLEDGED" | "DEAD";
 
+export type CommandDeliveryFilter = Readonly<{
+  workspaceId: string;
+  projectIds: readonly string[];
+  operations: readonly string[];
+  mattermostCreateSource?: "ONLY" | "EXCLUDE";
+  mattermostAssignSource?: "ONLY" | "EXCLUDE";
+}> | Readonly<{
+  workspaceId?: never;
+  projectIds?: never;
+  operations?: never;
+  mattermostCreateSource?: "EXCLUDE";
+  mattermostAssignSource?: "EXCLUDE";
+}>;
+
+export function assertCommandDeliveryFilter(scope: CommandDeliveryFilter): void {
+  const scoped = scope.workspaceId !== undefined || scope.projectIds !== undefined || scope.operations !== undefined;
+  if ((scoped && (!scope.workspaceId || !scope.projectIds?.length || !scope.operations?.length ||
+      new Set(scope.projectIds).size !== scope.projectIds.length || new Set(scope.operations).size !== scope.operations.length)) ||
+    (!scoped && ((scope.mattermostCreateSource !== undefined && scope.mattermostCreateSource !== "EXCLUDE") ||
+      (scope.mattermostAssignSource !== undefined && scope.mattermostAssignSource !== "EXCLUDE") ||
+      (scope.mattermostCreateSource !== "EXCLUDE" && scope.mattermostAssignSource !== "EXCLUDE"))) ||
+    (scope.mattermostCreateSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostCreateSource)) ||
+    (scope.mattermostAssignSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostAssignSource)))
+    throw new Error("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+}
+
 export interface CommandOutboxScope {
   readonly id: string;
   readonly commandId: string;
@@ -117,12 +143,7 @@ export class TypeOrmCommandOutboxRepository {
     leaseUntil: Date,
     limit = 50,
     capabilityKeys?: readonly string[],
-    scope?: Readonly<{
-      workspaceId: string;
-      projectIds: readonly string[];
-      operations: readonly string[];
-      mattermostCreateSource?: "ONLY" | "EXCLUDE";
-    }>,
+    scope?: CommandDeliveryFilter,
   ): Promise<readonly ClaimedCommandOutboxRecord[]> {
     assertDate(now, "COMMAND_OUTBOX_CLAIM_TIME_INVALID");
     assertDate(leaseUntil, "COMMAND_OUTBOX_LEASE_INVALID");
@@ -135,16 +156,7 @@ export class TypeOrmCommandOutboxRepository {
     ) {
       throw new Error("COMMAND_OUTBOX_CAPABILITY_FILTER_INVALID");
     }
-    if (
-      scope &&
-      (!scope.workspaceId ||
-        !scope.projectIds.length ||
-        !scope.operations.length ||
-        (scope.mattermostCreateSource !== undefined && !["ONLY", "EXCLUDE"].includes(scope.mattermostCreateSource)) ||
-        new Set(scope.projectIds).size !== scope.projectIds.length ||
-        new Set(scope.operations).size !== scope.operations.length)
-    )
-      throw new Error("COMMAND_OUTBOX_SCOPE_FILTER_INVALID");
+    if (scope) assertCommandDeliveryFilter(scope);
     const selected = (await manager.query(
       `SELECT o.*
          FROM command_outbox o
@@ -157,6 +169,8 @@ export class TypeOrmCommandOutboxRepository {
           AND ($4::uuid IS NULL OR (o.workspace_id=$4 AND o.project_id=ANY($5::uuid[]) AND c.operation=ANY($6::text[])))
           AND ($7::text IS NULL OR ($7='ONLY' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NOT NULL)
             OR ($7='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostCreateDraftId}' IS NULL))
+          AND ($8::text IS NULL OR ($8='ONLY' AND c.payload #>> '{metadata,source,mattermostAssignDraftId}' IS NOT NULL)
+            OR ($8='EXCLUDE' AND c.payload #>> '{metadata,source,mattermostAssignDraftId}' IS NULL))
         ORDER BY CASE
           WHEN o.state='READY' THEN o.available_at
           WHEN o.state='LEASED' THEN o.lease_until
@@ -169,9 +183,10 @@ export class TypeOrmCommandOutboxRepository {
         limit,
         capabilityKeys ? [...capabilityKeys] : null,
         scope?.workspaceId ?? null,
-        scope ? [...scope.projectIds] : null,
-        scope ? [...scope.operations] : null,
+        scope?.projectIds ? [...scope.projectIds] : null,
+        scope?.operations ? [...scope.operations] : null,
         scope?.mattermostCreateSource ?? null,
+        scope?.mattermostAssignSource ?? null,
       ],
     )) as Row[];
     if (selected.length === 0) return Object.freeze([]);
