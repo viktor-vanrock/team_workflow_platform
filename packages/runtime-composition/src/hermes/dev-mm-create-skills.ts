@@ -39,7 +39,7 @@ export const devMmCreateStatusDefinition: Omit<DevMmAgentTool, "execute"> = {
 
 export const devMmCreateProposalDefinition: Omit<DevMmAgentTool, "execute"> = {
   name: "prepare_task_creation",
-  description: "Prepare a task for the user's review, without creating it. Ask for the title, description and assignee first. Do not ask for or set a priority. For no assignee use null. The task is not created until the user explicitly confirms the server's preview.",
+  description: "Prepare a task for the user's review, without creating it. When the user has supplied a title, description and assignee in the current conversation, call this tool using those values, including an assignee name even if it is not a login; the tool resolves the assignee. Do not ask for information already supplied. If a field is missing, ask for it. Do not ask for or set a priority. Use null for assignee only when the user explicitly requests no assignee. The task is not created until the user explicitly confirms the server's preview.",
   parameters: {
     type: "object",
     additionalProperties: false,

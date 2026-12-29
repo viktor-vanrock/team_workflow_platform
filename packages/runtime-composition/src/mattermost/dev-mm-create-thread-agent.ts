@@ -38,10 +38,19 @@ export async function runDevMmCreateThreadAgent(input: {
   };
   if (!(await revalidate())) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
   const proposal = input.runtime.proposal.proposal();
+  const assigneeSearch = reads.filter((read) => read.name === "find_awp_task_assignees").at(-1)?.result;
+  const searchState = assigneeSearch && typeof assigneeSearch === "object" && "state" in assigneeSearch
+    ? assigneeSearch.state : undefined;
+  const candidates = assigneeSearch && typeof assigneeSearch === "object" && "candidates" in assigneeSearch &&
+    Array.isArray(assigneeSearch.candidates) ? assigneeSearch.candidates : undefined;
   const answer = preparationState === "AMBIGUOUS" ? "Исполнитель найден неоднозначно. Уточните его логин. Задача ещё не создана."
     : preparationState === "ASSIGNEE_UNBOUND" ? "У исполнителя нет подтверждённой привязки Jira. Укажите другого исполнителя или напишите, что исполнитель не нужен. Задача ещё не создана."
       : preparationState === "ASSIGNEE_CHANGED" ? "Данные исполнителя изменились. Уточните его логин. Задача ещё не создана."
-        : "Задача ещё не создана. Для подготовки укажите название, описание и исполнителя или напишите, что исполнитель не нужен. Если исполнитель указан неоднозначно, уточните его логин. Если предпросмотр уже показан, подтвердите словами «создай задачу».";
+        : searchState === "TOO_MANY" || (searchState === "OK" && candidates && candidates.length > 1)
+          ? "Исполнитель найден неоднозначно. Уточните его логин. Задача ещё не создана."
+          : searchState === "OK" && candidates && candidates.length === 0
+            ? "Исполнитель не найден. Уточните его имя или логин либо напишите, что исполнитель не нужен. Задача ещё не создана."
+            : "Задача ещё не создана. Для подготовки нужны название, описание и исполнитель либо явное указание, что исполнитель не нужен. Если всё уже указано, попробуйте повторить запрос.";
   return { answer,
     revalidate, ...(proposal ? { proposal } : {}) };
 }

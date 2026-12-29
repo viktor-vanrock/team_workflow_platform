@@ -37,3 +37,20 @@ it.each([
   expect(result.answer).toContain("Задача ещё не создана");
   expect(result.proposal).toBeUndefined();
 });
+
+it.each([
+  [{ state: "OK", candidates: [] }, "Исполнитель не найден"],
+  [{ state: "OK", candidates: [{}, {}] }, "Исполнитель найден неоднозначно"],
+  [{ state: "TOO_MANY" }, "Исполнитель найден неоднозначно"],
+])("reports a verified assignee search result without repeating the generic prompt", async (searchResult, expected) => {
+  const runtime = { readSkills: [{ name: "find_awp_task_assignees", description: "", parameters: {},
+    execute: vi.fn(async () => searchResult) }], proposal: { skill: { name: "prepare_task_creation", description: "",
+    parameters: {}, execute: vi.fn() }, proposal: () => null, revalidate: async () => true } };
+  const model = vi.fn().mockResolvedValueOnce({ toolCalls: [{ id: "search", name: "find_awp_task_assignees",
+    arguments: { query: "Ивашкин" } }] }).mockResolvedValueOnce({ answer: "Задача создана" });
+  const result = await runDevMmCreateThreadAgent({ messages: [{ role: "user", content: "Название task, описание work, исполнитель Ивашкин" }],
+    model, runtime: runtime as never, authorize: async () => true });
+  expect(result.answer).toContain(expected);
+  expect(result.answer).toContain("Задача ещё не создана");
+  expect(runtime.proposal.skill.execute).not.toHaveBeenCalled();
+});
