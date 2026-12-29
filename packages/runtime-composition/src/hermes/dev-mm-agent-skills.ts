@@ -1,5 +1,5 @@
 import type { DevMmAgentTool } from "./dev-mm-agent.ts";
-import { devMmCreateConfirmationDefinition, devMmCreateFindAssigneesDefinition, devMmCreateOptionsDefinition, devMmCreateProposalDefinition, devMmCreateStatusDefinition } from "./dev-mm-create-skills.ts";
+import { devMmCreateConfirmationDefinition, devMmCreateFindAssigneesDefinition, devMmCreateOptionsDefinition, devMmCreateProposalDefinition, devMmCreateRouteDefinition, devMmCreateStatusDefinition } from "./dev-mm-create-skills.ts";
 import { devMmJiraToolDefinition } from "./dev-mm-jira-skill.ts";
 
 const definitions = new Map<string, Omit<DevMmAgentTool, "execute">>([
@@ -9,6 +9,7 @@ const definitions = new Map<string, Omit<DevMmAgentTool, "execute">>([
   devMmCreateProposalDefinition,
   devMmCreateConfirmationDefinition,
   devMmCreateStatusDefinition,
+  devMmCreateRouteDefinition,
 ].map((definition) => [definition.name, definition]));
 
 export function devMmAgentSkillDefinitions(names?: unknown): readonly Omit<DevMmAgentTool, "execute">[] {

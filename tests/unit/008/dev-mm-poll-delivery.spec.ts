@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { devMattermostBotUserId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { devMattermostBotUserId, devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
   deliverDevMmClarification,
   deliverDevMmPoll,
@@ -476,4 +476,22 @@ it("sends public replies to the verified thread root", async () => {
     authorization: { publicDelivery } as never, threadRootId, beforeThreadSend: async () => true, post });
   expect(publicDelivery).toHaveBeenCalledWith(postId, "answer", threadRootId);
   expect(post).toHaveBeenCalledWith("/api/v4/posts", expect.objectContaining({ root_id: threadRootId }));
+});
+
+it("records only a verified public preview and never retries an uncertain send", async () => {
+  const { input, store } = fixture();
+  const previewId = "e".repeat(26);
+  const threadRootId = "d".repeat(26);
+  const delivered = vi.fn(async () => {});
+  const args = { ...input, store: { ...store, reservePublic: vi.fn(async () => true) },
+    authorization: { publicDelivery: () => ({ claim: () => {}, close: () => {} }) } as never,
+    threadRootId, onDeliveredThreadPost: delivered };
+  const created = { id: previewId, channel_id: devMattermostChannelId, root_id: threadRootId,
+    user_id: devMattermostBotUserId, message: "answer", type: "", delete_at: 0, edit_at: 0 };
+  expect((await deliverDevMmPublic({ ...args, post: async () => Response.json(created) })).code).toBe("DELIVERED");
+  expect(delivered).toHaveBeenCalledWith({ channelId: devMattermostChannelId, postId: previewId, text: "answer" });
+  delivered.mockClear();
+  expect((await deliverDevMmPublic({ ...args, post: async () => Response.json({ ...created, root_id: postId }) })).code).toBe("OTHER");
+  expect(delivered).not.toHaveBeenCalled();
+  expect(store.finish).toHaveBeenLastCalledWith(lease, postId, "AMBIGUOUS");
 });

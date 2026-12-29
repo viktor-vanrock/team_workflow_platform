@@ -245,6 +245,58 @@ esac
   }
 });
 
+it("follows the model route in aiportal to ready and unready pods", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-route-target-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"-n d-rndml-infra get routes"*) echo 'other.example private-route' ;;
+  *"-n d-rndml-aiportal get routes"*) echo 'llm-router-dev.apps.advosd.sberdevices.ru actual-router' ;;
+  *"-n d-rndml-aiportal get endpoints actual-router"*) printf '%s\\n' 'Pod router-ready READY' 'Pod router-waiting NOT_READY' 'Node private-node READY' ;;
+  *"-n d-rndml-aiportal get pod router-ready -o jsonpath={.spec.containers"*|*"-n d-rndml-aiportal get pod router-waiting -o jsonpath={.spec.containers"*) echo router ;;
+  *"-n d-rndml-aiportal logs router-ready"*) echo 'upstream_error private-question' ;;
+  *"-n d-rndml-aiportal logs router-waiting"*) echo 'connection refused private-answer' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MODEL_ROUTE namespace=INFRA state=NOT_FOUND");
+    expect(output).toContain("DEV_MODEL_ROUTE namespace=AI_PORTAL service=actual-router");
+    expect(output).toContain("DEV_MODEL_ROUTE_POD namespace=AI_PORTAL pod=router-ready endpoint=READY");
+    expect(output).toContain("DEV_MODEL_ROUTE_POD namespace=AI_PORTAL pod=router-waiting endpoint=NOT_READY");
+    expect(output).toContain("DEV_MODEL_LOG_DETAIL source=ROUTE_TARGET category=UPSTREAM_UNAVAILABLE lines=1");
+    expect(output).toContain("DEV_MODEL_LOG_DETAIL source=ROUTE_TARGET category=CONNECTION_REFUSED lines=1");
+    expect(output).not.toMatch(/private-route|private-node|private-question|private-answer/u);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("distinguishes unavailable route and endpoint access from missing pod targets", () => {
+  const directory = mkdtempSync(join(tmpdir(), "awp-diag-route-denied-"));
+  try {
+    writeFileSync(join(directory, "oc"), `#!/bin/sh
+case "$*" in
+  *"-n d-rndml-infra get routes"*) echo private-error >&2; exit 1 ;;
+  *"-n d-rndml-aiportal get routes"*) printf '%s\\n' 'llm-router-dev.apps.advosd.sberdevices.ru denied' 'llm-router-dev.apps.advosd.sberdevices.ru empty' 'llm-router-dev.apps.advosd.sberdevices.ru external' ;;
+  *"get endpoints denied"*) echo private-error >&2; exit 1 ;;
+  *"get endpoints external"*) echo 'Node private-node READY' ;;
+esac
+`, { mode: 0o755 });
+    const output = execFileSync("sh", ["tools/deploy/diag-dev.sh"], {
+      encoding: "utf8", env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(output).toContain("DEV_MODEL_ROUTE namespace=INFRA state=LIST_UNAVAILABLE");
+    expect(output).toContain("service=denied state=UNAVAILABLE");
+    expect(output).toContain("service=empty state=NO_POD_TARGETS");
+    expect(output).toContain("service=external state=NO_POD_TARGETS");
+    expect(output).not.toMatch(/private-error|private-node|DEV_MODEL_ROUTE_POD/u);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("does not claim sglang is unavailable when its pod is not found locally", () => {
   const directory = mkdtempSync(join(tmpdir(), "awp-diag-no-sglang-"));
   try {

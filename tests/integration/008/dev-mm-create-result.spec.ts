@@ -34,13 +34,13 @@ describe.runIf(process.env.AWP_RUN_CONTAINER_TESTS === "true")("Mattermost resul
         CREATE TABLE consumer_inbox(consumer_key text,message_id text,message_hash text,processed_at timestamptz,
           PRIMARY KEY(consumer_key,message_id));
         CREATE TABLE dev_mm_create_drafts(id uuid PRIMARY KEY,workspace_id uuid,project_id uuid,author_mm_user_id text,
-          principal_id uuid,channel_id text,state text,jira_issue_key text);
+          principal_id uuid,channel_id text,state text,jira_issue_key text,source_post_id text);
         CREATE TABLE dev_mm_poll_inbox(workspace_id uuid,project_id uuid,author_mm_user_id text,dm_attempted_at timestamptz);
         CREATE TABLE dev_mm_direct_inbox(workspace_id uuid,project_id uuid,author_mm_user_id text,delivery_attempted_at timestamptz);`);
       await source.query("INSERT INTO dev_mm_poll_cursors VALUES($1,$2,$3,$4,1,clock_timestamp()+interval '1 minute','ACTIVE')",
         [devQaWorkspaceId, devQaProjectId, devMattermostChannelId, owner]);
-      await source.query("INSERT INTO dev_mm_create_drafts VALUES($1,$2,$3,$4,$5,$6,'AMBIGUOUS',NULL)",
-        [draftId, devQaWorkspaceId, devQaProjectId, "a".repeat(26), principalId, "b".repeat(26)]);
+      await source.query("INSERT INTO dev_mm_create_drafts VALUES($1,$2,$3,$4,$5,$6,'AMBIGUOUS',NULL,$7)",
+        [draftId, devQaWorkspaceId, devQaProjectId, "a".repeat(26), principalId, "b".repeat(26), "d".repeat(26)]);
       authority.mockResolvedValue({ state: "ALLOWED", principalId });
       direct.mockResolvedValue(true);
       const store = new DevMmPollStore(source, env);

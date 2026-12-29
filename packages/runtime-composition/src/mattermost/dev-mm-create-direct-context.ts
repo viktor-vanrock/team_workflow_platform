@@ -9,6 +9,7 @@ import { enqueueDevMmCreateCommand } from "./dev-mm-create-command.ts";
 import { interpretDevMmCreateConfirmation } from "./dev-mm-create-confirmation-intent.ts";
 import { DevMmCreateDraftStore } from "./dev-mm-create-draft-store.ts";
 import { createDevMmCreateRuntime } from "./dev-mm-create-runtime.ts";
+import { verifyDevMmCreateThreadConfirmation, verifyDevMmCreateThreadPreview } from "./dev-mm-create-thread-confirmation.ts";
 import { verifyDevMmDirectConfirmation, verifyDevMmDirectPreview } from "./dev-mm-direct-page.ts";
 import { currentDevMmPollCreateAuthority } from "./dev-mm-poll-read-authority.ts";
 
@@ -26,6 +27,7 @@ export function createDevMmCreateDirectContext(input: {
   authorId: string;
   principalId: string;
   channelId: string;
+  threadRootId?: string;
   fetchPage: (page: number, perPage: number) => Promise<unknown>;
   renew: () => Promise<void>;
   admission: Readonly<{
@@ -39,12 +41,17 @@ export function createDevMmCreateDirectContext(input: {
   };
   const store = new DevMmCreateDraftStore(input.source, { workspaceId: devQaWorkspaceId, projectId: devQaProjectId,
     principalId: input.principalId, authorId: input.authorId }, authorize, {
-    preview: async (scope, proof) => proof.channelId === input.channelId &&
-      await verifyDevMmDirectPreview({ ...proof, authorId: scope.authorId, fetchPage: input.fetchPage }),
-    confirmation: async (scope, proof) => proof.channelId === input.channelId &&
-      await verifyDevMmDirectConfirmation({ ...proof, authorId: scope.authorId, fetchPage: input.fetchPage,
-        interpret: async (pair) => await interpretDevMmCreateConfirmation({ ...pair, model: input.model,
-          signal: AbortSignal.timeout(23000) }) }),
+    preview: async (scope, proof) => proof.channelId === input.channelId && (input.threadRootId
+      ? await verifyDevMmCreateThreadPreview({ ...proof, rootId: input.threadRootId, fetchPage: input.fetchPage })
+      : await verifyDevMmDirectPreview({ ...proof, authorId: scope.authorId, fetchPage: input.fetchPage })),
+    confirmation: async (scope, proof) => {
+      if (proof.channelId !== input.channelId) return false;
+      const params = { ...proof, authorId: scope.authorId, fetchPage: input.fetchPage,
+        interpret: async (pair: { preview: string; reply: string }) => await interpretDevMmCreateConfirmation({ ...pair,
+          model: input.model, signal: AbortSignal.timeout(23000) }) };
+      return input.threadRootId ? await verifyDevMmCreateThreadConfirmation({ ...params, rootId: input.threadRootId })
+        : await verifyDevMmDirectConfirmation(params);
+    },
   });
   const runtime = createDevMmCreateRuntime({ ...input, providerNamespace: "jira.local" });
   return {

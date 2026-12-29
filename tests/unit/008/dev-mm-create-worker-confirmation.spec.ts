@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { sha256 } from "../../../packages/platform-contracts/src/index.ts";
-import { devMattermostBotUserId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { devMattermostBotUserId, devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { createDevMmCreateWorkerConfirmation } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-worker-confirmation.ts";
 
 const authority = vi.hoisted(() => vi.fn());
@@ -69,4 +69,23 @@ it("defers when Hermes is unavailable instead of treating the confirmation as re
     model: async () => { throw new Error("upstream unavailable"); }, open } as never);
   await expect(unavailable(command as never)).rejects.toThrow("DEV_MM_CREATE_CONFIRMATION_UNAVAILABLE");
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("rechecks the initiator's group confirmation against the source thread", async () => {
+  const sourceId = "e".repeat(26), rootId = "f".repeat(26), otherId = "g".repeat(26);
+  query.mockImplementation(async (sql: string) => sql.includes("SELECT author_mm_user_id")
+    ? [{ author_mm_user_id: authorId, source_post_id: sourceId }]
+    : [{ preview_channel_id: devMattermostChannelId, preview_post_id: previewPostId, preview_digest: previewDigest,
+      confirmation_post_id: confirmationPostId }]);
+  const groupPost = (id: string, userId: string, message: string) => ({ id, user_id: userId,
+    channel_id: devMattermostChannelId, type: "", message, root_id: rootId, delete_at: 0, edit_at: 0 });
+  const group = [groupPost(confirmationPostId, authorId, "создавай задачу"), groupPost(otherId, otherId, "да"),
+    groupPost(previewPostId, devMattermostBotUserId, preview), groupPost(sourceId, authorId, "@awp-bot создай задачу")];
+  const fetchPublicPage = vi.fn(async () => ({ order: group.map((entry) => entry.id),
+    posts: Object.fromEntries(group.map((entry) => [entry.id, entry])) }));
+  const verifyGroup = createDevMmCreateWorkerConfirmation({ source, env: {}, model, open, fetchPublicPage } as never);
+  expect(await verifyGroup(command as never)).toEqual({ channelId: devMattermostChannelId, previewPostId, previewDigest, confirmationPostId });
+  expect(open).not.toHaveBeenCalled();
+  group[0] = groupPost(confirmationPostId, otherId, "создавай");
+  expect(await verifyGroup(command as never)).toBeNull();
 });

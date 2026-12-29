@@ -22,6 +22,7 @@ export function createDevMmCreateWorkerSupport(input: {
   endpoint: string;
   transport: typeof fetch;
   model: DevMmAgentModel;
+  fetchPublicPage?: (page: number, perPage: number) => Promise<unknown>;
   open: (target: { authorId: string; principalId: string; channelId: string }) => Promise<{
     page: (page: number, perPage: number) => Promise<unknown>;
     close: () => void;

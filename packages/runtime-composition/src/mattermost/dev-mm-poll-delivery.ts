@@ -152,6 +152,7 @@ export async function deliverDevMmPublic(input: {
   readonly threadRootId?: string;
   readonly text: string;
   readonly beforeThreadSend?: () => Promise<boolean>;
+  readonly onDeliveredThreadPost?: (post: { channelId: string; postId: string; text: string }) => Promise<void>;
   readonly post: (path: string, body: unknown) => Promise<Response>;
   readonly clock?: () => number;
 }): Promise<DevMmPollDeliveryResult> {
@@ -176,11 +177,21 @@ export async function deliverDevMmPublic(input: {
         response.headers.get("retry-after"),
         (input.clock ?? Date.now)(),
       );
-    await response.body?.cancel();
     if (!response.ok) {
+      await response.body?.cancel();
       logDeliveryHttpFailure("THREAD", status);
       throw new Error("DEV_MM_POLL_POST_FAILED");
     }
+    if (input.onDeliveredThreadPost) {
+      const value: unknown = await response.json();
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
+      const created = value as Record<string, unknown>;
+      if (typeof created.id !== "string" || !/^[a-z0-9]{26}$/u.test(created.id) ||
+        created.channel_id !== devMattermostChannelId || created.root_id !== (input.threadRootId ?? input.postId) ||
+        created.user_id !== devMattermostBotUserId || created.message !== input.text || created.type !== "" ||
+        created.delete_at !== 0 || created.edit_at !== 0) throw new Error("DEV_MM_POLL_DELIVERY_INVALID");
+      await input.onDeliveredThreadPost({ channelId: devMattermostChannelId, postId: created.id, text: input.text });
+    } else await response.body?.cancel();
     await input.store.recordThread(input.lease, input.postId, "SENT");
     await input.store.finish(input.lease, input.postId, "DELIVERED");
     return { code: "DELIVERED", httpStatus: status, retryAfterMs: 0 };

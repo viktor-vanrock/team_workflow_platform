@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { DataSource } from "typeorm";
 
@@ -11,6 +11,7 @@ import {
 } from "../hermes/dev-mm-chat.ts";
 import { type DevMmDirectMessage, type DevMmDirectPlan, type DevMmThreadAction, type DevMmThreadPlan, parseDevMmContextClassification, parseDevMmThreadPlan } from "../hermes/dev-mm-tool-plan.ts";
 import type { createDevMmLabelledSearch } from "../jira/dev-mm-labelled-search.ts";
+import { devMattermostChannelId } from "./dev-mattermost-policy.ts";
 import { createDevMmPreparedAgentBridge, type DevMmAgentReadEvidence } from "./dev-mm-agent-bridge.ts";
 import { answerDevMmNamedAssignee } from "./dev-mm-assignee-answer.ts";
 import { issueDevMmBindingChallenge } from "./dev-mm-binding-challenges.ts";
@@ -18,7 +19,12 @@ import { devMmBindingExpectedOrigin } from "./dev-mm-binding-origin.ts";
 import type { openDevMmClarificationHttp } from "./dev-mm-clarification-http.ts";
 import { processDevMmClarification } from "./dev-mm-clarification-loop.ts";
 import { isDevMmClarificationPromptAllowed } from "./dev-mm-clarifications.ts";
+import { processDevMmCreateConfirmation } from "./dev-mm-create-confirmation-flow.ts";
+import { prepareDevMmCreatePresentation } from "./dev-mm-create-presentation.ts";
 import { deliverDevMmCreateResult } from "./dev-mm-create-result-delivery.ts";
+import { runDevMmCreateThreadAgent } from "./dev-mm-create-thread-agent.ts";
+import { readDevMmCreateThreadPreview, verifyDevMmCreateThreadPreview } from "./dev-mm-create-thread-confirmation.ts";
+import { isDevMmCreateThreadTurn } from "./dev-mm-create-thread-route.ts";
 import { processDevMmDirect } from "./dev-mm-direct-loop.ts";
 import { pollDevMmDirectChannel } from "./dev-mm-direct-poll.ts";
 import { answerDevMmLiveNamedAssignee } from "./dev-mm-live-assignee-flow.ts";
@@ -33,9 +39,9 @@ import {
   logDevMmPollLoop,
 } from "./dev-mm-poll-diagnostics.ts";
 import { DevMmPollHttp, DevMmPollHttpError } from "./dev-mm-poll-http.ts";
-import { readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadPublicDialogue, readDevMmPollThreadRoot } from "./dev-mm-poll-page.ts";
+import { isDevMmPollThreadRootAvailable, readDevMmPollDeliveryRoot, readDevMmPollInput, readDevMmPollPage, readDevMmPollThreadHistory, readDevMmPollThreadPublicDialogue, readDevMmPollThreadRoot, readDevMmPollVerifiedSource } from "./dev-mm-poll-page.ts";
 import { devMmPollBoundRateSeconds, devMmPollIntervalMs } from "./dev-mm-poll-policy.ts";
-import { currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
+import { currentDevMmPollCreateAuthority, currentDevMmPollReadAuthority } from "./dev-mm-poll-read-authority.ts";
 import {
   answerDevMmPollRequest,
   devMmClassifiedIntent,
@@ -154,7 +160,7 @@ export function createDevMmPollLoop(input: {
           resultCursor = result?.id ?? null;
           if (result) {
             nextResultAt = clock() + devMmPollBoundRateSeconds * 1_000;
-            const outcome = await deliverDevMmCreateResult({ store, lease, result, authorization: input.authorization, post: input.post });
+            const outcome = await deliverDevMmCreateResult({ store, lease, result, authorization: input.authorization, post: input.post, fetchPublicPage: fetchPage });
             console.log(`DEV_MM_CREATE_RESULT code=${outcome}`);
           }
         }
@@ -188,7 +194,20 @@ export function createDevMmPollLoop(input: {
             }
           }
         }
-        const page = await readDevMmPollPage({ lease, store, fetchPage });
+        const readSession = async (rootId: string, authorId: string) => {
+          const session = await store.readCreateThreadSession(lease!, rootId, authorId);
+          if (!session) return null;
+          const source = await readDevMmPollVerifiedSource({ postId: session.sourcePostId, authorId, fetchPage, allowUnmentioned: true });
+          if (!source || (source.rootId || source.postId) !== rootId ||
+            createHash("sha256").update(source.message).digest("hex") !== session.sourceMessageDigest ||
+            !(await isDevMmPollThreadRootAvailable({ rootId, fetchPage })) ||
+            !(await verifyDevMmCreateThreadPreview({ channelId: devMattermostChannelId, rootId,
+            previewPostId: session.botPostId, previewDigest: session.botMessageDigest, fetchPage }))) return null;
+          return session;
+        };
+        const page = await readDevMmPollPage({ lease, store, fetchPage,
+          ...(input.createContext && input.agentModel ? { acceptThreadReply: async (post: { rootId: string; authorId: string }) =>
+            !!(await readSession(post.rootId, post.authorId)) } : {}) });
         if (page === "ANCHOR_MISSING") {
           anchorMissing = true;
           stopped = true;
@@ -205,13 +224,18 @@ export function createDevMmPollLoop(input: {
           logDevMmPoll("SKIPPED", "OTHER", 0);
           return;
         }
-        const message = await readDevMmPollInput({ ...item, fetchPage });
+        const addressedMessage = await readDevMmPollInput({ ...item, fetchPage });
+        const unmentionedSource = addressedMessage === null && input.createContext && input.agentModel
+          ? await readDevMmPollVerifiedSource({ ...item, fetchPage, allowUnmentioned: true }) : null;
+        const activeSession = unmentionedSource?.rootId ? await readSession(unmentionedSource.rootId, item.authorId) : null;
+        const message = addressedMessage ?? (activeSession ? unmentionedSource?.message : null) ?? null;
         if (message === null) {
           await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
           logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
           return;
         }
-        const readDeliveryRoot = async () => await readDevMmPollDeliveryRoot({ ...item, message, fetchPage });
+        const unmentioned = addressedMessage === null;
+        const readDeliveryRoot = async () => await readDevMmPollDeliveryRoot({ ...item, message, fetchPage, allowUnmentioned: unmentioned });
         const deliveryRoot = await readDeliveryRoot();
         if (!deliveryRoot) {
           await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
@@ -231,18 +255,121 @@ export function createDevMmPollLoop(input: {
             const current = await input.source.transaction((manager) => currentDevMmPollReadAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
             return current.state === "ALLOWED" && current.principalId === principalId;
           };
+          if (input.createContext && input.agentModel) {
+            const createAuthority = await input.source.transaction((manager) =>
+              currentDevMmPollCreateAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+            if (createAuthority.state === "ALLOWED" && createAuthority.principalId === principalId) {
+              if (!(await isDevMmPollThreadRootAvailable({ rootId: deliveryRoot, fetchPage }))) {
+                await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
+                return;
+              }
+              const authorizeCreate = async () => {
+                const current = await input.source.transaction((manager) =>
+                  currentDevMmPollCreateAuthority(manager, input.env, item.authorId, ["INTERNAL"]));
+                return current.state === "ALLOWED" && current.principalId === principalId;
+              };
+              const creation = input.createContext({ authorId: item.authorId, principalId, channelId: devMattermostChannelId,
+                threadRootId: deliveryRoot, fetchPage, renew: async () => await store.renew(lease!) });
+              const confirmed = await processDevMmCreateConfirmation({ channelId: devMattermostChannelId,
+                authorId: item.authorId, postId: item.postId, threadRootId: deliveryRoot, fetchPage,
+                store: creation.store, enqueue: creation.enqueue });
+              if (confirmed.state === "QUEUED") {
+                await store.closeCreateThreadSession(lease, deliveryRoot, item.authorId, principalId);
+                await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+                  threadRootId: deliveryRoot, text: "Подтверждение получено. Создание задачи поставлено в очередь.",
+                  beforeThreadSend: async () => await authorizeCreate() && await readDeliveryRoot() === deliveryRoot, post: input.post, clock });
+                return;
+              }
+              const readCreateMessages = async () => {
+                const current = await readDevMmPollVerifiedSource({ postId: item.postId, authorId: item.authorId, fetchPage, allowUnmentioned: unmentioned });
+                if (!current || (current.rootId || current.postId) !== deliveryRoot || current.message !== message)
+                  throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
+                const messages: { role: "user" | "assistant"; content: string }[] = [];
+                const observed: string[] = [];
+                const appendTurn = async (entry: { postId: string; message: string }) => {
+                  const turn = await store.readCreateThreadTurn(lease!, { rootId: deliveryRoot, authorId: item.authorId,
+                    principalId, sourcePostId: entry.postId, sourceText: entry.message });
+                  if (!turn) return;
+                  const answer = await readDevMmCreateThreadPreview({ channelId: devMattermostChannelId, rootId: deliveryRoot,
+                    previewPostId: turn.botPostId, previewDigest: turn.botMessageDigest, fetchPage });
+                  if (answer === null) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
+                  observed.push(entry.postId);
+                  messages.push({ role: "user", content: entry.message }, { role: "assistant", content: answer });
+                };
+                if (deliveryRoot !== item.postId) {
+                  const root = await readDevMmPollVerifiedSource({ postId: deliveryRoot, authorId: item.authorId, fetchPage });
+                  if (root) await appendTurn(root);
+                  const history = await readDevMmPollThreadHistory({ postId: item.postId, rootId: deliveryRoot, authorId: item.authorId, fetchPage, allowUnmentioned: true });
+                  for (const entry of history) await appendTurn(entry);
+                }
+                const expected = await store.listCreateThreadTurns(lease!, deliveryRoot, item.authorId, principalId);
+                if (JSON.stringify(observed.sort()) !== JSON.stringify(expected.sort())) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_CHANGED");
+                messages.push({ role: "user", content: message });
+                while (messages.length > 1 && (messages.length > 30 || Buffer.byteLength(JSON.stringify(messages), "utf8") > 12000)) messages.splice(0, 2);
+                return messages;
+              };
+              let createMessages: Awaited<ReturnType<typeof readCreateMessages>>;
+              try { createMessages = await readCreateMessages(); }
+              catch {
+                await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
+                logDevMmPoll("SKIPPED", "INPUT_UNAVAILABLE", 0);
+                return;
+              }
+              let creationSelected = false;
+              try { creationSelected = await isDevMmCreateThreadTurn({ messages: createMessages, model: input.agentModel }); }
+              catch (error) { console.log(`DEV_MM_AGENT stage=CREATE_ROUTE code=${devMmAgentFailure(error)}`); }
+              if (creationSelected) {
+                let text = "Не удалось подготовить задачу. Попробуйте позже.";
+                let beforeSend: (() => Promise<boolean>) | undefined;
+                let onDeliveredThreadPost: ((post: { channelId: string; postId: string; text: string }) => Promise<void>) | undefined;
+                try {
+                  const prepared = await runDevMmCreateThreadAgent({ messages: createMessages, model: input.agentModel,
+                    runtime: creation.runtime, authorize: authorizeCreate });
+                  text = prepared.answer;
+                  beforeSend = prepared.revalidate;
+                  if (prepared.proposal) {
+                    const presentation = await prepareDevMmCreatePresentation({ draft: prepared.proposal, channelId: devMattermostChannelId,
+                      sourcePostId: item.postId, expiresAt: new Date(clock() + 600_000),
+                      revalidate: creation.runtime.revalidate, store: creation.store });
+                    text = presentation.text;
+                    beforeSend = async () => await prepared.revalidate() && await presentation.beforeSend();
+                    onDeliveredThreadPost = presentation.onDeliveredPost;
+                  }
+                } catch (error) { console.log(`DEV_MM_AGENT stage=CREATE_THREAD code=${devMmAgentFailure(error)}`); }
+                const recordPresentation = onDeliveredThreadPost;
+                onDeliveredThreadPost = async (post) => {
+                  if (recordPresentation) await recordPresentation(post);
+                  if (!(await store.createThreadSession(lease!, { rootId: deliveryRoot, authorId: item.authorId,
+                    principalId, sourcePostId: item.postId, sourceText: message, botPostId: post.postId, botText: post.text })))
+                    throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+                };
+                await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+                  threadRootId: deliveryRoot, text, onDeliveredThreadPost,
+                  beforeThreadSend: async () => await authorizeCreate() && await readDeliveryRoot() === deliveryRoot &&
+                    (!unmentioned || JSON.stringify(await readSession(deliveryRoot, item.authorId)) === JSON.stringify(activeSession)) &&
+                    JSON.stringify(await readCreateMessages()) === JSON.stringify(createMessages) && (!beforeSend || await beforeSend()),
+                  post: input.post, clock });
+                return;
+              }
+            }
+          }
+          if (unmentioned) {
+            await store.finish(lease, item.postId, "INPUT_UNAVAILABLE");
+            return;
+          }
           const readContext = async () => {
             if (await readDeliveryRoot() !== deliveryRoot) throw new Error("DEV_MM_AGENT_CONTEXT_CHANGED");
             if (deliveryRoot === item.postId) return [];
             const root = await readDevMmPollThreadRoot({ postId: item.postId, authorId: item.authorId, message, fetchPage });
-            if (!root || root.postId !== deliveryRoot || !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId, true)))
+            if (root ? root.postId !== deliveryRoot || !(await store.hasDeliveredThreadRoot(lease!, root.postId, item.authorId, true))
+              : !(await isDevMmPollThreadRootAvailable({ rootId: deliveryRoot, fetchPage })))
               throw new Error("DEV_MM_AGENT_CONTEXT_UNAVAILABLE");
-            const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: root.postId, authorId: item.authorId, fetchPage });
+            const candidates = await readDevMmPollThreadHistory({ postId: item.postId, rootId: deliveryRoot, authorId: item.authorId, fetchPage });
             const history = [];
             for (const entry of candidates) {
               if (await store.hasDeliveredThreadRoot(lease!, entry.postId, item.authorId, true)) history.push(entry);
             }
-            return [root, ...history];
+            return root ? [root, ...history] : history;
           };
           let text = "Не удалось обработать запрос через Hermes. Попробуйте позже.";
           let revalidate: (() => Promise<void>) | undefined;
@@ -280,6 +407,20 @@ export function createDevMmPollLoop(input: {
             console.log("DEV_MM_AGENT stage=ANSWER code=OK");
           } catch (error) {
             console.log(`DEV_MM_AGENT stage=ANSWER code=${devMmAgentFailure(error)}`);
+          }
+          if (input.env.AWP_DEV_HERMES_MM_CHAT_ENABLED === "true" && evidence && evidence.reads.length === 0 &&
+            priorReplies.length === 0 && !privateQuestion.test(message.replace(/@awp-bot/giu, "")) && context && revalidate) {
+            await deliverDevMmPublic({ store, lease, authorization: input.authorization, postId: item.postId,
+              threadRootId: deliveryRoot, text, post: input.post, clock,
+              beforeThreadSend: async () => {
+                try {
+                  if (!(await authorize()) || await readDeliveryRoot() !== deliveryRoot ||
+                    JSON.stringify(await readContext()) !== JSON.stringify(context) || (await readReplies()).length !== 0) return false;
+                  await revalidate();
+                  return await authorize();
+                } catch { return false; }
+              } });
+            return;
           }
           const delivered = await deliverDevMmPoll({
             store, lease, authorization: input.authorization, postId: item.postId, threadRootId: deliveryRoot,

@@ -1,11 +1,13 @@
 import type { EntityManager } from "typeorm";
 
+import { findDevMmCreateThreadPreview } from "./dev-mm-create-thread-confirmation.ts";
 import { readDevMmDirectPreviousBotPost } from "./dev-mm-direct-page.ts";
 
 export async function processDevMmCreateConfirmation(input: {
   channelId: string;
   authorId: string;
   postId: string;
+  threadRootId?: string;
   fetchPage: (page: number, perPage: number) => Promise<unknown>;
   store: {
     findPresented: (channelId: string, previewPostId: string) => Promise<{ id: string; preview: string } | null>;
@@ -14,9 +16,11 @@ export async function processDevMmCreateConfirmation(input: {
   };
   enqueue: (manager: EntityManager, draft: Record<string, unknown>, draftId: string) => Promise<void>;
 }) {
-  const previewPostId = await readDevMmDirectPreviousBotPost(input);
+  const threadDraft = input.threadRootId ? await findDevMmCreateThreadPreview({ ...input, rootId: input.threadRootId,
+    findPresented: async (channelId, postId) => await input.store.findPresented(channelId, postId) }) : null;
+  const previewPostId = input.threadRootId ? threadDraft?.postId : await readDevMmDirectPreviousBotPost(input);
   if (!previewPostId) return { state: "NO_PREVIEW" as const };
-  const draft = await input.store.findPresented(input.channelId, previewPostId);
+  const draft = input.threadRootId ? threadDraft : await input.store.findPresented(input.channelId, previewPostId);
   if (!draft) return { state: "NO_PREVIEW" as const };
   let confirmed: boolean;
   try {

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 
 const script = "tools/deploy/dev-mm-create-args.sh";
-const enabled = { AWP_DEV_MM_JIRA_CREATE_ENABLED: "true", AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true" };
+const enabled = { AWP_DEV_MM_JIRA_CREATE_ENABLED: "true", AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "true", AWP_DEV_HERMES_MM_CHAT_ENABLED: "true" };
 
 describe("explicit dev Mattermost creation rollout flags", () => {
   it.each(["worker", "qa-api"])("defaults %s off and forwards only explicit opt-in", (component) => {
@@ -23,6 +23,7 @@ describe("explicit dev Mattermost creation rollout flags", () => {
     for (const env of [
       { ...enabled, AWP_DEV_MM_JIRA_CREATE_ENABLED: "TRUE" },
       { ...enabled, AWP_DEV_HERMES_MM_CLASSIFIER_ENABLED: "false" },
+      { ...enabled, AWP_DEV_HERMES_MM_CHAT_ENABLED: "false" },
       { ...enabled, AWP_DEV_HERMES_MM_AGENT_ENABLED: "false" },
     ]) {
       const result = spawnSync("sh", [script, "worker"], { env, encoding: "utf8" });

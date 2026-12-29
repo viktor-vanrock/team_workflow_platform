@@ -8,6 +8,12 @@ type CreateAssigneeCandidate = Readonly<{
   jiraBound: boolean;
 }>;
 
+export const devMmCreateRouteDefinition: Omit<DevMmAgentTool, "execute"> = {
+  name: "select_task_creation_conversation",
+  description: "Select only when the latest user message asks to create a Jira task or continues that user's own unfinished task creation conversation. Do not select for an independent question, someone else's messages, a request to search or report existing tasks, or ambiguous context. Selection does not create or confirm anything.",
+  parameters: { type: "object", additionalProperties: false, properties: {} },
+};
+
 export const devMmCreateOptionsDefinition: Omit<DevMmAgentTool, "execute"> = {
   name: "get_task_creation_options",
   description: "Get the configured Jira target before preparing a task. Never invent a project.",

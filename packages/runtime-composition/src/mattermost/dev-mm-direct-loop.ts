@@ -36,6 +36,7 @@ export async function processDevMmDirect(input: {
   agentModel?: DevMmAgentModel;
   agentSearch?: Parameters<typeof createDevMmLabelledSearch>[0]["search"];
   createContext?: (input: { authorId: string; principalId: string; channelId: string;
+    threadRootId?: string;
     fetchPage: (page: number, perPage: number) => Promise<unknown>; renew: () => Promise<void> }) =>
       ReturnType<typeof createDevMmCreateDirectContext>;
 }): Promise<number> {

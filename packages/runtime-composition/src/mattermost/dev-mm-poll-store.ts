@@ -48,6 +48,7 @@ export interface DevMmDirectChannel {
 export type DevMmDirectOrigin = { sourcePostId: string; sourceKind: "PUBLIC" | "DIRECT" };
 export type DevMmAgentEvidence = { answer: string; reads: readonly DevMmAgentReadEvidence[] };
 export type DevMmCreateResult = { id: string; authorId: string; principalId: string; channelId: string;
+  sourcePostId?: string;
   state: "CREATED" | "NOT_SENT" | "AMBIGUOUS"; issueKey: string | null };
 
 const answerDigest = (answer: string) => createHash("sha256").update(answer).digest("hex");
@@ -91,21 +92,117 @@ export class DevMmPollStore {
     if (rows.length !== 1) throw new Error("DEV_MM_POLL_LEASE_LOST");
   }
 
+  async createThreadSession(lease: DevMmPollLease, input: { rootId: string; authorId: string; principalId: string;
+    sourcePostId: string; sourceText: string; botPostId: string; botText: string }): Promise<boolean> {
+    if (![input.rootId, input.authorId, input.sourcePostId, input.botPostId].every((value) => mmId.test(value)) ||
+      !uuid.test(input.principalId) || !input.sourceText.trim() || input.sourceText.length > 4000 || !input.botText.trim() || input.botText.length > 4000)
+      throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollCreateAuthority(manager, this.env, input.authorId, ["INTERNAL"]);
+      if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return false;
+      const source = await manager.query(`SELECT 1 FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2
+        AND channel_id=$3 AND post_id=$4 AND author_mm_user_id=$5 AND processing_state='PROCESSING'
+        AND processing_fence=$6 FOR SHARE`, [...scope, input.sourcePostId, input.authorId, lease.fence]) as unknown[];
+      if (source.length !== 1) return false;
+      await manager.query(`DELETE FROM dev_mm_create_thread_sessions WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3
+        AND root_post_id=$4 AND author_mm_user_id=$5 AND (expires_at<=clock_timestamp() OR principal_id<>$6)`,
+      [...scope, input.rootId, input.authorId, input.principalId]);
+      await manager.query(`INSERT INTO dev_mm_create_thread_sessions(workspace_id,project_id,channel_id,root_post_id,
+        author_mm_user_id,principal_id,source_post_id,source_message_digest,bot_post_id,bot_message_digest,expires_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()+interval '10 minutes')
+        ON CONFLICT(workspace_id,project_id,channel_id,root_post_id,author_mm_user_id) DO UPDATE SET
+          principal_id=EXCLUDED.principal_id,source_post_id=EXCLUDED.source_post_id,source_message_digest=EXCLUDED.source_message_digest,bot_post_id=EXCLUDED.bot_post_id,
+          bot_message_digest=EXCLUDED.bot_message_digest,expires_at=EXCLUDED.expires_at`,
+      [...scope, input.rootId, input.authorId, input.principalId, input.sourcePostId, answerDigest(input.sourceText), input.botPostId, answerDigest(input.botText)]);
+      await manager.query(`INSERT INTO dev_mm_create_thread_turns(workspace_id,project_id,channel_id,root_post_id,
+        author_mm_user_id,source_post_id,source_message_digest,bot_post_id,bot_message_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT DO NOTHING`, [...scope, input.rootId, input.authorId, input.sourcePostId, answerDigest(input.sourceText),
+        input.botPostId, answerDigest(input.botText)]);
+      return true;
+    });
+  }
+
+  async readCreateThreadTurn(lease: DevMmPollLease, input: { rootId: string; authorId: string; principalId: string;
+    sourcePostId: string; sourceText: string }): Promise<{ botPostId: string; botMessageDigest: string } | null> {
+    if (![input.rootId, input.authorId, input.sourcePostId].every((value) => mmId.test(value)) ||
+      !uuid.test(input.principalId) || !input.sourceText.trim() || input.sourceText.length > 4000)
+      throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollCreateAuthority(manager, this.env, input.authorId, ["INTERNAL"]);
+      if (authority.state !== "ALLOWED" || authority.principalId !== input.principalId) return null;
+      const rows = await manager.query(`SELECT t.bot_post_id,t.bot_message_digest FROM dev_mm_create_thread_turns t JOIN dev_mm_create_thread_sessions s
+        USING(workspace_id,project_id,channel_id,root_post_id,author_mm_user_id)
+        WHERE t.workspace_id=$1 AND t.project_id=$2 AND t.channel_id=$3 AND t.root_post_id=$4
+          AND t.author_mm_user_id=$5 AND s.principal_id=$6 AND t.source_post_id=$7
+          AND t.source_message_digest=$8 AND s.expires_at>clock_timestamp() FOR SHARE OF t,s`,
+      [...scope, input.rootId, input.authorId, input.principalId, input.sourcePostId, answerDigest(input.sourceText)]) as
+        { bot_post_id: string; bot_message_digest: string }[];
+      return rows.length === 1 ? { botPostId: rows[0]!.bot_post_id, botMessageDigest: rows[0]!.bot_message_digest } : null;
+    });
+  }
+
+  async listCreateThreadTurns(lease: DevMmPollLease, rootId: string, authorId: string, principalId: string): Promise<string[]> {
+    if (!mmId.test(rootId) || !mmId.test(authorId) || !uuid.test(principalId))
+      throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollCreateAuthority(manager, this.env, authorId, ["INTERNAL"]);
+      if (authority.state !== "ALLOWED" || authority.principalId !== principalId) throw new Error("DEV_MM_CREATE_THREAD_ACCESS_DENIED");
+      const rows = await manager.query(`SELECT t.source_post_id FROM dev_mm_create_thread_turns t JOIN dev_mm_create_thread_sessions s
+        USING(workspace_id,project_id,channel_id,root_post_id,author_mm_user_id)
+        WHERE t.workspace_id=$1 AND t.project_id=$2 AND t.channel_id=$3 AND t.root_post_id=$4
+          AND t.author_mm_user_id=$5 AND s.principal_id=$6 AND s.expires_at>clock_timestamp()
+        ORDER BY t.source_post_id LIMIT 51 FOR SHARE OF t,s`, [...scope, rootId, authorId, principalId]) as { source_post_id: string }[];
+      if (rows.length > 48) throw new Error("DEV_MM_CREATE_THREAD_CONTEXT_LIMIT");
+      return rows.map((row) => row.source_post_id);
+    });
+  }
+
+  async readCreateThreadSession(lease: DevMmPollLease, rootId: string, authorId: string): Promise<{
+    principalId: string; sourcePostId: string; sourceMessageDigest: string; botPostId: string; botMessageDigest: string;
+  } | null> {
+    if (!mmId.test(rootId) || !mmId.test(authorId)) throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+    return await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      const authority = await currentDevMmPollCreateAuthority(manager, this.env, authorId, ["INTERNAL"]);
+      if (authority.state !== "ALLOWED") return null;
+      const rows = await manager.query(`SELECT principal_id,source_post_id,source_message_digest,bot_post_id,bot_message_digest
+        FROM dev_mm_create_thread_sessions WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3
+        AND root_post_id=$4 AND author_mm_user_id=$5 AND principal_id=$6 AND expires_at>clock_timestamp() FOR SHARE`,
+      [...scope, rootId, authorId, authority.principalId]) as { principal_id: string; source_post_id: string;
+        source_message_digest: string; bot_post_id: string; bot_message_digest: string }[];
+      const row = rows[0];
+      return rows.length === 1 && row ? { principalId: row.principal_id, sourcePostId: row.source_post_id, sourceMessageDigest: row.source_message_digest,
+        botPostId: row.bot_post_id, botMessageDigest: row.bot_message_digest } : null;
+    });
+  }
+
+  async closeCreateThreadSession(lease: DevMmPollLease, rootId: string, authorId: string, principalId: string): Promise<void> {
+    if (!mmId.test(rootId) || !mmId.test(authorId) || !uuid.test(principalId)) throw new Error("DEV_MM_CREATE_THREAD_SESSION_INVALID");
+    await this.source.transaction(async (manager) => {
+      await this.assertLease(manager, lease);
+      await manager.query(`DELETE FROM dev_mm_create_thread_sessions WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3
+        AND root_post_id=$4 AND author_mm_user_id=$5 AND principal_id=$6`, [...scope, rootId, authorId, principalId]);
+    });
+  }
+
   async nextCreateResult(lease: DevMmPollLease, after: string | null): Promise<DevMmCreateResult | null> {
     if (after !== null && !uuid.test(after)) throw new Error("DEV_MM_CREATE_RESULT_INVALID");
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
-      const rows = await manager.query(`SELECT id,author_mm_user_id,principal_id,channel_id,state,jira_issue_key
+      const rows = await manager.query(`SELECT id,author_mm_user_id,principal_id,channel_id,source_post_id,state,jira_issue_key
         FROM dev_mm_create_drafts d WHERE workspace_id=$1 AND project_id=$2
           AND state IN ('CREATED','NOT_SENT','AMBIGUOUS') AND ($3::uuid IS NULL OR id>$3::uuid)
           AND NOT EXISTS (SELECT 1 FROM consumer_inbox i WHERE i.consumer_key='dev-mm-create-result-v1'
             AND i.message_id=d.id::text || ':' || d.state)
         ORDER BY id LIMIT 1`, [devQaWorkspaceId, devQaProjectId, after]) as
-        { id: string; author_mm_user_id: string; principal_id: string; channel_id: string;
+        { id: string; author_mm_user_id: string; principal_id: string; channel_id: string; source_post_id: string;
           state: DevMmCreateResult["state"]; jira_issue_key: string | null }[];
       const row = rows[0];
       return row ? { id: row.id, authorId: row.author_mm_user_id, principalId: row.principal_id,
-        channelId: row.channel_id, state: row.state, issueKey: row.jira_issue_key } : null;
+        channelId: row.channel_id, sourcePostId: row.source_post_id, state: row.state, issueKey: row.jira_issue_key } : null;
     });
   }
 
@@ -118,11 +215,11 @@ export class DevMmPollStore {
       await this.assertLease(manager, lease);
       const authority = await currentDevMmPollCreateAuthority(manager, this.env, result.authorId, ["INTERNAL"]);
       if (authority.state !== "ALLOWED" || authority.principalId !== result.principalId ||
-        !(await isDevMmDirectChannelActive(manager, this.env, result))) return false;
+        (result.channelId !== devMattermostChannelId && !(await isDevMmDirectChannelActive(manager, this.env, result)))) return false;
       const rows = await manager.query(`SELECT id FROM dev_mm_create_drafts WHERE id=$1 AND workspace_id=$2
         AND project_id=$3 AND author_mm_user_id=$4 AND principal_id=$5 AND channel_id=$6
-        AND state=$7 AND jira_issue_key IS NOT DISTINCT FROM $8 FOR SHARE`, [result.id, devQaWorkspaceId,
-        devQaProjectId, result.authorId, result.principalId, result.channelId, result.state, result.issueKey]) as unknown[];
+        AND state=$7 AND jira_issue_key IS NOT DISTINCT FROM $8 AND ($9::text IS NULL OR source_post_id=$9) FOR SHARE`, [result.id, devQaWorkspaceId,
+        devQaProjectId, result.authorId, result.principalId, result.channelId, result.state, result.issueKey, result.sourcePostId ?? null]) as unknown[];
       if (rows.length !== 1) return false;
       const messageId = `${result.id}:${result.state}`;
       const recent = await manager.query(`SELECT EXISTS (
@@ -1227,6 +1324,10 @@ export class DevMmPollStore {
   async cleanup(lease: DevMmPollLease): Promise<number> {
     return await this.source.transaction(async (manager) => {
       await this.assertLease(manager, lease);
+      if (this.env.AWP_DEV_MM_JIRA_CREATE_ENABLED === "true") await manager.query(
+        "DELETE FROM dev_mm_create_thread_sessions WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND expires_at<=clock_timestamp()",
+        scope,
+      );
       const rows = returned(
         await manager.query(
           "DELETE FROM dev_mm_poll_inbox WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3 AND processing_state IN ('FINISHED','INPUT_UNAVAILABLE') AND created_at<clock_timestamp()-interval '7 days' AND updated_at<clock_timestamp()-interval '7 days' AND post_id IS DISTINCT FROM (SELECT anchor_post_id FROM dev_mm_poll_cursors WHERE workspace_id=$1 AND project_id=$2 AND channel_id=$3) RETURNING post_id",

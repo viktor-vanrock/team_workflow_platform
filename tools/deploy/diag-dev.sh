@@ -470,18 +470,41 @@ else
 fi
 
 echo '=== Model provider discovery in accessible project ==='
-if model_routes=$(oc -n "$namespace" get routes -o 'custom-columns=HOST:.spec.host,SERVICE:.spec.to.name' --no-headers 2>/dev/null); then
-  printf '%s\n' "$model_routes" | awk '
-    $1 == "llm-router-dev.apps.advosd.sberdevices.ru" && $2 ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/ {
-      printf "DEV_MODEL_ROUTE namespace=INFRA service=%s\n", $2
-      found = 1
-    }
-    END { if (!found) print "DEV_MODEL_ROUTE namespace=INFRA state=NOT_FOUND" }
-  '
-else
-  echo 'DEV_MODEL_ROUTE namespace=INFRA state=LIST_UNAVAILABLE'
-fi
+inspect_model_routes() {
+  route_namespace=$1
+  route_label=$2
+  if ! model_routes=$(oc -n "$route_namespace" get routes -o 'custom-columns=HOST:.spec.host,SERVICE:.spec.to.name' --no-headers 2>/dev/null); then
+    printf 'DEV_MODEL_ROUTE namespace=%s state=LIST_UNAVAILABLE\n' "$route_label"
+    return
+  fi
+  route_services=$(printf '%s\n' "$model_routes" | awk '
+    $1 == "llm-router-dev.apps.advosd.sberdevices.ru" && $2 ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/ { print $2 }
+  ' | sort -u)
+  if [ -z "$route_services" ]; then
+    printf 'DEV_MODEL_ROUTE namespace=%s state=NOT_FOUND\n' "$route_label"
+    return
+  fi
+  for route_service in $route_services; do
+    printf 'DEV_MODEL_ROUTE namespace=%s service=%s\n' "$route_label" "$route_service"
+    if ! route_endpoints=$(oc -n "$route_namespace" get endpoints "$route_service" -o 'jsonpath={range .subsets[*].addresses[*]}{.targetRef.kind}{" "}{.targetRef.name}{" READY\n"}{end}{range .subsets[*].notReadyAddresses[*]}{.targetRef.kind}{" "}{.targetRef.name}{" NOT_READY\n"}{end}' 2>/dev/null); then
+      printf 'DEV_MODEL_ROUTE_ENDPOINTS namespace=%s service=%s state=UNAVAILABLE\n' "$route_label" "$route_service"
+      continue
+    fi
+    route_pods=$(printf '%s\n' "$route_endpoints" | awk '$1 == "Pod" && $2 ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/ && ($3 == "READY" || $3 == "NOT_READY") { print $2, $3 }' | sort -u)
+    if [ -z "$route_pods" ]; then
+      printf 'DEV_MODEL_ROUTE_ENDPOINTS namespace=%s service=%s state=NO_POD_TARGETS\n' "$route_label" "$route_service"
+      continue
+    fi
+    for route_pod in $(printf '%s\n' "$route_pods" | awk '{print $1}' | sort -u); do
+      route_ready=$(printf '%s\n' "$route_pods" | awk -v pod="$route_pod" '$1 == pod { print $2; exit }')
+      printf 'DEV_MODEL_ROUTE_POD namespace=%s pod=%s endpoint=%s\n' "$route_label" "$route_pod" "$route_ready"
+      model_log_summary ROUTE_TARGET "$route_pod" "$route_namespace"
+    done
+  done
+}
+inspect_model_routes "$namespace" INFRA
 provider_namespace=d-rndml-aiportal
+inspect_model_routes "$provider_namespace" AI_PORTAL
 if provider_pods=$(oc -n "$provider_namespace" get pods -o name 2>/dev/null); then
   provider_matches=$(printf '%s\n' "$provider_pods" | grep -Ei '^pod/[a-z0-9-]*(sglang|deepseek)[a-z0-9-]*$' | sed 's|^pod/||' || true)
   if [ -z "$provider_matches" ]; then

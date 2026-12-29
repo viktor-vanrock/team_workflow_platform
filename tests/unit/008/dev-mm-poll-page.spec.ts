@@ -5,6 +5,7 @@ import {
   devMattermostChannelId,
 } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import {
+  isDevMmPollThreadRootAvailable,
   readDevMmPollDeliveryRoot,
   readDevMmPollInput,
   readDevMmPollPage,
@@ -33,6 +34,14 @@ const lease = { owner: "owner", fence: "1", initialized: true, anchorPostId: anc
 const store = () => ({ initialize: vi.fn(), accept: vi.fn(), stopMissingAnchor: vi.fn() });
 
 describe("dev MM channel polling page", () => {
+  it("accepts a different author's intact thread root without reading its contents into context", async () => {
+    const root = { ...post(anchor, "discussion"), user_id: "c".repeat(26), root_id: "", edit_at: 0 };
+    const check = async (entry: typeof root) => await isDevMmPollThreadRootAvailable({ rootId: anchor, fetchPage: async () => page([entry]) });
+    expect(await check(root)).toBe(true);
+    expect(await check({ ...root, edit_at: 1 })).toBe(false);
+    expect(await check({ ...root, delete_at: 1 })).toBe(false);
+    expect(await check({ ...root, root_id: "d".repeat(26) })).toBe(false);
+  });
   it("finds the original thread root without trusting changed or foreign messages", async () => {
     const replyId = "r".repeat(26);
     const message = "@awp-bot какой номер?";
@@ -177,6 +186,19 @@ describe("dev MM channel polling page", () => {
     expect(storage.accept).toHaveBeenCalledWith(lease, anchor, valid, [
       { postId: valid, authorId: author },
     ]);
+  });
+  it("accepts an unmentioned reply only when its author and root have an eligible session", async () => {
+    const storage = store();
+    const root = "r".repeat(26), own = "s".repeat(26), foreign = "t".repeat(26);
+    const acceptThreadReply = vi.fn(async (item: { authorId: string; rootId: string }) => item.authorId === author && item.rootId === root);
+    const fetchPage = async () => page([post(foreign, "да", { root_id: root, user_id: "z".repeat(26) }),
+      post(own, "название", { root_id: root, edit_at: 0 }), post(anchor, "старое")]);
+    expect(await readDevMmPollPage({ lease, store: storage, fetchPage, acceptThreadReply })).toBe("ACCEPTED");
+    expect(storage.accept).toHaveBeenCalledWith(lease, anchor, foreign, [{ postId: own, authorId: author }]);
+    expect(await readDevMmPollInput({ postId: own, authorId: author, fetchPage })).toBeNull();
+    expect(await readDevMmPollInput({ postId: own, authorId: author, fetchPage, allowUnmentioned: true })).toBe("название");
+    expect(await readDevMmPollVerifiedSource({ postId: own, authorId: author, fetchPage, allowUnmentioned: true }))
+      .toEqual({ postId: own, message: "название", rootId: root });
   });
   it("stops on a missing anchor, but does not advance on HTTP failure", async () => {
     const storage = store();

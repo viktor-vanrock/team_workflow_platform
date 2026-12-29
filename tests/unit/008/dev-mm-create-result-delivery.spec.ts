@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { devMattermostBotUserId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
+import { devMattermostBotUserId, devMattermostChannelId } from "../../../packages/runtime-composition/src/mattermost/dev-mattermost-policy.ts";
 import { deliverDevMmCreateResult } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-result-delivery.ts";
 import { DevMmPollAuthorization } from "../../../packages/runtime-composition/src/mattermost/dev-mm-poll-authorization.ts";
 
@@ -87,4 +87,32 @@ describe("Mattermost creation result delivery", () => {
     expect(test.checkCreateResult).not.toHaveBeenCalledWith(lease, result, true);
     expect(test.post.mock.calls.filter(([path]) => path === "/api/v4/posts")).toHaveLength(0);
   });
+});
+
+it("posts a confirmed result to the original group thread without retrying", async () => {
+  const test = fixture();
+  const sourcePostId = "e".repeat(26), rootId = "f".repeat(26);
+  const source = { id: sourcePostId, user_id: result.authorId, channel_id: devMattermostChannelId,
+    root_id: rootId, message: "@awp-bot создай задачу", type: "", delete_at: 0, edit_at: 0 };
+  const fetchPublicPage = vi.fn(async () => ({ order: [sourcePostId], posts: { [sourcePostId]: source } }));
+  const gate = { claim: vi.fn(), close: vi.fn() };
+  const authorization = { publicDelivery: vi.fn(() => gate) };
+  const post = vi.fn(async (_path: string, body: unknown) => Response.json({ id: "g".repeat(26),
+    ...(body as object), user_id: devMattermostBotUserId, type: "", delete_at: 0 }));
+  const input = { ...test.input, result: { ...result, channelId: devMattermostChannelId, sourcePostId },
+    fetchPublicPage, authorization: authorization as never, post };
+  expect(await deliverDevMmCreateResult(input)).toBe("DELIVERED");
+  expect(post).toHaveBeenCalledWith("/api/v4/posts", { channel_id: devMattermostChannelId, root_id: rootId,
+    message: "Задача создана: RNDB2C-1." });
+  expect(await deliverDevMmCreateResult(input)).toBe("SKIPPED");
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it("skips group result when the source cannot be read before reservation", async () => {
+  const test = fixture();
+  const input = { ...test.input, result: { ...result, channelId: devMattermostChannelId, sourcePostId: "e".repeat(26) },
+    fetchPublicPage: vi.fn().mockRejectedValue(new Error("unavailable")) };
+  expect(await deliverDevMmCreateResult(input)).toBe("SKIPPED");
+  expect(test.checkCreateResult).not.toHaveBeenCalled();
+  expect(test.post).not.toHaveBeenCalled();
 });

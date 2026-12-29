@@ -31,6 +31,7 @@ import { createDevMmCreateWorkerSupport } from "./dev-mm-create-worker-support.t
 import { isDevMmDirectChannelActive } from "./dev-mm-direct-authority.ts";
 import { devMmHermesChatNetworkPolicy, devMmHermesNetworkPolicy } from "./dev-mm-hermes-policy.ts";
 import { DevMmPollAuthorization } from "./dev-mm-poll-authorization.ts";
+import { DevMmPollHttp } from "./dev-mm-poll-http.ts";
 import { createDevMmPollLoop } from "./dev-mm-poll-loop.ts";
 import { devMmClarificationNetworkPolicy, devMmPollNetworkPolicy } from "./dev-mm-poll-policy.ts";
 
@@ -295,6 +296,7 @@ export async function createDevMmPollRuntime(input: {
   const createSupport = input.creation && input.deployment ? createDevMmCreateWorkerSupport({
     source: input.source, env: input.env, deployment: input.deployment, ...input.creation,
     providerNamespace: "jira.local", model: createDevMmRemoteAgentModel({ request: requestPlan }), open: openDirect,
+    fetchPublicPage: async (page, perPage) => await new DevMmPollHttp(authorization, async (path) => await fetch("GET", path)).page(page, perPage),
   }) : undefined;
   const loop = createDevMmPollLoop({
     source: input.source,

@@ -1,0 +1,39 @@
+import { expect, it, vi } from "vitest";
+
+import { runDevMmCreateThreadAgent } from "../../../packages/runtime-composition/src/mattermost/dev-mm-create-thread-agent.ts";
+
+it("limits group creation to creation tools and rechecks read results before delivery", async () => {
+  let options = { projectKey: "RNDB2C" };
+  const runtime = { readSkills: [
+    { name: "get_task_creation_options", description: "", parameters: {}, execute: vi.fn(async () => options) },
+    { name: "get_my_latest_task_creation_status", description: "", parameters: {}, execute: vi.fn() },
+  ], proposal: { skill: { name: "prepare_task_creation", description: "", parameters: {}, execute: vi.fn() },
+    proposal: () => null, revalidate: async () => true } };
+  const model = vi.fn().mockResolvedValueOnce({ toolCalls: [{ id: "call", name: "get_task_creation_options", arguments: {} }] })
+    .mockResolvedValueOnce({ answer: "Укажите название задачи." });
+  const prepared = await runDevMmCreateThreadAgent({ messages: [{ role: "user", content: "создай задачу" }],
+    model, runtime: runtime as never, authorize: async () => true });
+  const call = model.mock.calls[0]![0] as { tools: { name: string }[] };
+  expect(call.tools.map((tool) => tool.name))
+    .toEqual(["get_task_creation_options", "prepare_task_creation"]);
+  expect(prepared.answer).toContain("Задача ещё не создана");
+  expect(prepared.answer).not.toContain("RNDB2C");
+  options = { projectKey: "OTHER" };
+  expect(await prepared.revalidate()).toBe(false);
+});
+
+it.each([
+  ["AMBIGUOUS", "Уточните его логин"],
+  ["ASSIGNEE_UNBOUND", "нет подтверждённой привязки Jira"],
+  ["ASSIGNEE_CHANGED", "Данные исполнителя изменились"],
+])("reports the verified preparation state %s without trusting the model's answer", async (state, expected) => {
+  const runtime = { readSkills: [], proposal: { skill: { name: "prepare_task_creation", description: "", parameters: {},
+    execute: async () => ({ state }) }, proposal: () => null, revalidate: async () => true } };
+  const model = vi.fn().mockResolvedValueOnce({ toolCalls: [{ id: "call", name: "prepare_task_creation", arguments: {} }] })
+    .mockResolvedValueOnce({ answer: "Задача создана!" });
+  const result = await runDevMmCreateThreadAgent({ messages: [{ role: "user", content: "создай задачу" }],
+    model, runtime: runtime as never, authorize: async () => true });
+  expect(result.answer).toContain(expected);
+  expect(result.answer).toContain("Задача ещё не создана");
+  expect(result.proposal).toBeUndefined();
+});

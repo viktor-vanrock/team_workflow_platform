@@ -54,6 +54,7 @@ function parsePage(value: unknown): Post[] {
 export async function readDevMmPollInput(input: {
   readonly postId: string;
   readonly authorId: string;
+  readonly allowUnmentioned?: boolean;
   readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
 }): Promise<string | null> {
   if (!identifier.test(input.postId) || !identifier.test(input.authorId))
@@ -67,7 +68,7 @@ export async function readDevMmPollInput(input: {
         post.user_id === devMattermostBotUserId ||
         post.delete_at !== 0 ||
         post.type !== "" ||
-        !mention.test(post.message)
+        (!input.allowUnmentioned && !mention.test(post.message))
       )
         return null;
       return post.message;
@@ -81,6 +82,7 @@ export async function readDevMmPollDeliveryRoot(input: {
   readonly postId: string;
   readonly authorId: string;
   readonly message: string;
+  readonly allowUnmentioned?: boolean;
   readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
 }): Promise<string | null> {
   if (!identifier.test(input.postId) || !identifier.test(input.authorId))
@@ -90,7 +92,7 @@ export async function readDevMmPollDeliveryRoot(input: {
     const post = posts.find((candidate) => candidate.id === input.postId) as (Post & { root_id?: unknown }) | undefined;
     if (post) {
       if (post.user_id !== input.authorId || post.user_id === devMattermostBotUserId || post.delete_at !== 0 ||
-        post.type !== "" || post.message !== input.message || !mention.test(post.message) ||
+        post.type !== "" || post.message !== input.message || (!input.allowUnmentioned && !mention.test(post.message)) ||
         typeof post.root_id !== "string" || (post.root_id !== "" &&
           (!identifier.test(post.root_id) || post.root_id === post.id))) return null;
       return post.root_id || post.id;
@@ -103,6 +105,7 @@ export async function readDevMmPollDeliveryRoot(input: {
 export async function readDevMmPollVerifiedSource(input: {
   readonly postId: string;
   readonly authorId: string;
+  readonly allowUnmentioned?: boolean;
   readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
 }): Promise<{ postId: string; message: string; rootId: string } | null> {
   if (!identifier.test(input.postId) || !identifier.test(input.authorId))
@@ -112,7 +115,7 @@ export async function readDevMmPollVerifiedSource(input: {
     const post = posts.find((candidate) => candidate.id === input.postId) as (Post & { root_id?: unknown; edit_at?: unknown }) | undefined;
     if (post) {
       if (post.user_id !== input.authorId || post.user_id === devMattermostBotUserId || post.delete_at !== 0 ||
-        post.type !== "" || post.edit_at !== 0 || !mention.test(post.message) || typeof post.root_id !== "string" ||
+        post.type !== "" || post.edit_at !== 0 || (!input.allowUnmentioned && !mention.test(post.message)) || typeof post.root_id !== "string" ||
         (post.root_id !== "" && (!identifier.test(post.root_id) || post.root_id === post.id))) return null;
       return { postId: post.id, message: post.message, rootId: post.root_id };
     }
@@ -155,10 +158,25 @@ export async function readDevMmPollThreadRoot(input: {
   return null;
 }
 
+export async function isDevMmPollThreadRootAvailable(input: {
+  readonly rootId: string;
+  readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+}): Promise<boolean> {
+  if (!identifier.test(input.rootId)) throw new Error("DEV_MM_POLL_INPUT_INVALID");
+  for (let pageNumber = 0; pageNumber < maximumPages; pageNumber++) {
+    const posts = parsePage(await input.fetchPage(pageNumber, pageSize));
+    const root = posts.find((candidate) => candidate.id === input.rootId) as (Post & { root_id?: unknown; edit_at?: unknown }) | undefined;
+    if (root) return root.type === "" && root.delete_at === 0 && root.edit_at === 0 && root.root_id === "";
+    if (posts.length < pageSize) return false;
+  }
+  return false;
+}
+
 export async function readDevMmPollThreadHistory(input: {
   readonly postId: string;
   readonly rootId: string;
   readonly authorId: string;
+  readonly allowUnmentioned?: boolean;
   readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
 }): Promise<{ postId: string; message: string }[]> {
   if (!identifier.test(input.postId) || !identifier.test(input.rootId) || !identifier.test(input.authorId))
@@ -183,8 +201,8 @@ export async function readDevMmPollThreadHistory(input: {
       }
       const reply = post as Post & { root_id?: unknown; edit_at?: unknown };
       if (reply.user_id === input.authorId && reply.root_id === input.rootId && reply.type === "" &&
-          reply.delete_at === 0 && reply.edit_at === 0 && mention.test(reply.message) &&
-          reply.message.length <= 1000 && messages.length < 48)
+          reply.delete_at === 0 && reply.edit_at === 0 && (input.allowUnmentioned || mention.test(reply.message)) &&
+          reply.message.length <= (input.allowUnmentioned ? 4000 : 1000) && messages.length < 48)
         messages.push({ postId: reply.id, message: reply.message });
     }
     if (posts.length < pageSize) break;
@@ -229,6 +247,7 @@ export async function readDevMmPollPage(input: {
   readonly lease: DevMmPollLease;
   readonly store: Pick<DevMmPollStore, "initialize" | "accept" | "stopMissingAnchor">;
   readonly fetchPage: (page: number, perPage: number) => Promise<unknown>;
+  readonly acceptThreadReply?: (post: { postId: string; authorId: string; rootId: string }) => Promise<boolean>;
 }): Promise<"INITIALIZED" | "EMPTY" | "ACCEPTED" | "ANCHOR_MISSING"> {
   const firstPage = parsePage(await input.fetchPage(0, pageSize));
   if (!input.lease.initialized) {
@@ -260,7 +279,11 @@ export async function readDevMmPollPage(input: {
         post.delete_at === 0 &&
         post.type === "" &&
         post.user_id !== devMattermostBotUserId &&
-        mention.test(post.message)
+        (mention.test(post.message) || (input.acceptThreadReply &&
+          typeof (post as Post & { root_id?: unknown }).root_id === "string" &&
+          identifier.test((post as Post & { root_id: string }).root_id) &&
+          await input.acceptThreadReply({ postId: post.id, authorId: post.user_id,
+            rootId: (post as Post & { root_id: string }).root_id })))
       )
         accepted.push({ postId: post.id, authorId: post.user_id });
     }
